@@ -108,6 +108,16 @@ func (r *Renderer) RenderNetwork(net model.Network) (NetworkUnit, error) {
 			return NetworkUnit{}, err
 		}
 	}
+	for _, d := range net.DNS {
+		if err := checkUnitValue("network "+net.Name+" dns", d); err != nil {
+			return NetworkUnit{}, err
+		}
+	}
+	for k, v := range net.Options {
+		if err := checkUnitValue("network "+net.Name+" option", k+"="+v); err != nil {
+			return NetworkUnit{}, err
+		}
+	}
 
 	var b bytes.Buffer
 	b.WriteString(markerManaged + "\n")

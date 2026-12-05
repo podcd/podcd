@@ -85,6 +85,9 @@ func renderAgentService(configPath, envFile string) ([]byte, error) {
 	if envFile == "" {
 		return nil, fmt.Errorf("%s names no envFile", abs)
 	}
+	if strings.ContainsAny(abs+envFile, "\n\r") {
+		return nil, fmt.Errorf("%s: the config path or envFile contains a newline, which a systemd unit cannot represent", abs)
+	}
 	unit := string(deploy.AgentService)
 	for line, with := range map[string]string{
 		execStartLine:       execStartLine + " --config " + abs,
