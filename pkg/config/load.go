@@ -114,12 +114,18 @@ func (ix *Index) LoadTree(repo, root string) error {
 	}
 	slices.Sort(files)
 
+	// Read through root, so a symlink in the checkout cannot pull in a file from outside it.
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", root, err)
+	}
+	defer func() { _ = r.Close() }() // read-only; nothing to lose on close
 	for _, path := range files {
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {
-			rel = path
+			return fmt.Errorf("reading %s: %w", path, relErr)
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := r.ReadFile(rel)
 		if readErr != nil {
 			return fmt.Errorf("reading %s: %w", path, readErr)
 		}
