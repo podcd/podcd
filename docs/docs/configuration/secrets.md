@@ -16,6 +16,13 @@ On a podcd-gitops repository you can define references to a secret via `External
 
 A host fetches only the secrets its own workloads reference.
 
+### What Git may reference
+
+Anyone who can push to the repository writes these documents, so the agent limits what they can reach on the host:
+
+- `env:` references, and keys of the `env` store, read `agent.env` and the agent's environment, except the references `agent.yaml` uses for the agent's own access (the repository token, registry credentials). Those never resolve from Git.
+- `file:` references, the `file` store and `dataFrom` directories work only inside `secretsDir` in `agent.yaml`, after symlinks are resolved. Absolute paths must point inside it. Without `secretsDir`, no file is readable from Git. `agent.env`, the repository's SSH key and the files `agent.yaml` names for its own credentials are refused even inside `secretsDir`.
+
 ## `env` store - secrets from agent.env
 
 Reads variables from the agent's environment and its `envFile`.
@@ -95,7 +102,7 @@ metadata:
 spec:
   provider:
     file:
-      dir: /run/secrets/myapp   # absolute, or relative to secretsDir in agent.yaml
+      dir: myapp   # relative to secretsDir in agent.yaml; an absolute path must point inside it
 
 ---
 apiVersion: external-secrets.io/v1beta1
@@ -118,7 +125,7 @@ spec:
 ```yaml
   dataFrom:
     - extract:
-        key: /run/secrets/myapp   # directory; every file becomes one key
+        key: tls   # directory under dir; every file becomes one key
 ```
 
 ---

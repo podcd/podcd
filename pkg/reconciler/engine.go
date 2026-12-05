@@ -91,6 +91,7 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		ValuesFiles: valuesFiles,
 		Host:        ident.Host,
 		Secrets:     secrets.Default(cfg.SecretsDir, cfg.EnvFile),
+		GitSecrets:  gitSecrets(cfg, tokenRefs),
 		Log:         log,
 	}
 	return e, nil
@@ -137,7 +138,7 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 	if err != nil {
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
-	prov := NewProvisioner(index, e.source.Secrets)
+	prov := NewProvisioner(index, e.source.GitSecrets)
 	desired, err := index.Resolve(ctx, config.ResolveOptions{
 		Host:      e.source.Host,
 		Secrets:   prov,
@@ -569,4 +570,20 @@ func describeActions(actions []model.Action) []string {
 		out = append(out, string(a.Type)+" "+a.Subject())
 	}
 	return out
+}
+
+// gitSecrets is the resolver for references in Git: it refuses the references agent.yaml uses for
+// the agent's own access (repository token, registry logins), envFile and the SSH key.
+func gitSecrets(cfg config.AgentConfig, tokenRefs map[string]string) *secrets.Resolver {
+	var private, files []string
+	for _, ref := range tokenRefs {
+		private = append(private, ref)
+	}
+	for _, reg := range cfg.Registries {
+		private = append(private, reg.Username, reg.Password)
+	}
+	if a := cfg.Repository.Auth; a != nil && a.SSHKeyPath != "" {
+		files = append(files, a.SSHKeyPath)
+	}
+	return secrets.ForGit(cfg.SecretsDir, cfg.EnvFile, private, files...)
 }

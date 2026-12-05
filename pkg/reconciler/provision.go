@@ -3,8 +3,6 @@ package reconciler
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -195,20 +193,9 @@ func (f *fileSecretFetcher) fetchAll(_ context.Context, key string) (map[string]
 	if f.dir != "" && !strings.HasPrefix(key, "/") {
 		dir = f.dir + "/" + key
 	}
-	entries, err := os.ReadDir(dir)
+	out, err := f.resolver.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("file: reading directory %s: %w", dir, err)
-	}
-	out := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("file: reading %s: %w", entry.Name(), err)
-		}
-		out[entry.Name()] = strings.TrimRight(string(data), "\r\n")
+		return nil, fmt.Errorf("file: %w", err)
 	}
 	return out, nil
 }

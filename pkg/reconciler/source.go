@@ -18,7 +18,9 @@ type Source struct {
 	Repos   []*git.Repository
 	Host    string
 	Secrets *secrets.Resolver
-	Log     *slog.Logger
+	// GitSecrets resolves references written in Git (SecretStores): never the agent's own, file: only in secretsDir.
+	GitSecrets *secrets.Resolver
+	Log        *slog.Logger
 	// TokenRefs holds each repository's auth.token reference by repo name.
 	TokenRefs map[string]string
 	// ValuesFiles are agent.yaml values files, by repo name.

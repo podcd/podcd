@@ -205,7 +205,7 @@ func newTestEngine(t *testing.T, rt *fakeRuntime, docs string) (*Engine, string)
 	}
 	e.ident.Host = "vm-1"
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
-	e.source = &Source{Repos: repos, TokenRefs: tokenRefs, ValuesFiles: valuesFiles, Host: "vm-1", Secrets: secrets.Default("", ""), Log: log}
+	e.source = &Source{Repos: repos, TokenRefs: tokenRefs, ValuesFiles: valuesFiles, Host: "vm-1", Secrets: secrets.Default("", ""), GitSecrets: secrets.ForGit("", "", nil), Log: log}
 	return e, repoDir
 }
 
