@@ -215,3 +215,12 @@ func TestVaultThroughTheResolver(t *testing.T) {
 		t.Fatalf("Resolve() = %q, %v", got, err)
 	}
 }
+
+// caCert comes from Git: a device or an oversized file is refused instead of read without end.
+func TestVaultCACertMustBeASmallRegularFile(t *testing.T) {
+	for _, path := range []string{"/dev/zero", t.TempDir()} {
+		if _, err := NewVaultProvider(VaultOptions{Address: "https://vault.example.com", CACert: path, Token: func(context.Context) (string, error) { return "t", nil }}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("caCert %s: want a refusal, got %v", path, err)
+		}
+	}
+}

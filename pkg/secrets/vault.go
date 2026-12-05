@@ -78,7 +78,7 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 		if opts.CACert != "" {
-			pem, err := os.ReadFile(opts.CACert)
+			pem, err := readCACert(opts.CACert)
 			if err != nil {
 				return nil, fmt.Errorf("vault: reading caCert: %w", err)
 			}
@@ -332,4 +332,24 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 		return nil, resp.StatusCode, err
 	}
 	return out, resp.StatusCode, nil
+}
+
+// maxCACertBytes bounds a caCert read; the path comes from Git, so it may name anything.
+const maxCACertBytes = 1 << 20
+
+// readCACert reads a CA bundle: a regular file of at most maxCACertBytes, never a device or pipe.
+func readCACert(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }() // read-only; nothing to lose on close
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxCACertBytes {
+		return nil, fmt.Errorf("%s is not a regular file of at most 1 MiB", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxCACertBytes))
 }
