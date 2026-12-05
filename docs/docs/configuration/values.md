@@ -89,6 +89,8 @@ Go's own `text/template`, plus a small helper set:
 | `replace OLD NEW S` | `strings.ReplaceAll`. |
 | `quote V` | Go-quote a value, for embedding it as a JSON/YAML string literal. |
 
+A value is pasted into the template as text, so a value with a newline can add YAML fields: write `{{ .Values.x | quote }}` for any value that should stay one string. One template may render at most 4 MiB.
+
 ## Secrets and values
 
 Values may carry secret *names*: a template can emit an `ExternalSecret` or reference one by name:
