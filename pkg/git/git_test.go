@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -259,5 +260,14 @@ func TestSyncIsSafeToRepeatAfterAnInterruptedClone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo.Dir, "app.yaml")); err != nil {
 		t.Fatal("the checkout was not made")
+	}
+}
+
+// A URL starting with "-" is a repository to clone, never an option to git.
+func TestCloneTreatsADashURLAsARepository(t *testing.T) {
+	repo := New("infra", "--version", "main", "", t.TempDir())
+	err := repo.clone(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "repository '--version'") {
+		t.Fatalf("want the clone of repository \"--version\" to fail, got %v", err)
 	}
 }

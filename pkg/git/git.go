@@ -112,7 +112,7 @@ func (r *Repository) clone(ctx context.Context) error {
 	if err := os.RemoveAll(r.Dir); err != nil {
 		return err
 	}
-	args := []string{"clone", "--quiet", r.URL, r.Dir}
+	args := []string{"clone", "--quiet", "--", r.URL, r.Dir} // "--": a URL starting with "-" is not an option
 	if _, err := r.runIn(ctx, filepath.Dir(r.Dir), args...); err != nil {
 		return fmt.Errorf("%w: cloning %s: %v", ErrOffline, r.Name, err)
 	}
@@ -130,7 +130,7 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	}
 	candidates = append(candidates, r.Revision)
 	for _, c := range candidates {
-		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", c+"^{commit}")
+		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", c+"^{commit}")
 		if err == nil {
 			if sha := strings.TrimSpace(out); sha != "" {
 				return sha, nil
