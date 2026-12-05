@@ -436,7 +436,7 @@ func (ix *Index) checkNoOverlap(rendered *Documents) error {
 			doc := set[name]
 			target := cmp.Or(doc.Spec.Target.Name, name)
 			if prev, ok := targets[target]; ok {
-				return fmt.Errorf("Secret %q is the target of two ExternalSecrets: %s and %s", target, prev, doc.Source)
+				return fmt.Errorf("two ExternalSecrets target Secret %q: %s and %s", target, prev, doc.Source)
 			}
 			targets[target] = doc.Source
 		}

@@ -237,7 +237,7 @@ spec: {applications: [web]}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings) != 1 || !strings.Contains(findings[0].Err, `Secret "renamed-db" is the target of two ExternalSecrets`) {
+	if len(findings) != 1 || !strings.Contains(findings[0].Err, `two ExternalSecrets target Secret "renamed-db"`) {
 		t.Fatalf("want one finding for the shared target, got %+v", findings)
 	}
 }
