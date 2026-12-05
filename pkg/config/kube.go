@@ -86,6 +86,10 @@ func patchPod(pod corev1.Pod, override Override) (corev1.Pod, error) {
 	if err := sigyaml.UnmarshalStrict(patched, &out); err != nil {
 		return pod, fmt.Errorf("patched pod is not valid: %w", err)
 	}
+	// The Pod name is the application's identity; a renamed Pod could replace another application's.
+	if out.Name != pod.Name {
+		return pod, fmt.Errorf("an override cannot rename the Pod (%q to %q)", pod.Name, out.Name)
+	}
 	return out, nil
 }
 

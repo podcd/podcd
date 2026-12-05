@@ -112,7 +112,7 @@ func (r *Repository) clone(ctx context.Context) error {
 	if err := os.RemoveAll(r.Dir); err != nil {
 		return err
 	}
-	args := []string{"clone", "--quiet", r.URL, r.Dir}
+	args := []string{"clone", "--quiet", "--", r.URL, r.Dir} // "--": a URL starting with "-" is not an option
 	if _, err := r.runIn(ctx, filepath.Dir(r.Dir), args...); err != nil {
 		return fmt.Errorf("%w: cloning %s: %v", ErrOffline, r.Name, err)
 	}
@@ -121,6 +121,10 @@ func (r *Repository) clone(ctx context.Context) error {
 
 // Resolve turns the revision into a commit sha, from the local checkout only.
 func (r *Repository) Resolve(ctx context.Context) (string, error) {
+	// No branch, tag or sha starts with "-"; refused rather than handed to git as an option.
+	if strings.HasPrefix(r.Revision, "-") {
+		return "", fmt.Errorf("repository %s: revision %q is not a branch, tag or commit", r.Name, r.Revision)
+	}
 	candidates := []string{
 		"refs/remotes/origin/" + r.Revision,
 		"refs/tags/" + r.Revision,

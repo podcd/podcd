@@ -87,16 +87,28 @@ func isDocument(name string) bool {
 // HostNames returns the known host names, sorted.
 func (ix *Index) HostNames() []string { return slices.Sorted(maps.Keys(ix.Hosts)) }
 
-// LoadTree loads every .yaml/.yml/.tpl in a checkout, in sorted path order, skipping dot-directories.
+// LoadTree loads every .yaml/.yml/.tpl under root, in sorted path order, skipping dot-directories.
 func (ix *Index) LoadTree(repo, root string) error {
+	return ix.LoadTreeIn(repo, root, "")
+}
+
+// LoadTreeIn is LoadTree for the subdir of a checkout. Everything is read through the checkout as an
+// os.Root, so neither a symlinked file nor a symlinked directory can lead out of it; links inside it still work.
+func (ix *Index) LoadTreeIn(repo, checkout, subdir string) error {
+	r, err := os.OpenRoot(checkout)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", checkout, err)
+	}
+	defer func() { _ = r.Close() }() // read-only; nothing to lose on close
+	top := filepath.ToSlash(filepath.Clean(subdir))
 	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(r.FS(), top, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if path != root && strings.HasPrefix(name, ".") {
+			if p != top && strings.HasPrefix(name, ".") {
 				return fs.SkipDir
 			}
 			return nil
@@ -105,25 +117,25 @@ func (ix *Index) LoadTree(repo, root string) error {
 			return nil
 		}
 		if isDocument(name) || isTemplate(name) {
-			files = append(files, path)
+			files = append(files, p)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("walking %s: %w", root, err)
+		return fmt.Errorf("walking %s: %w", filepath.Join(checkout, subdir), err)
 	}
 	slices.Sort(files)
 
-	for _, path := range files {
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			rel = path
+	for _, p := range files {
+		rel := p
+		if top != "." {
+			rel = strings.TrimPrefix(p, top+"/")
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := r.ReadFile(p)
 		if readErr != nil {
-			return fmt.Errorf("reading %s: %w", path, readErr)
+			return fmt.Errorf("reading %s: %w", filepath.Join(checkout, p), readErr)
 		}
-		if err := ix.loadFile(repo, rel, data); err != nil {
+		if err := ix.loadFile(repo, filepath.FromSlash(rel), data); err != nil {
 			return err
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -25,6 +26,20 @@ func LoadValuesFile(path string) (Values, error) {
 		return nil, fmt.Errorf("reading values %s: %w", path, err)
 	}
 	return parseValues(path, data)
+}
+
+// LoadValuesFileIn reads the values file at rel inside root (the checkout); a path or symlink leading out of root is refused.
+func LoadValuesFileIn(root, rel string) (Values, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("reading values %s: %w", rel, err)
+	}
+	defer func() { _ = r.Close() }() // read-only; nothing to lose on close
+	data, err := r.ReadFile(rel)
+	if err != nil {
+		return nil, fmt.Errorf("reading values %s: %w", filepath.Join(root, rel), err)
+	}
+	return parseValues(filepath.Join(root, rel), data)
 }
 
 // parseValues decodes a values file's YAML.
@@ -118,9 +133,21 @@ func renderTemplate(name string, data []byte, values Values) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: template: %w", name, err)
 	}
-	var buf bytes.Buffer
+	var buf limitedBuffer
 	if err := tmpl.Execute(&buf, map[string]any{"Values": values}); err != nil {
 		return nil, fmt.Errorf("%s: template: %w", name, err)
 	}
 	return buf.Bytes(), nil
+}
+
+// maxRenderedBytes bounds one template's output size. It does not bound render time or intermediate values: a Git writer can run any Pod anyway.
+const maxRenderedBytes = 4 << 20
+
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxRenderedBytes {
+		return 0, fmt.Errorf("output exceeds %d MiB", maxRenderedBytes>>20)
+	}
+	return b.Buffer.Write(p)
 }
