@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -25,6 +26,20 @@ func LoadValuesFile(path string) (Values, error) {
 		return nil, fmt.Errorf("reading values %s: %w", path, err)
 	}
 	return parseValues(path, data)
+}
+
+// LoadValuesFileIn reads the values file at rel inside root; a path or symlink leading out of root is refused.
+func LoadValuesFileIn(root, rel string) (Values, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("reading values %s: %w", rel, err)
+	}
+	defer r.Close()
+	data, err := r.ReadFile(rel)
+	if err != nil {
+		return nil, fmt.Errorf("reading values %s: %w", filepath.Join(root, rel), err)
+	}
+	return parseValues(filepath.Join(root, rel), data)
 }
 
 // parseValues decodes a values file's YAML.

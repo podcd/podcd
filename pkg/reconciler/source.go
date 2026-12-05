@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 
 	"github.com/podcd/podcd/pkg/config"
@@ -72,7 +71,7 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 		revisions[repo.Name] = sha
 
 		for _, vf := range s.ValuesFiles[repo.Name] {
-			v, err := config.LoadValuesFile(filepath.Join(repo.TreePath(), vf))
+			v, err := config.LoadValuesFileIn(repo.TreePath(), vf)
 			if err != nil {
 				return nil, nil, revisions, offline, fmt.Errorf("repository %s: %w", repo.Name, err)
 			}
