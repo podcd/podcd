@@ -152,7 +152,7 @@ func TestQuadletAcceptsANetworkUnitAndAKubeUnitDependingOnIt(t *testing.T) {
 	} {
 		// Newer quadlet writes "--flag value" where older wrote "--flag=value".
 		spaced := strings.Replace(want, "=", " ", 1)
-		if !strings.Contains(text, want) && !(strings.HasPrefix(want, "--") && strings.Contains(text, spaced)) {
+		if !strings.Contains(text, want) && (!strings.HasPrefix(want, "--") || !strings.Contains(text, spaced)) {
 			t.Errorf("generated services are missing %q:\n%s", want, text)
 		}
 	}
