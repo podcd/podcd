@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,6 +184,102 @@ spec: {applications: [web]}
 	}
 	if len(findings) != 0 {
 		t.Fatalf("an ExternalSecret target must satisfy the reference at lint time: %+v", findings)
+	}
+}
+
+// externalSecret is an ExternalSecret document; target "" leaves the default, its own name.
+func externalSecret(name, target string) string {
+	doc := "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata: {name: " + name + "}\nspec:\n  secretStoreRef: {name: vault}\n"
+	if target != "" {
+		doc += "  target: {name: " + target + "}\n"
+	}
+	return doc + "  data:\n    - secretKey: PASSWORD\n      remoteRef: {key: secret/" + name + ", property: password}\n"
+}
+
+// sharedTargetRepo is a SecretStore, a Pod reading Secret "shared", a Host, and extra files.
+func sharedTargetRepo(extra map[string]string) map[string]string {
+	files := map[string]string{"repo.yaml": `
+apiVersion: external-secrets.io/v1beta1
+kind: SecretStore
+metadata: {name: vault}
+spec:
+  provider:
+    vault:
+      server: https://vault.example.com
+      auth:
+        tokenSecretRef: {name: env:VAULT_TOKEN}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+    - name: app
+      image: example.com/web` + pinned + `
+      envFrom:
+        - secretRef: {name: shared}
+---
+apiVersion: gitops.podcd.io/v1
+kind: Host
+metadata: {name: vm-1}
+spec: {applications: [web]}
+`}
+	maps.Copy(files, extra)
+	return files
+}
+
+// Two ExternalSecrets producing one Secret name: the reconcile would pick one at random.
+func TestLintReportsTwoExternalSecretsWithOneTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string // "" means no finding
+	}{
+		{"plain, one by default name", map[string]string{"es.yaml": externalSecret("db", "shared") + "---\n" + externalSecret("shared", "")}, `two ExternalSecrets target Secret "shared"`},
+		{"plain and rendered", map[string]string{"es.yaml": externalSecret("db", "shared"), "es.yaml.tpl": externalSecret("other", "shared")}, `two ExternalSecrets target Secret "shared"`},
+		{"two rendered", map[string]string{"a.yaml.tpl": externalSecret("a", "shared"), "b.yaml.tpl": externalSecret("b", "shared")}, `two ExternalSecrets target Secret "shared"`},
+		{"chain a to b, b to shared", map[string]string{"es.yaml": externalSecret("a", "b") + "---\n" + externalSecret("b", "shared")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, findings, err := lintFiles(t, sharedTargetRepo(tc.files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(findings) != 0 {
+					t.Fatalf("distinct targets must pass: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 || !strings.Contains(findings[0].Err, tc.want) {
+				t.Fatalf("want one finding %q, got %+v", tc.want, findings)
+			}
+		})
+	}
+}
+
+// The reconcile path: Resolve fails before the provisioner is handed any ExternalSecret.
+func TestResolveRejectsASharedTargetBeforeProvisioning(t *testing.T) {
+	ix := loadIndex(t, sharedTargetRepo(map[string]string{"es.yaml": externalSecret("db", "shared"), "es.yaml.tpl": externalSecret("other", "shared")}))
+	secrets := &recordingProvisioner{}
+	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1", Secrets: secrets})
+	if err == nil || !strings.Contains(err.Error(), `two ExternalSecrets target Secret "shared"`) {
+		t.Fatalf("want the shared target refused, got %v", err)
+	}
+	if secrets.added != nil {
+		t.Fatalf("the provisioner must not see ExternalSecrets of a host that does not compile: %v", secrets.added)
+	}
+}
+
+// podcd get: a shared target is a host that does not compile, not templates that did not render.
+func TestViewKeepsRenderedTemplatesWhenTargetsCollide(t *testing.T) {
+	ix := loadIndex(t, sharedTargetRepo(map[string]string{"es.yaml": externalSecret("db", "shared") + "---\n" + externalSecret("shared", ""), "other.yaml.tpl": externalSecret("other", "elsewhere")}))
+	v, err := ix.View(context.Background(), "vm-1", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot tell what vm-1 uses") || !strings.Contains(err.Error(), `two ExternalSecrets target Secret "shared"`) {
+		t.Fatalf("want the shared target reported as a host that does not compile, got %v", err)
+	}
+	if v == nil || v.Rendered == nil {
+		t.Fatal("templates rendered fine and must stay in the view")
 	}
 }
 
