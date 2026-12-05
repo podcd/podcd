@@ -41,7 +41,7 @@ func TestLoadTreeRefusesSymlinksOutOfTheRepository(t *testing.T) {
 // A symlink that stays inside the checkout still loads.
 func TestLoadTreeFollowsSymlinksInsideTheRepository(t *testing.T) {
 	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, "shared"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, "shared"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "shared", "cm.yml"), []byte(symlinkedConfigMap), 0o600); err != nil {

@@ -119,7 +119,7 @@ func (ix *Index) LoadTree(repo, root string) error {
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", root, err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }() // read-only; nothing to lose on close
 	for _, path := range files {
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {

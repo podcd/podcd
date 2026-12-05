@@ -34,7 +34,7 @@ func LoadValuesFileIn(root, rel string) (Values, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading values %s: %w", rel, err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }() // read-only; nothing to lose on close
 	data, err := r.ReadFile(rel)
 	if err != nil {
 		return nil, fmt.Errorf("reading values %s: %w", filepath.Join(root, rel), err)
