@@ -133,9 +133,21 @@ func renderTemplate(name string, data []byte, values Values) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: template: %w", name, err)
 	}
-	var buf bytes.Buffer
+	var buf limitedBuffer
 	if err := tmpl.Execute(&buf, map[string]any{"Values": values}); err != nil {
 		return nil, fmt.Errorf("%s: template: %w", name, err)
 	}
 	return buf.Bytes(), nil
+}
+
+// maxRenderedBytes bounds one template's output, so a short loop in Git cannot exhaust the agent's memory.
+const maxRenderedBytes = 4 << 20
+
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxRenderedBytes {
+		return 0, fmt.Errorf("output exceeds %d MiB", maxRenderedBytes>>20)
+	}
+	return b.Buffer.Write(p)
 }
