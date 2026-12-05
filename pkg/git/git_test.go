@@ -271,3 +271,11 @@ func TestCloneTreatsADashURLAsARepository(t *testing.T) {
 		t.Fatalf("want the clone of repository \"--version\" to fail, got %v", err)
 	}
 }
+
+// A revision starting with "-" is refused before git sees it.
+func TestRevisionStartingWithADashIsRefused(t *testing.T) {
+	repo := New("infra", newUpstream(t), "--all", "", t.TempDir())
+	if _, err := repo.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), `revision "--all" is not a branch, tag or commit`) {
+		t.Fatalf("want the revision refused, got %v", err)
+	}
+}

@@ -77,3 +77,45 @@ func TestLoadValuesFileInStaysInsideTheTree(t *testing.T) {
 		}
 	}
 }
+
+// With path: set, a link from the subdirectory to a shared file elsewhere in the checkout still loads.
+func TestLoadTreeInFollowsLinksToTheRestOfTheCheckout(t *testing.T) {
+	checkout := t.TempDir()
+	for _, d := range []string{"shared", filepath.Join("hosts", "prod")} {
+		if err := os.MkdirAll(filepath.Join(checkout, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "shared", "cm.txt"), []byte(symlinkedConfigMap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Join("..", "..", "shared", "cm.txt"), filepath.Join(checkout, "hosts", "prod", "cm.yaml"))
+	ix := NewIndex()
+	if err := ix.LoadTreeIn("infra", checkout, filepath.Join("hosts", "prod")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ix.ConfigMaps["linked"]; !ok {
+		t.Fatalf("the shared ConfigMap was not loaded: %v", ix.ConfigMaps)
+	}
+}
+
+// A path: component that Git turned into a symlink must not lead out of the checkout.
+func TestLoadTreeInRefusesASymlinkedSubdirectory(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "cm.yaml"), []byte(symlinkedConfigMap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "values.yaml"), []byte("leaked: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkout := t.TempDir()
+	symlink(t, outside, filepath.Join(checkout, "deploy"))
+
+	ix := NewIndex()
+	if err := ix.LoadTreeIn("infra", checkout, "deploy"); err == nil {
+		t.Fatalf("a symlinked path: directory was walked: %d ConfigMap(s)", len(ix.ConfigMaps))
+	}
+	if v, err := LoadValuesFileIn(checkout, filepath.Join("deploy", "values.yaml")); err == nil {
+		t.Fatalf("a values file behind a symlinked directory was read: %v", v)
+	}
+}

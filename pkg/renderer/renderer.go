@@ -113,8 +113,8 @@ func (r *Renderer) RenderNetwork(net model.Network) (NetworkUnit, error) {
 			return NetworkUnit{}, err
 		}
 	}
-	for k, v := range net.Options {
-		if err := checkUnitValue("network "+net.Name+" option", k+"="+v); err != nil {
+	for _, k := range slices.Sorted(maps.Keys(net.Options)) {
+		if err := checkUnitValue(fmt.Sprintf("network %s option %q", net.Name, k), k+"="+net.Options[k]); err != nil {
 			return NetworkUnit{}, err
 		}
 	}

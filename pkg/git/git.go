@@ -121,6 +121,10 @@ func (r *Repository) clone(ctx context.Context) error {
 
 // Resolve turns the revision into a commit sha, from the local checkout only.
 func (r *Repository) Resolve(ctx context.Context) (string, error) {
+	// No branch, tag or sha starts with "-"; refused rather than handed to git as an option.
+	if strings.HasPrefix(r.Revision, "-") {
+		return "", fmt.Errorf("repository %s: revision %q is not a branch, tag or commit", r.Name, r.Revision)
+	}
 	candidates := []string{
 		"refs/remotes/origin/" + r.Revision,
 		"refs/tags/" + r.Revision,
@@ -130,7 +134,7 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	}
 	candidates = append(candidates, r.Revision)
 	for _, c := range candidates {
-		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", c+"^{commit}")
+		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", c+"^{commit}")
 		if err == nil {
 			if sha := strings.TrimSpace(out); sha != "" {
 				return sha, nil

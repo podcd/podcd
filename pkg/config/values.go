@@ -28,7 +28,7 @@ func LoadValuesFile(path string) (Values, error) {
 	return parseValues(path, data)
 }
 
-// LoadValuesFileIn reads the values file at rel inside root; a path or symlink leading out of root is refused.
+// LoadValuesFileIn reads the values file at rel inside root (the checkout); a path or symlink leading out of root is refused.
 func LoadValuesFileIn(root, rel string) (Values, error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -140,7 +140,7 @@ func renderTemplate(name string, data []byte, values Values) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// maxRenderedBytes bounds one template's output, so a short loop in Git cannot exhaust the agent's memory.
+// maxRenderedBytes bounds one template's output size. It does not bound render time or intermediate values: a Git writer can run any Pod anyway.
 const maxRenderedBytes = 4 << 20
 
 type limitedBuffer struct{ bytes.Buffer }
