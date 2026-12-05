@@ -186,6 +186,62 @@ spec: {applications: [web]}
 	}
 }
 
+// Two ExternalSecrets producing one Secret name: the reconcile would pick one at random.
+// The second has no target, so it defaults to its own name.
+func TestLintReportsTwoExternalSecretsWithOneTarget(t *testing.T) {
+	_, findings, err := lintFiles(t, map[string]string{
+		"repo.yaml": `
+apiVersion: external-secrets.io/v1beta1
+kind: SecretStore
+metadata: {name: vault}
+spec:
+  provider:
+    vault:
+      server: https://vault.example.com
+      auth:
+        tokenSecretRef: {name: env:VAULT_TOKEN}
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: {name: db-creds}
+spec:
+  secretStoreRef: {name: vault}
+  target: {name: renamed-db}
+  data:
+    - secretKey: PASSWORD
+      remoteRef: {key: secret/prod/db, property: password}
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: {name: renamed-db}
+spec:
+  secretStoreRef: {name: vault}
+  data:
+    - secretKey: PASSWORD
+      remoteRef: {key: secret/staging/db, property: password}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+    - name: app
+      image: example.com/web` + pinned + `
+---
+apiVersion: gitops.podcd.io/v1
+kind: Host
+metadata: {name: vm-1}
+spec: {applications: [web]}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || !strings.Contains(findings[0].Err, `Secret "renamed-db" is the target of two ExternalSecrets`) {
+		t.Fatalf("want one finding for the shared target, got %+v", findings)
+	}
+}
+
 func TestLintStillReportsASecretNobodyProduces(t *testing.T) {
 	_, findings, err := lintFiles(t, map[string]string{
 		"repo.yaml": `

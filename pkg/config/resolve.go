@@ -429,6 +429,18 @@ func (ix *Index) checkNoOverlap(rendered *Documents) error {
 			return fmt.Errorf("Network %q is defined twice: %s and %s (rendered)", name, prev.Source, doc.Source)
 		}
 	}
+	// Two ExternalSecrets producing one Secret would leave the provisioner to pick one at random.
+	targets := map[string]Source{}
+	for _, set := range []map[string]Doc[ExternalSecretSpec]{ix.ExternalSecrets, rendered.ExternalSecrets} {
+		for _, name := range slices.Sorted(maps.Keys(set)) {
+			doc := set[name]
+			target := cmp.Or(doc.Spec.Target.Name, name)
+			if prev, ok := targets[target]; ok {
+				return fmt.Errorf("Secret %q is the target of two ExternalSecrets: %s and %s", target, prev, doc.Source)
+			}
+			targets[target] = doc.Source
+		}
+	}
 	return nil
 }
 
