@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -147,7 +148,7 @@ func TestQuadletAcceptsANetworkUnitAndAKubeUnitDependingOnIt(t *testing.T) {
 		t.Fatalf("quadlet rejected a rendered unit:\n%s\n--- network ---\n%s\n--- kube ---\n%s", text, nu.Content, ku.Content)
 	}
 	for _, want := range []string{
-		"network create", "--ignore", "--subnet=10.90.0.0/24", "--internal", "--opt mtu=1400", "--label io.podcd.network=backend backend",
+		"network create", "--ignore", "--subnet=10.90.0.0/24", "--internal", "--opt mtu=1400", "--label io.podcd.network=backend",
 		"Requires=podcd-backend-network.service", "After=podcd-backend-network.service", "--network=backend",
 	} {
 		// Newer quadlet writes "--flag value" where older wrote "--flag=value".
@@ -155,5 +156,9 @@ func TestQuadletAcceptsANetworkUnitAndAKubeUnitDependingOnIt(t *testing.T) {
 		if !strings.Contains(text, want) && (!strings.HasPrefix(want, "--") || !strings.Contains(text, spaced)) {
 			t.Errorf("generated services are missing %q:\n%s", want, text)
 		}
+	}
+	// Quadlet orders --label and --opt differently between runs; only the network name is fixed, last.
+	if !regexp.MustCompile(`(?m)^ExecStart=\S+ network create .* backend$`).MatchString(text) {
+		t.Errorf("network create does not end with the network name:\n%s", text)
 	}
 }
