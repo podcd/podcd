@@ -35,7 +35,7 @@ func TestGitSecretStoreCannotUseTheAgentsOwnCredentials(t *testing.T) {
 	}
 	cfg := config.DefaultAgentConfig()
 	cfg.EnvFile = envFile
-	cfg.Registries = []config.RegistryAuth{{Server: "registry.example.com", Username: "robot", Password: "env:REGISTRY_PASSWORD"}}
+	cfg.Registries = []config.RegistryAuth{{Server: "registry.example.com", Username: "robot", Password: "env:REGISTRY_PASSWORD"}} //nolint:gosec // a secret reference, not a credential
 	resolver := gitSecrets(cfg, map[string]string{"infra": "env:GITOPS_TOKEN"})
 
 	for _, ref := range []string{"env:GITOPS_TOKEN", "env:REGISTRY_PASSWORD", "env:VAULT_TOKEN"} {
