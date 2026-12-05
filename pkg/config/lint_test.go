@@ -271,6 +271,18 @@ func TestResolveRejectsASharedTargetBeforeProvisioning(t *testing.T) {
 	}
 }
 
+// podcd get: a shared target is a host that does not compile, not templates that did not render.
+func TestViewKeepsRenderedTemplatesWhenTargetsCollide(t *testing.T) {
+	ix := loadIndex(t, sharedTargetRepo(map[string]string{"es.yaml": externalSecret("db", "shared") + "---\n" + externalSecret("shared", ""), "other.yaml.tpl": externalSecret("other", "elsewhere")}))
+	v, err := ix.View(context.Background(), "vm-1", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot tell what vm-1 uses") || !strings.Contains(err.Error(), `two ExternalSecrets target Secret "shared"`) {
+		t.Fatalf("want the shared target reported as a host that does not compile, got %v", err)
+	}
+	if v == nil || v.Rendered == nil {
+		t.Fatal("templates rendered fine and must stay in the view")
+	}
+}
+
 func TestLintStillReportsASecretNobodyProduces(t *testing.T) {
 	_, findings, err := lintFiles(t, map[string]string{
 		"repo.yaml": `
