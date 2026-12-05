@@ -150,7 +150,9 @@ func TestQuadletAcceptsANetworkUnitAndAKubeUnitDependingOnIt(t *testing.T) {
 		"network create", "--ignore", "--subnet=10.90.0.0/24", "--internal", "--opt mtu=1400", "--label io.podcd.network=backend backend",
 		"Requires=podcd-backend-network.service", "After=podcd-backend-network.service", "--network=backend",
 	} {
-		if !strings.Contains(text, want) {
+		// Newer quadlet writes "--flag value" where older wrote "--flag=value".
+		spaced := strings.Replace(want, "=", " ", 1)
+		if !strings.Contains(text, want) && !(strings.HasPrefix(want, "--") && strings.Contains(text, spaced)) {
 			t.Errorf("generated services are missing %q:\n%s", want, text)
 		}
 	}
