@@ -79,6 +79,9 @@ func (ix *Index) resolve(ctx context.Context, opts ResolveOptions, plan hostPlan
 		delete(selected, ex)
 	}
 
+	if err := ix.checkExternalSecretTargets(rendered); err != nil {
+		return zero, err
+	}
 	docs := hostDocuments{ix, rendered}
 	if opts.Secrets != nil {
 		opts.Secrets.AddExternalSecrets(rendered.ExternalSecrets)
@@ -429,7 +432,11 @@ func (ix *Index) checkNoOverlap(rendered *Documents) error {
 			return fmt.Errorf("Network %q is defined twice: %s and %s (rendered)", name, prev.Source, doc.Source)
 		}
 	}
-	// Two ExternalSecrets producing one Secret would leave the provisioner to pick one at random.
+	return nil
+}
+
+// checkExternalSecretTargets: at most one ExternalSecret, plain or rendered, per target Secret. The provisioner keeps one per target and would pick one at random.
+func (ix *Index) checkExternalSecretTargets(rendered *Documents) error {
 	targets := map[string]Source{}
 	for _, set := range []map[string]Doc[ExternalSecretSpec]{ix.ExternalSecrets, rendered.ExternalSecrets} {
 		for _, name := range slices.Sorted(maps.Keys(set)) {

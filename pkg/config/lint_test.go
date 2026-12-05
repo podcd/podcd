@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,11 +187,18 @@ spec: {applications: [web]}
 	}
 }
 
-// Two ExternalSecrets producing one Secret name: the reconcile would pick one at random.
-// The second has no target, so it defaults to its own name.
-func TestLintReportsTwoExternalSecretsWithOneTarget(t *testing.T) {
-	_, findings, err := lintFiles(t, map[string]string{
-		"repo.yaml": `
+// externalSecret is an ExternalSecret document; target "" leaves the default, its own name.
+func externalSecret(name, target string) string {
+	doc := "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata: {name: " + name + "}\nspec:\n  secretStoreRef: {name: vault}\n"
+	if target != "" {
+		doc += "  target: {name: " + target + "}\n"
+	}
+	return doc + "  data:\n    - secretKey: PASSWORD\n      remoteRef: {key: secret/" + name + ", property: password}\n"
+}
+
+// sharedTargetRepo is a SecretStore, a Pod reading Secret "shared", a Host, and extra files.
+func sharedTargetRepo(extra map[string]string) map[string]string {
+	files := map[string]string{"repo.yaml": `
 apiVersion: external-secrets.io/v1beta1
 kind: SecretStore
 metadata: {name: vault}
@@ -201,25 +209,6 @@ spec:
       auth:
         tokenSecretRef: {name: env:VAULT_TOKEN}
 ---
-apiVersion: external-secrets.io/v1beta1
-kind: ExternalSecret
-metadata: {name: db-creds}
-spec:
-  secretStoreRef: {name: vault}
-  target: {name: renamed-db}
-  data:
-    - secretKey: PASSWORD
-      remoteRef: {key: secret/prod/db, property: password}
----
-apiVersion: external-secrets.io/v1beta1
-kind: ExternalSecret
-metadata: {name: renamed-db}
-spec:
-  secretStoreRef: {name: vault}
-  data:
-    - secretKey: PASSWORD
-      remoteRef: {key: secret/staging/db, property: password}
----
 apiVersion: v1
 kind: Pod
 metadata: {name: web}
@@ -227,18 +216,58 @@ spec:
   containers:
     - name: app
       image: example.com/web` + pinned + `
+      envFrom:
+        - secretRef: {name: shared}
 ---
 apiVersion: gitops.podcd.io/v1
 kind: Host
 metadata: {name: vm-1}
 spec: {applications: [web]}
-`,
-	})
-	if err != nil {
-		t.Fatal(err)
+`}
+	maps.Copy(files, extra)
+	return files
+}
+
+// Two ExternalSecrets producing one Secret name: the reconcile would pick one at random.
+func TestLintReportsTwoExternalSecretsWithOneTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string // "" means no finding
+	}{
+		{"plain, one by default name", map[string]string{"es.yaml": externalSecret("db", "shared") + "---\n" + externalSecret("shared", "")}, `two ExternalSecrets target Secret "shared"`},
+		{"plain and rendered", map[string]string{"es.yaml": externalSecret("db", "shared"), "es.yaml.tpl": externalSecret("other", "shared")}, `two ExternalSecrets target Secret "shared"`},
+		{"two rendered", map[string]string{"a.yaml.tpl": externalSecret("a", "shared"), "b.yaml.tpl": externalSecret("b", "shared")}, `two ExternalSecrets target Secret "shared"`},
+		{"chain a to b, b to shared", map[string]string{"es.yaml": externalSecret("a", "b") + "---\n" + externalSecret("b", "shared")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, findings, err := lintFiles(t, sharedTargetRepo(tc.files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(findings) != 0 {
+					t.Fatalf("distinct targets must pass: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 || !strings.Contains(findings[0].Err, tc.want) {
+				t.Fatalf("want one finding %q, got %+v", tc.want, findings)
+			}
+		})
 	}
-	if len(findings) != 1 || !strings.Contains(findings[0].Err, `two ExternalSecrets target Secret "renamed-db"`) {
-		t.Fatalf("want one finding for the shared target, got %+v", findings)
+}
+
+// The reconcile path: Resolve fails before the provisioner is handed any ExternalSecret.
+func TestResolveRejectsASharedTargetBeforeProvisioning(t *testing.T) {
+	ix := loadIndex(t, sharedTargetRepo(map[string]string{"es.yaml": externalSecret("db", "shared"), "es.yaml.tpl": externalSecret("other", "shared")}))
+	secrets := &recordingProvisioner{}
+	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1", Secrets: secrets})
+	if err == nil || !strings.Contains(err.Error(), `two ExternalSecrets target Secret "shared"`) {
+		t.Fatalf("want the shared target refused, got %v", err)
+	}
+	if secrets.added != nil {
+		t.Fatalf("the provisioner must not see ExternalSecrets of a host that does not compile: %v", secrets.added)
 	}
 }
 
