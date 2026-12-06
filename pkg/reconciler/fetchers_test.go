@@ -300,7 +300,7 @@ func TestFileStoreReadsUnderItsDirAndWholeDirectoriesForDataFrom(t *testing.T) {
 	must(os.WriteFile(filepath.Join(root, "tls", "key.pem"), []byte("KEY"), 0o600))
 	must(os.WriteFile(filepath.Join(root, "tls", "sub", "ignored"), []byte("x"), 0o600))
 
-	f := &fileSecretFetcher{resolver: secrets.Default(root, ""), dir: root}
+	f := &fileSecretFetcher{resolver: secrets.ForGit(root, "", nil), dir: root}
 	if v, err := f.fetch(context.Background(), "password", ""); err != nil || v != "pw" {
 		t.Fatalf("relative key under dir: got %q %v", v, err)
 	}
@@ -311,12 +311,15 @@ func TestFileStoreReadsUnderItsDirAndWholeDirectoriesForDataFrom(t *testing.T) {
 	if len(all) != 2 || all["cert.pem"] != "CERT" || all["key.pem"] != "KEY" {
 		t.Fatalf("one key per file, trailing newlines trimmed, subdirectories skipped: %v", all)
 	}
-	// An absolute key ignores dir.
+	// An absolute key ignores dir, but must stay inside secretsDir.
+	if all, err := f.fetchAll(context.Background(), filepath.Join(root, "tls")); err != nil || all["key.pem"] != "KEY" {
+		t.Fatalf("absolute key inside secretsDir: got %v %v", all, err)
+	}
 	abs := filepath.Join(t.TempDir(), "elsewhere")
-	must(os.MkdirAll(abs, 0o755))
+	must(os.MkdirAll(abs, 0o750))
 	must(os.WriteFile(filepath.Join(abs, "k"), []byte("v"), 0o600))
-	if all, err := f.fetchAll(context.Background(), abs); err != nil || all["k"] != "v" {
-		t.Fatalf("absolute key: got %v %v", all, err)
+	if all, err := f.fetchAll(context.Background(), abs); err == nil {
+		t.Fatalf("absolute key outside secretsDir was read: %v", all)
 	}
 	if _, err := f.fetchAll(context.Background(), "missing"); err == nil {
 		t.Fatal("a missing directory must be an error")

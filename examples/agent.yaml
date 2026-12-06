@@ -59,7 +59,7 @@ repository:
 # Where Quadlet units are written. Must be a directory systemd --user reads.
 # unitDir: /home/podcd/.config/containers/systemd
 
-# Root for relative file: secret references.
+# Root for relative file: secret references, and the only place file: references written in Git may read.
 # secretsDir: ""
 
 # KEY=value file read for env: references (and loaded by the systemd unit).
