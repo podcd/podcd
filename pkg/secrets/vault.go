@@ -339,6 +339,12 @@ const maxCACertBytes = 1 << 20
 
 // readCACert reads a CA bundle: a regular file of at most maxCACertBytes, never a device or pipe.
 func readCACert(path string) ([]byte, error) {
+	// Check before opening: opening a named pipe blocks until someone writes to it.
+	if info, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file of at most 1 MiB", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
