@@ -267,6 +267,14 @@ func (c AgentConfig) Validate() error {
 			p.add("registries[%d]: password must be a secret reference such as env:REGISTRY_PASSWORD, not a literal (agent.yaml is not a secret store)", i)
 		}
 	}
+	if c.SecretsDir != "" {
+		home, _ := os.UserHomeDir()
+		for _, d := range []struct{ what, dir string }{{"the home directory", home}, {"stateDir", c.StateDir}, {"XDG_RUNTIME_DIR", os.Getenv("XDG_RUNTIME_DIR")}} {
+			if d.dir != "" && pathWithin(d.dir, c.SecretsDir) {
+				p.add("secretsDir %s contains %s (%s): Git's file: references read anything inside secretsDir, so point it at a directory that holds only secrets", c.SecretsDir, d.what, d.dir)
+			}
+		}
+	}
 	if c.ImagePrune < 0 {
 		p.add("imagePrune %s must not be negative (0s disables it)", c.ImagePrune)
 	}
@@ -335,4 +343,16 @@ func expandPath(p string) string {
 		}
 	}
 	return os.ExpandEnv(p)
+}
+
+// pathWithin reports whether path is dir or lies under it, after resolving symlinks where the paths exist.
+func pathWithin(path, dir string) bool {
+	resolve := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	rel, err := filepath.Rel(resolve(dir), resolve(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

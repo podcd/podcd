@@ -539,3 +539,39 @@ func TestMetricsAddressMustBeHostPort(t *testing.T) {
 		}
 	}
 }
+
+// Git's file: references read anything in secretsDir, so it must not contain the agent's other files.
+func TestAgentConfigRejectsASecretsDirHoldingTheAgentsFiles(t *testing.T) {
+	home := t.TempDir()
+	runtimeDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	base := AgentConfig{
+		EnvFile:    filepath.Join(home, ".config", "podcd", "agent.env"),
+		Runtime:    "podman",
+		LogFormat:  "text",
+		StateDir:   filepath.Join(home, ".local", "state", "podcd"),
+		Repository: RepositorySpec{Name: "infra", URL: "https://example.com/infra.git"},
+	}
+	for name, tc := range map[string]struct{ dir, want string }{
+		"home":            {home, "the home directory"},
+		"root":            {"/", "the home directory"},
+		"above stateDir":  {filepath.Join(home, ".local"), "stateDir"},
+		"stateDir itself": {base.StateDir, "stateDir"},
+		"runtime dir":     {runtimeDir, "XDG_RUNTIME_DIR"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base
+			cfg.SecretsDir = tc.dir
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "secretsDir") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("secretsDir %s: want a refusal naming %s, got: %v", tc.dir, tc.want, err)
+			}
+		})
+	}
+
+	cfg := base
+	cfg.SecretsDir = filepath.Join(t.TempDir(), "secrets")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a dedicated secrets directory must validate: %v", err)
+	}
+}

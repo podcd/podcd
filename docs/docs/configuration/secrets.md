@@ -21,7 +21,7 @@ A host fetches only the secrets its own workloads reference.
 Anyone who can push to the repository writes these documents, so the agent limits what they can reach on the host:
 
 - `env:` references, and keys of the `env` store, read `agent.env` and the agent's environment, except the references `agent.yaml` uses for the agent's own access (the repository token, registry credentials). Those never resolve from Git.
-- `file:` references, the `file` store and `dataFrom` directories work only inside `secretsDir` in `agent.yaml`, after symlinks are resolved. Absolute paths must point inside it. Without `secretsDir`, no file is readable from Git. `agent.env`, the repository's SSH key and the files `agent.yaml` names for its own credentials are refused even inside `secretsDir`.
+- `file:` references, the `file` store and `dataFrom` directories work only inside `secretsDir` in `agent.yaml`, after symlinks are resolved. Absolute paths must point inside it. Without `secretsDir`, no file is readable from Git. `agent.env`, the repository's SSH key and the files `agent.yaml` names for its own credentials are refused even inside `secretsDir`. `secretsDir` itself must be a directory that holds only secrets: the agent refuses to start if it is, or contains, the home directory, `stateDir` or `XDG_RUNTIME_DIR`.
 
 ## `env` store - secrets from agent.env
 
