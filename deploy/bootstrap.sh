@@ -323,7 +323,8 @@ fi
 
 info "installing podcd-agent.service"
 
-as_user /usr/local/bin/podcd install
+# --yes: the unit is generated from the config, and a re-run must not stop at the overwrite prompt
+as_user /usr/local/bin/podcd install --yes
 
 # enable-linger can take a moment to bring up the user manager.
 for _ in {1..10}; do
@@ -336,7 +337,9 @@ done
 info "starting podcd-agent.service"
 
 as_user systemctl --user daemon-reload
-as_user systemctl --user enable --now podcd-agent.service
+as_user systemctl --user enable podcd-agent.service
+# restart, not start: on an upgrade the running agent still holds the old binary
+as_user systemctl --user restart podcd-agent.service
 
 # ------------------------------------------------------------------------- done
 
