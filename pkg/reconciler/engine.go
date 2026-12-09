@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -98,6 +99,7 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		SSHKeyRefs:  map[string]string{},
 		KeyDir:      cfg.StateDir,
 		ValuesFiles: valuesFiles,
+		LockPath:    filepath.Join(cfg.ReposDir(), ".lock"),
 		Host:        ident.Host,
 		Secrets:     agentSecrets,
 		GitSecrets:  gitSecrets(cfg, tokenRefs),

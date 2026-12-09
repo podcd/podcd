@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/git"
 	"github.com/podcd/podcd/pkg/secrets"
@@ -59,5 +61,25 @@ func TestLoadIndexFollowsLinksFromPathToTheRestOfTheCheckout(t *testing.T) {
 	}
 	if values["linked"] != true {
 		t.Fatalf("the shared values file was not loaded: %v", values)
+	}
+}
+
+// Loading waits for whoever holds the checkout lock (the agent, or `podcd plan` in another process) and gives
+// up when its context ends, rather than checking out a tree the other is reading.
+func TestLoadIndexWaitsForTheCheckoutLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos", ".lock")
+	held, err := AcquireWait(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Source{LockPath: path}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, _, _, _, err := s.LoadIndex(ctx); err == nil || !strings.Contains(err.Error(), "waiting for lock") {
+		t.Fatalf("loaded while the lock was held: %v", err)
+	}
+	go func() { time.Sleep(100 * time.Millisecond); held.Release() }()
+	if _, _, _, _, err := s.LoadIndex(context.Background()); err != nil {
+		t.Fatalf("after release: %v", err)
 	}
 }

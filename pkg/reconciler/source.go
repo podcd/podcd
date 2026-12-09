@@ -32,6 +32,9 @@ type Source struct {
 	KeyDir string
 	// ValuesFiles are agent.yaml values files, by repo name.
 	ValuesFiles map[string][]string
+	// LockPath, when set, is held while checkouts are fetched and read, so two processes (the agent and
+	// `podcd plan`) never check out a tree the other is reading.
+	LockPath string
 
 	// offline holds the repositories whose outage was already warned about.
 	offline map[string]bool
@@ -46,6 +49,13 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 	revisions := map[string]string{}
 	var offline []string
 	values := config.Values{}
+	if s.LockPath != "" {
+		lock, err := AcquireWait(ctx, s.LockPath)
+		if err != nil {
+			return nil, nil, revisions, offline, err
+		}
+		defer lock.Release()
+	}
 
 	for _, repo := range s.Repos {
 		if len(only) > 0 && !slices.Contains(only, repo.Name) {
