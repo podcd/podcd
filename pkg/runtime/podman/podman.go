@@ -362,18 +362,27 @@ func parseShowBlocks(out string) map[string]map[string]string {
 }
 
 // Apply writes the unit for one application and (re)starts it.
-func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
+func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
 		return err
 	}
+	stopped := false
 
 	// Quadlet's stop runs kube down on the manifest on disk. Stop before replacing it, so what the old one
 	// played is taken down, its Secrets in podman's store included, not what the new one would play.
-	if _, err := os.Stat(unit.ManifestPath); err == nil {
+	if _, statErr := os.Stat(unit.ManifestPath); statErr == nil {
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
 			return fmt.Errorf("stopping %s: %w", unit.ServiceName, err)
 		}
+		// A failure before the restart below starts again what is on disk: files are replaced whole, so
+		// that is the old version or the new one, not nothing.
+		stopped = true
+		defer func() {
+			if err != nil && stopped {
+				_, _ = r.systemctlRun(context.WithoutCancel(ctx), "start", unit.ServiceName)
+			}
+		}()
 	}
 
 	// Manifest may contain resolved secrets: readable by the agent user only.
@@ -398,6 +407,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}
+	stopped = false // the restart is the start; a failed one is reported, not retried
 	if _, err := r.systemctlRun(ctx, "restart", unit.ServiceName); err != nil {
 		return fmt.Errorf("starting %s: %w%s", unit.ServiceName, err, r.diagnose(ctx, app.Name))
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -453,6 +454,30 @@ func TestApplyStopsWithTheOldManifestBeforeReplacingIt(t *testing.T) {
 	}
 	if len(f.calls) != 3 || f.calls[0].args != "--user stop podcd-api.service" || f.calls[2].args != "--user restart podcd-api.service" {
 		t.Fatalf("want stop, daemon-reload, restart; got %+v", f.calls)
+	}
+}
+
+// A step failing between the stop and the restart starts the pod again from what is on disk, rather than
+// leaving it stopped until a later apply succeeds.
+func TestApplyStartsThePodAgainWhenAWriteFailsAfterTheStop(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	old := writeUnit(t, r, app("api"), true)
+	kubeDir := filepath.Dir(old.ManifestPath)
+	if err := os.Chmod(kubeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(kubeDir, 0o700) })
+	next := app("api")
+	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
+	if err := r.Apply(context.Background(), next); err == nil {
+		t.Skip("the kube directory is writable anyway (running as root?)")
+	}
+	var calls []string
+	for _, c := range f.calls {
+		calls = append(calls, c.args)
+	}
+	if want := []string{"--user stop podcd-api.service", "--user start podcd-api.service"}; !slices.Equal(calls, want) {
+		t.Fatalf("got %v, want %v", calls, want)
 	}
 }
 
