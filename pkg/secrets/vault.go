@@ -3,8 +3,10 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,8 +205,9 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 
 	data, status, err := v.readOnce(ctx, ref)
-	if status == http.StatusForbidden {
-		// The token expired or was revoked underneath us: log in again, once.
+	if status == http.StatusForbidden && !v.tokenValid(ctx) {
+		// The token expired or was revoked underneath us: log in again, once. A 403 for a token that is
+		// still valid is a policy refusal; logging in again would only add a token.
 		v.token = ""
 		data, status, err = v.readOnce(ctx, ref)
 	}
@@ -220,6 +223,15 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 	v.cache[cacheKey] = cacheEntry{data: data, expires: time.Now().Add(v.opts.CacheTTL)}
 	return data, nil
+}
+
+// tokenValid asks Vault whether the current token is still alive. The caller holds the mutex.
+func (v *VaultProvider) tokenValid(ctx context.Context) bool {
+	if v.token == "" {
+		return false
+	}
+	_, status, err := v.do(ctx, http.MethodGet, v.opts.Address+"/v1/auth/token/lookup-self", nil)
+	return err == nil && status == http.StatusOK
 }
 
 // readOnce performs one authenticated read. The caller holds the mutex.
@@ -374,6 +386,21 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 	}
 	return out, resp.StatusCode, nil
 }
+
+// CACertFingerprint identifies a CA bundle's content, so a client built from it can be rebuilt when the
+// bundle changes; "" when it cannot be read (building the client then reports why).
+func CACertFingerprint(path string) string {
+	if path == "" {
+		return ""
+	}
+	pem, err := readCACert(path)
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(sha256Sum(pem))
+}
+
+func sha256Sum(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
 
 // maxCACertBytes bounds a caCert read; the path comes from Git, so it may name anything.
 const maxCACertBytes = 1 << 20

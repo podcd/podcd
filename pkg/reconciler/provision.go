@@ -40,11 +40,26 @@ type storeEntry struct {
 
 func newStoreCache() *storeCache { return &storeCache{entries: map[string]storeEntry{}} }
 
+// retain drops the stores Git no longer defines, with their logins and cached reads.
+func (c *storeCache) retain(stores map[string]config.Doc[config.SecretStoreSpec]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name := range c.entries {
+		if _, ok := stores[name]; !ok {
+			delete(c.entries, name)
+		}
+	}
+}
+
 // fetcher returns the store's fetcher, made anew only when there is none or the provider changed.
 func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, agent *secrets.Resolver) (secretFetcher, error) {
 	spec, err := json.Marshal(provider)
 	if err != nil {
 		return nil, err
+	}
+	// The bundle is read when the client is built: a changed file needs a new client.
+	if provider.Vault != nil {
+		spec = append(spec, secrets.CACertFingerprint(provider.Vault.CACert)...)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

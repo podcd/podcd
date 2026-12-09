@@ -175,6 +175,7 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 	}
 	prov := NewProvisioner(index, e.source.GitSecrets)
 	if e.stores != nil { // nil in an engine built without NewEngine
+		e.stores.retain(index.SecretStores)
 		prov.stores = e.stores
 	}
 	desired, err := index.Resolve(ctx, config.ResolveOptions{

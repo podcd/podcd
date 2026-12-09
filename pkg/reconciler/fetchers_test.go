@@ -2,7 +2,14 @@ package reconciler
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/secrets"
@@ -41,14 +49,23 @@ func (f *fakeVault) serve(t *testing.T) string {
 		f.logins.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": "approle-token", "lease_duration": 3600}})
 	})
+	mux.HandleFunc("GET /v1/auth/token/lookup-self", func(w http.ResponseWriter, r *http.Request) {
+		if tok := r.Header.Get("X-Vault-Token"); tok != f.token && tok != "approle-token" {
+			w.WriteHeader(http.StatusForbidden)
+		}
+	})
 	mux.HandleFunc("GET /v1/", func(w http.ResponseWriter, r *http.Request) {
 		f.lastNS = r.Header.Get("X-Vault-Namespace")
 		if tok := r.Header.Get("X-Vault-Token"); tok != f.token && tok != "approle-token" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		f.reads.Add(1)
 		path := strings.Replace(strings.TrimPrefix(r.URL.Path, "/v1/"), "/data/", "/", 1)
+		if path == "secret/demo/denied" { // a valid token whose policy does not cover the path
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		f.reads.Add(1)
 		values, ok := f.data[path]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -231,6 +248,106 @@ func TestStoreLoginOutlivesOneReconcile(t *testing.T) {
 	reconcile(strings.ReplaceAll(repo, "server: "+url+"\n      auth:\n        appRole", "server: "+url+"/\n      auth:\n        appRole"))
 	if got := f.logins.Load(); got != 2 {
 		t.Errorf("a changed store logs in again: want 2 logins, got %d", got)
+	}
+}
+
+// A path the role may not read is refused with 403 like an expired token; the token is checked, kept, and no
+// new login is made for it.
+func TestAPolicyRefusalKeepsTheLogin(t *testing.T) {
+	f, url := newFakeVault(t)
+	repo := strings.ReplaceAll(vaultRepoTemplate, "SERVER", url) + `---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: {name: denied}
+spec:
+  secretStoreRef: {name: by-approle}
+  data:
+    - secretKey: x
+      remoteRef: {key: secret/demo/denied, property: p}
+`
+	resolver := resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n")
+	stores := newStoreCache()
+	for range 3 {
+		p := NewProvisioner(indexFrom(t, repo), resolver)
+		p.stores = stores
+		if _, _, err := p.ProvisionSecret(context.Background(), "denied"); err == nil || !strings.Contains(err.Error(), "403") {
+			t.Fatalf("want the refusal, got %v", err)
+		}
+	}
+	if got := f.logins.Load(); got != 1 {
+		t.Errorf("three refused reads: want one login, got %d", got)
+	}
+}
+
+// Stores Git no longer defines leave the cache, with their login and reads.
+func TestRemovedStoresLeaveTheCache(t *testing.T) {
+	_, url := newFakeVault(t)
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	stores := newStoreCache()
+	p := NewProvisioner(ix, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	p.stores = stores
+	if _, _, err := p.ProvisionSecret(context.Background(), "demo-tls-material"); err != nil {
+		t.Fatal(err)
+	}
+	stores.retain(map[string]config.Doc[config.SecretStoreSpec]{"by-token": {}})
+	if len(stores.entries) != 0 {
+		t.Errorf("a removed store is still cached: %v", stores.entries)
+	}
+}
+
+// The CA bundle is read when a store's client is built; a fixed bundle builds a new client at the next reconcile.
+func TestAChangedCABundleIsReadAgain(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]any{"p": "v"}}})
+	}))
+	t.Cleanup(srv.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "unrelated"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	unrelated, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	writeCA := func(der []byte) {
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := `apiVersion: external-secrets.io/v1beta1
+kind: SecretStore
+metadata: {name: tls}
+spec:
+  provider:
+    vault:
+      server: ` + srv.URL + `
+      caCert: ` + ca + `
+      auth: {tokenSecretRef: {name: env:VAULT_TOKEN}}
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: {name: s}
+spec:
+  secretStoreRef: {name: tls}
+  data: [{secretKey: p, remoteRef: {key: secret/x, property: p}}]
+`
+	resolver := resolverWith(t, "VAULT_TOKEN=t\n")
+	stores := newStoreCache()
+	provision := func() error {
+		p := NewProvisioner(indexFrom(t, repo), resolver)
+		p.stores = stores
+		_, _, err := p.ProvisionSecret(context.Background(), "s")
+		return err
+	}
+	writeCA(unrelated)
+	if err := provision(); err == nil {
+		t.Fatal("a wrong CA was trusted")
+	}
+	writeCA(srv.Certificate().Raw)
+	if err := provision(); err != nil {
+		t.Fatalf("the fixed CA bundle was not read again: %v", err)
 	}
 }
 
