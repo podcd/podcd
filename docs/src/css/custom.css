@@ -540,6 +540,7 @@ h3 code {
 .dg-agent { stroke: var(--accent); stroke-width: 1.5; }
 .dg-line { fill: none; stroke: var(--muted); stroke-width: 1.25; }
 .dg-head { fill: var(--muted); }
+.dg-dash { stroke-dasharray: 4 3; }
 .dg-ink { fill: none; stroke: var(--ink); stroke-width: 1.5; }
 .dg-work { fill: var(--accent); }
 .dg-label { fill: var(--muted); font-size: 12px; }

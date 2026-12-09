@@ -3,9 +3,11 @@ id: secrets
 title: Secrets
 ---
 
+import SecretsDiagram from '@site/src/components/SecretsDiagram';
+
 ## How it works
 
-![An ExternalSecret in Git references a value in Vault; podcd fetches it on the host and bundles the resulting Secret into the pod manifest podman plays](../../static/img/secrets.svg)
+<SecretsDiagram />
 
 On a podcd-gitops repository you can define references to a secret via `ExternalSecret` and its `SecretStore`
 
