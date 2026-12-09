@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/git"
@@ -40,6 +41,10 @@ type Source struct {
 	offline map[string]bool
 }
 
+// checkoutLockWait bounds the wait for the checkout lock: a holder stuck longer (a suspended `podcd plan`)
+// fails the reconcile, which is retried, instead of stalling the agent unseen.
+var checkoutLockWait = 6 * time.Minute
+
 // LoadIndex fetches and loads every repository, returning the index, the
 // agent.yaml values, the commits, and the repositories that were offline.
 // On failure the commits and offline repositories found so far are still
@@ -50,9 +55,16 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 	var offline []string
 	values := config.Values{}
 	if s.LockPath != "" {
-		lock, err := AcquireWait(ctx, s.LockPath)
+		lock, err := Acquire(s.LockPath)
 		if err != nil {
-			return nil, nil, revisions, offline, err
+			// Another podcd is fetching or reading; wait, but not past one git timeout, and say so.
+			s.logger().Warn("waiting for another podcd to finish with the checkout", "lock", s.LockPath)
+			waitCtx, cancel := context.WithTimeout(ctx, checkoutLockWait)
+			lock, err = AcquireWait(waitCtx, s.LockPath)
+			cancel()
+			if err != nil {
+				return nil, nil, revisions, offline, err
+			}
 		}
 		defer func() { _ = lock.Release() }() // closing drops the flock even if unlocking failed
 	}
