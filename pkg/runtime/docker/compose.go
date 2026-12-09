@@ -405,6 +405,10 @@ func nestedMountpoints(mounts []mountpoint) []file {
 				continue
 			}
 			rel := strings.TrimPrefix(child.dst, parent.dst+"/")
+			// Validation refuses a .. in a mountPath; a manifest replayed from disk never climbs out either.
+			if !filepath.IsLocal(rel) {
+				continue
+			}
 			out = append(out, file{path: filepath.Join(parent.src, rel), dir: !child.file, mode: 0o644})
 		}
 	}
