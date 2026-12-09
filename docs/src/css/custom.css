@@ -1,9 +1,6 @@
-/*
- * podcd docs theme. Quiet surfaces, one blue accent, hairline rules, 2px radius, no shadows or gradients.
- * Every colour below is a role; components read roles, never raw values. Each text pair passes WCAG AA in both modes.
- */
+/* podcd docs theme. Components read the colour roles below, never raw values. */
 
-/* --- fonts: served from this site, no font host (licences in static/fonts) --- */
+/* --- fonts (self-hosted, licences in static/fonts) --- */
 
 @font-face {
   font-family: 'Inter';
@@ -29,7 +26,7 @@
   font-display: swap;
 }
 
-/* --- roles: light --------------------------------------------------------- */
+/* --- roles: light --- */
 
 :root {
   --paper: #f2f1ee;
@@ -60,7 +57,7 @@
   --font-mono: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace;
 }
 
-/* --- roles: dark ---------------------------------------------------------- */
+/* --- roles: dark --- */
 
 [data-theme='dark'] {
   --paper: #121316;
@@ -84,7 +81,7 @@
   --code-deleted: #ff8a7a;
 }
 
-/* --- Infima, mapped onto the roles ---------------------------------------- */
+/* --- Infima --- */
 
 :root,
 [data-theme='dark'] {
@@ -172,18 +169,18 @@
   outline-offset: 2px;
 }
 
-/* fix headers visually cut off by the fixed navbar */
+/* keep anchored headings clear of the fixed navbar */
 .anchor {
   scroll-margin-top: calc(var(--ifm-navbar-height) + 1.5rem);
 }
 
-/* --- navbar: a sunken slab, mark and mono wordmark on the left -------------- */
+/* --- navbar --- */
 
 .navbar {
   border-bottom: 1px solid var(--rule);
 }
 
-/* The mark is wide and short inside a square file: a wide box with cover crops the empty top and bottom. */
+/* wide mark in a square file: crop the empty top and bottom */
 .navbar__logo {
   height: 1.5rem;
   margin-right: 0.5rem;
@@ -213,7 +210,7 @@
   color: var(--ink);
 }
 
-/* --- sidebar: section labels, items with an accent rule when active --------- */
+/* --- sidebar --- */
 
 .theme-doc-sidebar-container {
   border-right-color: var(--rule) !important;
@@ -253,7 +250,7 @@
   background: var(--paper-2);
 }
 
-/* --- content: type ---------------------------------------------------------- */
+/* --- content --- */
 
 .markdown {
   --ifm-h1-font-size: 2rem;
@@ -284,7 +281,7 @@
   text-decoration-color: currentColor;
 }
 
-/* Inline code: a tint, no border, so code-heavy paragraphs stay calm. */
+/* inline code: tint, no border */
 .markdown :not(pre) > code {
   border: 0;
   color: var(--ink);
@@ -296,7 +293,7 @@ h3 code {
   font-size: 0.9em;
 }
 
-/* --- code blocks ------------------------------------------------------------ */
+/* --- code blocks --- */
 
 .theme-code-block {
   border: 1px solid var(--rule);
@@ -308,7 +305,13 @@ h3 code {
   border-radius: 2px;
 }
 
-/* --- tables: a header rule and row hairlines, no stripes or boxes ----------- */
+/* wrap long lines instead of scrolling sideways */
+.theme-code-block pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- tables --- */
 
 .markdown table {
   font-size: 0.9375rem;
@@ -332,7 +335,12 @@ h3 code {
   vertical-align: top;
 }
 
-/* --- admonitions: a 2px side rule and a label, no filled box ----------------- */
+/* long metric and field names wrap instead of squeezing the next column */
+.markdown td code {
+  overflow-wrap: anywhere;
+}
+
+/* --- admonitions --- */
 
 .theme-admonition.alert {
   --ifm-alert-background-color: var(--paper-2);
@@ -369,7 +377,7 @@ h3 code {
   fill: var(--ifm-alert-border-color);
 }
 
-/* --- diagrams: Mermaid follows the theme, inside a quiet frame -------------- */
+/* --- diagrams --- */
 
 .docusaurus-mermaid-container {
   border: 1px solid var(--rule);
@@ -380,7 +388,7 @@ h3 code {
   text-align: center;
 }
 
-/* --- breadcrumbs, TOC, pagination ------------------------------------------- */
+/* --- breadcrumbs, TOC, pagination --- */
 
 .breadcrumbs {
   font-size: 0.8125rem;
@@ -426,7 +434,7 @@ h3 code {
   font-size: 0.8125rem;
 }
 
-/* --- footer: sunken, hairline on top ---------------------------------------- */
+/* --- footer --- */
 
 .footer {
   border-top: 1px solid var(--rule);
@@ -444,7 +452,7 @@ h3 code {
   padding-top: 1.5rem;
 }
 
-/* --- motion: colour steps only; nothing moves under reduced motion ---------- */
+/* --- reduced motion --- */
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -455,7 +463,7 @@ h3 code {
   }
 }
 
-/* Drawn diagrams (draw.io SVG) are light artwork: in both modes they sit on a white frame, never inverted. */
+/* draw.io diagrams are light artwork: white frame in both themes */
 .markdown img {
   background: #ffffff;
   border: 1px solid var(--rule);
@@ -463,7 +471,7 @@ h3 code {
   padding: 1rem;
 }
 
-/* The line under a page's h1 (welcome page). */
+/* line under the welcome page h1 */
 .lead {
   font-size: 1.25rem;
   line-height: 1.5;
@@ -471,7 +479,7 @@ h3 code {
   margin-top: -0.75rem;
 }
 
-/* Below desktop the search box is narrow: the ctrl+K hint would cover the placeholder. */
+/* narrow search box: the ctrl+K hint covers the placeholder */
 @media (max-width: 1100px) {
   .navbar [class*='searchHintContainer'] {
     display: none;
