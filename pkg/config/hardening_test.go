@@ -130,3 +130,35 @@ func TestEveryBrokenTemplateIsReported(t *testing.T) {
 		t.Fatalf("want both templates reported, got %v", err)
 	}
 }
+
+// Dropping an absent optional Secret for one host must not edit the document loaded from Git: a host
+// resolved later from the same index, where the Secret exists, keeps the reference.
+func TestDroppingAnOptionalSecretLeavesTheLoadedPodAlone(t *testing.T) {
+	ix := loadIndex(t, map[string]string{
+		"hosts.yaml": "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [web]}\n---\n" +
+			"apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-2}\nspec: {applications: [web], values: [vm2.yaml]}\n",
+		"vm2.yaml":       "withCreds: true\n",
+		"creds.yaml.tpl": "{{ if .Values.withCreds }}apiVersion: v1\nkind: Secret\nmetadata: {name: creds}\nstringData: {k: v}\n{{ end }}",
+		"web.yaml": `
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+    - name: web
+      image: nginx
+      envFrom: [{secretRef: {name: creds, optional: true}}]
+`,
+	})
+	ctx := context.Background()
+	for _, host := range []string{"vm-1", "vm-2"} {
+		got, err := ix.Resolve(ctx, ResolveOptions{Host: host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := strings.Contains(string(got.Applications[0].Manifest), "secretRef")
+		if want := host == "vm-2"; has != want {
+			t.Errorf("%s: secretRef in manifest = %v, want %v:\n%s", host, has, want, got.Applications[0].Manifest)
+		}
+	}
+}

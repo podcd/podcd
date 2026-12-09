@@ -229,7 +229,7 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	}
 	// Left in, an optional reference to a Secret that is not here would be looked up in the
 	// agent user's own podman secret store when the pod is played.
-	dropSecretRefs(&pod, unresolved)
+	pod = dropSecretRefs(pod, unresolved)
 
 	// Pull Secrets become registry logins the agent performs; they are not played.
 	hosts := imageHosts(app.Images)
@@ -340,12 +340,14 @@ func allContainers(pod corev1.Pod) []corev1.Container {
 	return slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers)
 }
 
-// dropSecretRefs removes every reference to the named Secrets, as Kubernetes treats an optional
-// Secret that does not exist: no variables, and an empty volume in place of a secret volume.
-func dropSecretRefs(pod *corev1.Pod, names map[string]bool) {
+// dropSecretRefs returns pod without any reference to the named Secrets, as Kubernetes treats an
+// optional Secret that does not exist: no variables, and an empty volume in place of a secret volume.
+// It edits a deep copy: pod may share its slices with the document loaded from Git.
+func dropSecretRefs(pod corev1.Pod, names map[string]bool) corev1.Pod {
 	if len(names) == 0 {
-		return
+		return pod
 	}
+	pod = *pod.DeepCopy()
 	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 		for i := range cs {
 			c := &cs[i]
@@ -368,6 +370,7 @@ func dropSecretRefs(pod *corev1.Pod, names map[string]bool) {
 			})
 		}
 	}
+	return pod
 }
 
 // renderManifest writes the played documents in a fixed order.
