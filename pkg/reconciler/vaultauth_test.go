@@ -199,3 +199,32 @@ func TestRegistryCredentialsFromVaultSurviveAnOutage(t *testing.T) {
 		t.Errorf("no earlier login: want the password error, got %v", err)
 	}
 }
+
+// agent.yaml's vault namespace goes with every request: the AppRole login and the reads.
+func TestTheAgentsVaultNamespaceIsSent(t *testing.T) {
+	_, url := newFakeVault(t)
+	target, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("X-Vault-Namespace"))
+		proxy.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	cfg := vaultConfig(t, srv.URL)
+	cfg.Vault.Namespace = "team-a"
+	resolver, err := agentSecrets(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Resolve(context.Background(), "vault:secret/demo/db/password"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) < 2 || slices.ContainsFunc(seen, func(ns string) bool { return ns != "team-a" }) {
+		t.Errorf("namespaces sent = %q; want team-a on the login and the read", seen)
+	}
+}

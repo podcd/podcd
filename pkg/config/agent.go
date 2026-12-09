@@ -48,9 +48,10 @@ type RepoAuth struct {
 
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
 type VaultSpec struct {
-	Server  string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"Address of the Vault or OpenBao server."`
-	CACert  string       `yaml:"caCert,omitempty" example:"/etc/pki/vault-ca.pem" doc:"PEM bundle of a private CA. It replaces the system store for this server; leave it unset to trust the system store."`
-	AppRole VaultAppRole `yaml:"appRole" doc:"AppRole login: roleId and secretId are env: or file: references, resolved at each login."`
+	Server    string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"Address of the Vault or OpenBao server."`
+	Namespace string       `yaml:"namespace,omitempty" example:"team-a" doc:"Namespace to log in and read in; for Vault Enterprise or an OpenBao namespace."`
+	CACert    string       `yaml:"caCert,omitempty" example:"/etc/pki/vault-ca.pem" doc:"PEM bundle of a private CA. It replaces the system store for this server; leave it unset to trust the system store."`
+	AppRole   VaultAppRole `yaml:"appRole" doc:"AppRole login: roleId and secretId are env: or file: references, resolved at each login."`
 }
 
 // VaultAppRole holds the references to an AppRole's role and secret IDs.

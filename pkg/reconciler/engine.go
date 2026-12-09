@@ -114,10 +114,11 @@ func agentSecrets(cfg config.AgentConfig) (*secrets.Resolver, error) {
 		return base, nil
 	}
 	vp, err := secrets.NewVaultProvider(secrets.VaultOptions{
-		Address:  v.Server,
-		CACert:   v.CACert,
-		RoleID:   func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.RoleID) },
-		SecretID: func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.SecretID) },
+		Address:   v.Server,
+		Namespace: v.Namespace,
+		CACert:    v.CACert,
+		RoleID:    func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.RoleID) },
+		SecretID:  func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.SecretID) },
 	})
 	if err != nil {
 		return nil, err
