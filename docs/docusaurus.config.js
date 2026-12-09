@@ -1,13 +1,25 @@
 // @ts-check
 // See: https://docusaurus.io/docs/api/docusaurus-config
 
-import { themes as prismThemes } from 'prism-react-renderer';
+// One code theme for both modes: every colour is a CSS variable, set per mode in src/css/custom.css.
+const codeTheme = {
+  plain: { color: 'var(--code-ink)', backgroundColor: 'var(--code-bg)' },
+  styles: [
+    { types: ['comment', 'prolog', 'doctype', 'cdata'], style: { color: 'var(--code-comment)', fontStyle: 'italic' } },
+    { types: ['keyword', 'selector', 'atrule', 'important'], style: { color: 'var(--code-keyword)', fontWeight: 500 } },
+    { types: ['string', 'char', 'attr-value', 'inserted', 'regex', 'url'], style: { color: 'var(--code-string)' } },
+    { types: ['number', 'boolean', 'constant', 'symbol'], style: { color: 'var(--code-number)' } },
+    { types: ['property', 'attr-name', 'tag', 'key', 'variable', 'function', 'builtin', 'class-name'], style: { color: 'var(--code-name)' } },
+    { types: ['punctuation', 'operator'], style: { color: 'var(--code-punct)' } },
+    { types: ['deleted'], style: { color: 'var(--code-deleted)' } },
+  ],
+};
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: 'podcd',
   tagline: 'A Git-driven reconciler for Linux workloads.',
-  favicon: 'img/icon.png',
+  favicon: 'podcd-favicon.svg',
 
   // v4 turns on the Rspack-based "Faster" build, hence @docusaurus/faster in package.json.
   future: {
@@ -20,6 +32,9 @@ const config = {
   baseUrl: '/podcd/',
   organizationName: 'podcd',
   projectName: 'podcd',
+
+  // The repository's assets/ (logo set) is served at the site root next to static/.
+  staticDirectories: ['static', '../assets'],
 
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
@@ -87,11 +102,11 @@ const config = {
   themeConfig:
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
     ({
-      image: 'img/logo-horizontal.svg',
+      image: 'podcd-tile-dark-512.png',
       colorMode: {
         defaultMode: 'dark',
         disableSwitch: false,
-        respectPrefersColorScheme: false,
+        respectPrefersColorScheme: true,
       },
       docs: {
         sidebar: {
@@ -102,16 +117,12 @@ const config = {
         title: 'podcd',
         logo: {
           alt: 'podcd',
-          src: 'img/logo-horizontal.svg',
-          srcDark: 'img/logo-horizontal-dark.svg',
+          src: 'podcd-mark-on-light.svg',
+          srcDark: 'podcd-mark-on-dark.svg',
+          width: 28,
+          height: 28,
         },
         items: [
-          {
-            type: 'docSidebar',
-            sidebarId: 'docs',
-            position: 'left',
-            label: 'Docs',
-          },
           {
             type: 'docsVersionDropdown',
             position: 'right',
@@ -125,7 +136,7 @@ const config = {
         ],
       },
       footer: {
-        style: 'dark',
+        style: 'light',
         links: [
           {
             title: 'Project',
@@ -152,9 +163,13 @@ const config = {
         ],
         copyright: `© ${new Date().getFullYear()} podcd authors. MIT License.`,
       },
+      mermaid: {
+        theme: { light: 'neutral', dark: 'dark' },
+        options: { fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif' },
+      },
       prism: {
-        theme: prismThemes.github,
-        darkTheme: prismThemes.dracula,
+        theme: codeTheme,
+        darkTheme: codeTheme,
         additionalLanguages: ['bash', 'ini', 'diff'],
       },
     }),

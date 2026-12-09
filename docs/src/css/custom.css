@@ -1,129 +1,479 @@
-@import url("https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&family=Public+Sans:wght@400;500;600&display=swap");
+/*
+ * podcd docs theme. Quiet surfaces, one blue accent, hairline rules, 2px radius, no shadows or gradients.
+ * Every colour below is a role; components read roles, never raw values. Each text pair passes WCAG AA in both modes.
+ */
+
+/* --- fonts: served from this site, no font host (licences in static/fonts) --- */
+
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/inter-latin-var.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('/fonts/geist-mono-latin-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('/fonts/geist-mono-latin-500.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* --- roles: light --------------------------------------------------------- */
 
 :root {
-  --navy: #0f1689;
-  --blue-dark: #090e6f;
-  --blue-light: #1b53c2;
-  --shade-dark: #050843;
-  --shade-mid: #b7c2e9;
-  --shade-light: #dbe1f3;
-  --shade-green-bright: #2ba0d3;
+  --paper: #f2f1ee;
+  --paper-2: #faf9f7;
+  --paper-3: #e9e8e4;
+  --sunken: #e9e8e4;
+  --ink: #121316;
+  --muted: #5c5d60;
+  --outline: #808183;
+  --rule: #d0d0ce;
+  --accent: #2d81ff;
+  --accent-ink: #1659c4;
+  --accent-wash: rgba(45, 129, 255, 0.1);
+  --warn: #8a5300;
+  --danger: #b3261e;
 
-  --ifm-color-primary: var(--navy);
-  --ifm-color-primary-dark: var(--navy);
-  --ifm-color-primary-darker: var(--blue-dark);
-  --ifm-color-primary-darkest: var(--blue-dark);
-  --ifm-color-primary-light: var(--blue-light);
-  --ifm-color-primary-lighter: var(--blue-light);
-  --ifm-color-primary-lightest: var(--blue-light);
+  --code-bg: var(--paper-2);
+  --code-ink: var(--ink);
+  --code-comment: #67686b;
+  --code-keyword: var(--ink);
+  --code-name: #1659c4;
+  --code-string: #2a6e34;
+  --code-number: #8a5300;
+  --code-punct: #67686b;
+  --code-deleted: #b3261e;
 
-  --ifm-code-font-size: 95%;
-  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
-  --ifm-font-family-base: "Public Sans", Helvetica, Arial, sans-serif;
-  --ifm-heading-font-family: "Space Mono", "Courier New", monaco, monospace;
-  --ifm-heading-font-weight: 700;
-
-  --ifm-link-color: var(--shade-green-bright);
-  --ifm-link-hover-color: var(--shade-green-bright);
-  --ifm-heading-color: var(--navy);
-
-  --ifm-navbar-height: 4.5rem;
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace;
 }
+
+/* --- roles: dark ---------------------------------------------------------- */
 
 [data-theme='dark'] {
-  /* VS Code Dark+ greys for surfaces; Helm's bright blue stays the accent,
-     the navy frame and footer stay as the signature. */
-  --ifm-color-primary: var(--shade-green-bright);
-  --ifm-color-primary-dark: #2793c1;
-  --ifm-color-primary-darker: #2589b5;
-  --ifm-color-primary-darkest: #1e7095;
-  --ifm-color-primary-light: #3fabd8;
-  --ifm-color-primary-lighter: #4ab1db;
-  --ifm-color-primary-lightest: #6dc0e2;
+  --paper: #121316;
+  --paper-2: #202127;
+  --paper-3: #2a2c33;
+  --sunken: #0a0a0c;
+  --ink: #f2f1ee;
+  --muted: #a9a9a7;
+  --outline: #8a8b8d;
+  --rule: #f2f1ee26;
+  --accent-ink: #74aaff;
+  --accent-wash: rgba(116, 170, 255, 0.12);
+  --warn: #ffb547;
+  --danger: #ff8a7a;
 
-  --ifm-background-color: #1e1e1e;
-  --ifm-background-surface-color: #252526;
-  --ifm-font-color-base: #d4d4d4;
-  --ifm-heading-color: #e8e8e8;
-  --ifm-link-color: var(--shade-green-bright);
-  --ifm-link-hover-color: var(--ifm-color-primary-lightest);
-  --ifm-menu-color: #cccccc;
-  --ifm-toc-link-color: #9d9d9d;
-  --ifm-color-emphasis-200: #2b2b2b;
-  --ifm-color-emphasis-300: #3c3c3c;
-  --ifm-table-stripe-background: rgba(255, 255, 255, 0.03);
-  --ifm-code-background: rgba(255, 255, 255, 0.06);
-  --ifm-pre-background: #252526;
-  --docusaurus-highlighted-code-line-bg: rgba(255, 255, 255, 0.08);
+  --code-comment: #8b8c90;
+  --code-name: #74aaff;
+  --code-string: #9fd49a;
+  --code-number: #ffb547;
+  --code-punct: #a9a9a7;
+  --code-deleted: #ff8a7a;
 }
 
-body {
-  height: fit-content !important;
+/* --- Infima, mapped onto the roles ---------------------------------------- */
+
+:root,
+[data-theme='dark'] {
+  --ifm-color-primary: var(--accent-ink);
+  --ifm-color-primary-dark: var(--accent-ink);
+  --ifm-color-primary-darker: var(--accent-ink);
+  --ifm-color-primary-darkest: var(--accent-ink);
+  --ifm-color-primary-light: var(--accent-ink);
+  --ifm-color-primary-lighter: var(--accent-ink);
+  --ifm-color-primary-lightest: var(--accent-ink);
+
+  --ifm-background-color: var(--paper);
+  --ifm-background-surface-color: var(--paper);
+  --ifm-font-color-base: var(--ink);
+  --ifm-font-color-secondary: var(--muted);
+  --ifm-heading-color: var(--ink);
+  --ifm-color-content: var(--ink);
+  --ifm-color-content-secondary: var(--muted);
+  --ifm-color-emphasis-100: var(--paper-2);
+  --ifm-color-emphasis-200: var(--paper-3);
+  --ifm-color-emphasis-300: var(--rule);
+  --ifm-color-emphasis-600: var(--muted);
+  --ifm-color-emphasis-700: var(--muted);
+  --ifm-hr-background-color: var(--rule);
+  --ifm-toc-border-color: var(--rule);
+
+  --ifm-font-family-base: var(--font-sans);
+  --ifm-font-family-monospace: var(--font-mono);
+  --ifm-heading-font-family: var(--font-sans);
+  --ifm-heading-font-weight: 600;
+  --ifm-line-height-base: 1.65;
+  --ifm-global-radius: 2px;
+  --ifm-global-shadow-lw: none;
+  --ifm-global-shadow-md: none;
+  --ifm-global-shadow-tl: none;
+
+  --ifm-link-color: var(--accent-ink);
+  --ifm-link-hover-color: var(--ink);
+
+  --ifm-navbar-height: 3.5rem;
+  --ifm-navbar-background-color: var(--sunken);
+  --ifm-navbar-shadow: none;
+  --ifm-navbar-link-color: var(--muted);
+  --ifm-navbar-link-hover-color: var(--ink);
+
+  --ifm-menu-color: var(--muted);
+  --ifm-menu-color-active: var(--ink);
+  --ifm-menu-color-background-active: transparent;
+  --ifm-menu-color-background-hover: var(--paper-2);
+  --ifm-toc-link-color: var(--muted);
+
+  --ifm-code-font-size: 0.875em;
+  --ifm-code-background: var(--paper-3);
+  --ifm-code-border-radius: 2px;
+  --ifm-code-padding-horizontal: 0.3em;
+  --ifm-code-padding-vertical: 0.1em;
+  --ifm-pre-background: var(--code-bg);
+  --ifm-pre-line-height: 1.6;
+  --ifm-pre-padding: 1rem;
+  --docusaurus-highlighted-code-line-bg: var(--accent-wash);
+
+  --ifm-table-stripe-background: transparent;
+  --ifm-table-head-background: transparent;
+  --ifm-table-border-color: var(--rule);
+  --ifm-table-border-width: 0;
+  --ifm-table-cell-padding: 0.5rem 0.75rem;
+
+  --ifm-breadcrumb-item-background-active: transparent;
+  --ifm-breadcrumb-padding-horizontal: 0;
+  --ifm-breadcrumb-spacing: 0.4rem;
+
+  --ifm-footer-background-color: var(--sunken);
+  --ifm-footer-color: var(--muted);
+  --ifm-footer-link-color: var(--muted);
+  --ifm-footer-link-hover-color: var(--ink);
+  --ifm-footer-title-color: var(--ink);
+}
+
+::selection {
+  background: var(--accent-wash);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
 }
 
 /* fix headers visually cut off by the fixed navbar */
 .anchor {
-  scroll-margin-top: calc(var(--ifm-navbar-height) + 2rem);
+  scroll-margin-top: calc(var(--ifm-navbar-height) + 1.5rem);
 }
 
-/* --- navbar ------------------------------------------------------------ */
+/* --- navbar: a sunken slab, mark and mono wordmark on the left -------------- */
 
+.navbar {
+  border-bottom: 1px solid var(--rule);
+}
+
+/* The mark is wide and short inside a square file: a wide box with cover crops the empty top and bottom. */
 .navbar__logo {
-  height: 2.75rem;
+  height: 1.5rem;
+  margin-right: 0.5rem;
 }
 
-/* the horizontal logo carries the wordmark */
+.navbar__logo img {
+  width: 3.5rem;
+  object-fit: cover;
+}
+
 .navbar__title {
-  display: none;
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-size: 1.05rem;
+  color: var(--ink);
 }
 
 .navbar__link {
-  font-family: var(--ifm-heading-font-family);
-  font-weight: var(--ifm-heading-font-weight);
+  font-weight: 500;
+  font-size: 0.9375rem;
 }
 
-[data-theme='light'] .navbar__link {
-  --ifm-navbar-link-color: var(--navy);
+.navbar__search-input {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  color: var(--ink);
 }
 
-/* --- sidebar / toc ----------------------------------------------------- */
+/* --- sidebar: section labels, items with an accent rule when active --------- */
+
+.theme-doc-sidebar-container {
+  border-right-color: var(--rule) !important;
+}
+
+.menu {
+  font-size: 0.9375rem;
+  padding: 1rem 0.75rem;
+}
+
+.theme-doc-sidebar-item-category-level-1 > .menu__list-item-collapsible > .menu__link {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  cursor: default;
+  background: none;
+}
+
+.theme-doc-sidebar-item-category-level-1:not(:first-child) {
+  margin-top: 1rem;
+}
+
+.menu__link {
+  border-radius: 2px;
+  padding: 0.3rem 0.75rem;
+  border-left: 2px solid transparent;
+}
+
+.menu__list .menu__list {
+  padding-left: 0;
+}
 
 .menu__link--active:not(.menu__link--sublist) {
+  color: var(--ink);
+  font-weight: 500;
+  border-left-color: var(--accent);
+  background: var(--paper-2);
+}
+
+/* --- content: type ---------------------------------------------------------- */
+
+.markdown {
+  --ifm-h1-font-size: 2rem;
+  --ifm-h2-font-size: 1.5rem;
+  --ifm-h3-font-size: 1.1875rem;
+  --ifm-h4-font-size: 1rem;
+  max-width: 50rem;
+}
+
+.markdown h1,
+.markdown h2 {
+  letter-spacing: -0.02em;
+}
+
+.markdown h3,
+.markdown h4 {
+  letter-spacing: -0.01em;
+}
+
+.markdown a:not(.hash-link) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.markdown a:not(.hash-link):hover {
+  text-decoration-color: currentColor;
+}
+
+/* Inline code: a tint, no border, so code-heavy paragraphs stay calm. */
+.markdown :not(pre) > code {
+  border: 0;
+  color: var(--ink);
+}
+
+h1 code,
+h2 code,
+h3 code {
+  font-size: 0.9em;
+}
+
+/* --- code blocks ------------------------------------------------------------ */
+
+.theme-code-block {
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+.theme-code-block button {
+  border-radius: 2px;
+}
+
+/* --- tables: a header rule and row hairlines, no stripes or boxes ----------- */
+
+.markdown table {
+  font-size: 0.9375rem;
+  border-collapse: collapse;
+}
+
+.markdown thead th {
+  text-align: left;
+  font-weight: 600;
+  border-bottom: 1px solid var(--outline);
+}
+
+.markdown tr {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.markdown td,
+.markdown th {
+  border: 0;
+  vertical-align: top;
+}
+
+/* --- admonitions: a 2px side rule and a label, no filled box ----------------- */
+
+.theme-admonition.alert {
+  --ifm-alert-background-color: var(--paper-2);
+  --ifm-alert-background-color-highlight: var(--accent-wash);
+  --ifm-alert-foreground-color: var(--ink);
+  --ifm-alert-border-color: var(--outline);
+  --ifm-alert-border-width: 0;
+  --ifm-alert-border-left-width: 2px;
+  --ifm-alert-border-radius: 2px;
+  --ifm-alert-padding-vertical: 0.75rem;
+  --ifm-alert-padding-horizontal: 1rem;
+  box-shadow: none;
+}
+
+.theme-admonition.alert--info,
+.theme-admonition.alert--success {
+  --ifm-alert-border-color: var(--accent);
+}
+
+.theme-admonition.alert--warning {
+  --ifm-alert-border-color: var(--warn);
+}
+
+.theme-admonition.alert--danger {
+  --ifm-alert-border-color: var(--danger);
+}
+
+.theme-admonition [class*='admonitionHeading'] {
+  font-size: 0.8125rem;
+  text-transform: none;
+}
+
+.theme-admonition [class*='admonitionIcon'] svg {
+  fill: var(--ifm-alert-border-color);
+}
+
+/* --- diagrams: Mermaid follows the theme, inside a quiet frame -------------- */
+
+.docusaurus-mermaid-container {
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--paper-2);
+  padding: 1.5rem 1rem;
+  margin-bottom: var(--ifm-leading);
+  text-align: center;
+}
+
+/* --- breadcrumbs, TOC, pagination ------------------------------------------- */
+
+.breadcrumbs {
+  font-size: 0.8125rem;
+}
+
+.breadcrumbs__link {
+  color: var(--muted);
+  border-radius: 0;
+}
+
+.breadcrumbs__item--active .breadcrumbs__link {
+  color: var(--ink);
+}
+
+.table-of-contents {
+  font-size: 0.8125rem;
+}
+
+.table-of-contents__link--active {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.pagination-nav__link {
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+.pagination-nav__link:hover {
+  border-color: var(--outline);
+}
+
+.pagination-nav__sublabel {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.pagination-nav__label {
+  font-weight: 500;
+}
+
+.theme-edit-this-page {
+  font-size: 0.8125rem;
+}
+
+/* --- footer: sunken, hairline on top ---------------------------------------- */
+
+.footer {
+  border-top: 1px solid var(--rule);
+  font-size: 0.875rem;
+}
+
+.footer__title {
+  font-size: 0.8125rem;
   font-weight: 600;
 }
 
-[data-theme='dark'] .menu__link--active:not(.menu__link--sublist) {
-  background: rgba(43, 160, 211, 0.12);
-}
-
-/* --- footer ------------------------------------------------------------ */
-
-.footer--dark {
-  --ifm-footer-color: var(--shade-mid);
-  --ifm-footer-background-color: var(--navy);
-  --ifm-footer-link-color: var(--shade-green-bright);
-  --ifm-footer-link-hover-color: var(--shade-light);
-  --ifm-footer-title-color: #ffffff;
-}
-
-.footer__links,
-.footer__title,
 .footer__bottom {
-  font-family: var(--ifm-heading-font-family);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  padding-top: 1.5rem;
 }
 
-.footer__bottom {
-  padding: 2rem 0;
+/* --- motion: colour steps only; nothing moves under reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
 }
 
-/* --- content ----------------------------------------------------------- */
+/* Drawn diagrams (draw.io SVG) are light artwork: in both modes they sit on a white frame, never inverted. */
+.markdown img {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 1rem;
+}
 
-/* Space Mono is wide; rein headings in a little so long ones still fit. */
-h1 { font-size: 2.2rem; }
-h2 { font-size: 1.6rem; }
-h3 { font-size: 1.25rem; }
+/* The line under a page's h1 (welcome page). */
+.lead {
+  font-size: 1.25rem;
+  line-height: 1.5;
+  color: var(--muted);
+  margin-top: -0.75rem;
+}
 
-/* Inline code in headings inherits the heading font: keep it readable. */
-h1 code, h2 code, h3 code {
-  font-size: 0.9em;
+/* Below desktop the search box is narrow: the ctrl+K hint would cover the placeholder. */
+@media (max-width: 1100px) {
+  .navbar [class*='searchHintContainer'] {
+    display: none;
+  }
 }
