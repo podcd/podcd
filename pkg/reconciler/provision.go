@@ -43,23 +43,45 @@ func newStoreCache() *storeCache { return &storeCache{entries: map[string]storeE
 
 // retain drops the stores Git no longer defines, with their logins and cached reads.
 func (c *storeCache) retain(stores map[string]config.Doc[config.SecretStoreSpec]) {
+	var dropped []secretFetcher
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	for name, e := range c.entries {
 		if _, ok := stores[name]; !ok {
-			revoke(e.fetcher)
+			dropped = append(dropped, e.fetcher)
 			delete(c.entries, name)
 		}
 	}
+	c.mu.Unlock()
+	revoke(dropped...)
 }
 
-// revoke ends the login of a fetcher being dropped, best effort: a token left behind expires with its TTL.
-func revoke(f secretFetcher) {
-	if v, ok := f.(*vaultSecretFetcher); ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = v.p.Revoke(ctx)
+// close drops every store, ending their logins.
+func (c *storeCache) close() {
+	c.mu.Lock()
+	dropped := make([]secretFetcher, 0, len(c.entries))
+	for _, e := range c.entries {
+		dropped = append(dropped, e.fetcher)
 	}
+	clear(c.entries)
+	c.mu.Unlock()
+	revoke(dropped...)
+}
+
+// revokeTimeout bounds how long dropping logins may take, all of them together.
+var revokeTimeout = 5 * time.Second
+
+// revoke ends the logins of fetchers being dropped, in parallel and outside the cache's lock, best effort:
+// a token left behind expires with its TTL.
+func revoke(fetchers ...secretFetcher) {
+	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, f := range fetchers {
+		if v, ok := f.(*vaultSecretFetcher); ok {
+			wg.Go(func() { _ = v.p.Revoke(ctx) })
+		}
+	}
+	wg.Wait()
 }
 
 // fetcher returns the store's fetcher, made anew only when there is none or the provider changed.
@@ -73,18 +95,21 @@ func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, a
 		spec = append(spec, secrets.CACertFingerprint(provider.Vault.CACert)...)
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e, ok := c.entries[name]; ok && bytes.Equal(e.provider, spec) {
+	e, ok := c.entries[name]
+	if ok && bytes.Equal(e.provider, spec) {
+		c.mu.Unlock()
 		return e.fetcher, nil
 	}
 	f, err := newSecretFetcher(provider, agent)
 	if err != nil {
+		c.mu.Unlock()
 		return nil, err
 	}
-	if e, ok := c.entries[name]; ok {
+	c.entries[name] = storeEntry{provider: spec, fetcher: f}
+	c.mu.Unlock()
+	if ok {
 		revoke(e.fetcher)
 	}
-	c.entries[name] = storeEntry{provider: spec, fetcher: f}
 	return f, nil
 }
 

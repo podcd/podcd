@@ -37,6 +37,7 @@ type fakeVault struct {
 	lastNS   string
 	// noDefaultPolicy: tokens may not look themselves up, as with token_no_default_policy.
 	noDefaultPolicy bool
+	revokeDelay     time.Duration // how long revoke-self takes to answer
 }
 
 func (f *fakeVault) serve(t *testing.T) string {
@@ -58,6 +59,7 @@ func (f *fakeVault) serve(t *testing.T) string {
 		}
 	})
 	mux.HandleFunc("POST /v1/auth/token/revoke-self", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(f.revokeDelay)
 		f.revokes.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -311,6 +313,35 @@ func TestRemovedStoresLeaveTheCache(t *testing.T) {
 	}
 	if got := f.revokes.Load(); got != 1 {
 		t.Errorf("the removed store's login: want it revoked once, got %d", got)
+	}
+}
+
+// Closing the store cache revokes every login it holds, all at once: slow revokes do not add up.
+func TestClosingTheStoresRevokesTheirLoginsTogether(t *testing.T) {
+	f, url := newFakeVault(t)
+	f.revokeDelay = 300 * time.Millisecond
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	agent := resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n")
+	stores := newStoreCache()
+	for _, name := range []string{"a", "b", "c"} {
+		fetcher, err := stores.fetcher(name, ix.SecretStores["by-approle"].Spec.Provider, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fetcher.fetchAll(context.Background(), "secret/demo/tls"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	stores.close()
+	if took := time.Since(start); took >= 2*f.revokeDelay {
+		t.Errorf("three revokes took %v: they ran one after another", took)
+	}
+	if got := f.revokes.Load(); got != 3 {
+		t.Errorf("want every login revoked, got %d", got)
+	}
+	if len(stores.entries) != 0 {
+		t.Errorf("closed stores are still cached: %v", stores.entries)
 	}
 }
 
