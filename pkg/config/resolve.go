@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 
@@ -576,13 +577,12 @@ func checkHostPortConflicts(apps []model.Application) []error {
 		proto string
 	}
 	type binding struct{ ip, app string }
-	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
 	seen := map[key][]binding{}
 	var problems []error
 	for _, a := range apps {
 		for _, p := range a.Ports {
 			k := key{p.Host, p.Protocol}
-			i := slices.IndexFunc(seen[k], func(b binding) bool { return b.ip == p.HostIP || wildcard(b.ip) || wildcard(p.HostIP) })
+			i := slices.IndexFunc(seen[k], func(b binding) bool { return addressesOverlap(b.ip, p.HostIP) })
 			if i >= 0 {
 				problems = append(problems, fmt.Errorf("applications %q and %q both publish host port %d/%s", seen[k][i].app, a.Name, p.Host, p.Protocol))
 				continue
@@ -591,6 +591,29 @@ func checkHostPortConflicts(apps []model.Application) []error {
 		}
 	}
 	return problems
+}
+
+// addressesOverlap reports whether two host IPs, validated by podToApplication, can bind the same port: equal
+// addresses, an empty or IPv6 unspecified address (every address of both families), or 0.0.0.0 with any
+// IPv4 address. 0.0.0.0 and an IPv6 address bind side by side.
+func addressesOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return true
+	}
+	ipA, ipB := net.ParseIP(a), net.ParseIP(b)
+	if ipA == nil || ipB == nil {
+		return a == b
+	}
+	v4 := func(ip net.IP) bool { return ip.To4() != nil }
+	switch {
+	case ipA.Equal(ipB):
+		return true
+	case ipA.IsUnspecified() && !v4(ipA), ipB.IsUnspecified() && !v4(ipB):
+		return true
+	case ipA.IsUnspecified() && v4(ipB), ipB.IsUnspecified() && v4(ipA):
+		return v4(ipA) && v4(ipB)
+	}
+	return false
 }
 
 func comparePorts(a, b model.Port) int {

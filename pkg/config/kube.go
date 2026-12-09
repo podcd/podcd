@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -144,6 +145,9 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 		for _, cp := range c.Ports {
 			if cp.HostPort == 0 {
 				continue
+			}
+			if cp.HostIP != "" && net.ParseIP(cp.HostIP) == nil {
+				p.add("container %q: hostIP %q is not an IP address", c.Name, cp.HostIP)
 			}
 			app.Ports = append(app.Ports, model.Port{
 				Host:      int(cp.HostPort),

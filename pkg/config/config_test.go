@@ -553,9 +553,27 @@ func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
 	for _, tc := range []struct {
 		a, b  string
 		clash bool
-	}{{"", "127.0.0.1", true}, {"0.0.0.0", "10.0.0.1", true}, {"10.0.0.1", "::", true}, {"10.0.0.1", "10.0.0.1", true}, {"10.0.0.1", "10.0.0.2", false}} {
+	}{
+		{"", "127.0.0.1", true}, {"0.0.0.0", "10.0.0.1", true}, {"10.0.0.1", "::", true}, {"10.0.0.1", "10.0.0.1", true},
+		{"10.0.0.1", "10.0.0.2", false}, {"::0", "127.0.0.1", true}, {"0:0:0:0:0:0:0:0", "::1", true},
+		{"::1", "0:0:0:0:0:0:0:1", true}, {"::ffff:127.0.0.1", "127.0.0.1", true}, {"0.0.0.0", "::1", false},
+		{"0.0.0.0", "fd00::1", false}, {"0.0.0.0", "::", true}, {"", "fd00::1", true},
+	} {
 		if got := len(checkHostPortConflicts(apps(tc.a, tc.b))) > 0; got != tc.clash {
 			t.Errorf("%q and %q: clash %v, want %v", tc.a, tc.b, got, tc.clash)
 		}
+	}
+}
+
+// A hostIP is compared as an address, so one that does not parse is refused rather than compared as text.
+func TestHostIPMustBeAnAddress(t *testing.T) {
+	files := baseFiles()
+	files["apps/api.yaml"] = strings.Replace(files["apps/api.yaml"], "hostPort: 8080", "hostPort: 8080\n          hostIP: \"[::]\"", 1)
+	if !strings.Contains(files["apps/api.yaml"], "hostIP") {
+		t.Fatal("fixture did not take the hostIP")
+	}
+	_, err := loadIndex(t, files).Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
+	if err == nil || !strings.Contains(err.Error(), `hostIP "[::]" is not an IP address`) {
+		t.Fatalf("want the hostIP refused, got %v", err)
 	}
 }
