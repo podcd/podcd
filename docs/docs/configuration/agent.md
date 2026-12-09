@@ -68,13 +68,15 @@ repository:
   # Disable host key / TLS verification. Visible here on purpose, rather
   # than an environment variable nobody sees.
   # insecure: false
-  # A private repository needs a read credential. The token is a secret
-  # reference (env: or file:), never a literal in this file; it is resolved
-  # on every fetch. GitLab deploy tokens have their own username.
+  # A private repository needs a read credential. The token or sshKey is a
+  # secret reference (env:, file:, or vault: with a vault block), never a
+  # literal in this file; it is resolved on every fetch. GitLab deploy
+  # tokens have their own username.
   # auth:
   #   username: gitlab+deploy-token-42
   #   token: env:GITOPS_TOKEN
   #   sshKeyPath: ~/.ssh/deploy_key
+  #   sshKey: vault:secret/nodes/host-a/git/private_key
   #   sshKnownHostsPath: ~/.ssh/known_hosts
 
 # Container registries to log in to before applying: server (host[:port])
@@ -91,6 +93,17 @@ repository:
 #   - server: registry.example.com
 #     username: robot-pull
 #     password: env:REGISTRY_PASSWORD
+
+# A Vault or OpenBao server the agent reads its own credentials from, for
+# vault: references in this file (repository.auth.token,
+# repository.auth.sshKey, registry username and password). Git cannot use
+# it: SecretStores in Git name their own server and login.
+# vault:
+#   server: https://bao.example.internal:8200
+#   caCert: /etc/ssl/certs/ca-certificates.crt
+#   appRole:
+#     roleId: env:BAO_ROLE_ID
+#     secretId: env:BAO_SECRET_ID
 
 # Where the agent keeps checkouts, played manifests and state.json.
 # stateDir: /home/podcd/.local/state/podcd

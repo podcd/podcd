@@ -85,16 +85,44 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		log:   log,
 	}
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
+	agentSecrets, err := agentSecrets(cfg)
+	if err != nil {
+		return nil, err
+	}
 	e.source = &Source{
 		Repos:       repos,
 		TokenRefs:   tokenRefs,
+		SSHKeyRefs:  map[string]string{},
 		ValuesFiles: valuesFiles,
 		Host:        ident.Host,
-		Secrets:     secrets.Default(cfg.SecretsDir, cfg.EnvFile),
+		Secrets:     agentSecrets,
 		GitSecrets:  gitSecrets(cfg, tokenRefs),
 		Log:         log,
 	}
+	if a := cfg.Repository.Auth; a != nil && a.SSHKey != "" {
+		e.source.SSHKeyRefs[cfg.Repository.Name] = a.SSHKey
+	}
 	return e, nil
+}
+
+// agentSecrets resolves the references in agent.yaml: env: and file:, and vault: when agent.yaml has a
+// vault block, which logs in with its own env: or file: references.
+func agentSecrets(cfg config.AgentConfig) (*secrets.Resolver, error) {
+	base := secrets.Default(cfg.SecretsDir, cfg.EnvFile)
+	v := cfg.Vault
+	if v == nil {
+		return base, nil
+	}
+	vp, err := secrets.NewVaultProvider(secrets.VaultOptions{
+		Address:  v.Server,
+		CACert:   v.CACert,
+		RoleID:   func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.RoleID) },
+		SecretID: func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.SecretID) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return secrets.NewResolver(secrets.EnvProvider{File: cfg.EnvFile}, secrets.FileProvider{Root: cfg.SecretsDir}, vp), nil
 }
 
 // Config returns the agent configuration in use.
@@ -584,6 +612,9 @@ func gitSecrets(cfg config.AgentConfig, tokenRefs map[string]string) *secrets.Re
 	}
 	if a := cfg.Repository.Auth; a != nil && a.SSHKeyPath != "" {
 		files = append(files, a.SSHKeyPath)
+	}
+	if a := cfg.Repository.Auth; a != nil && a.SSHKey != "" {
+		private = append(private, a.SSHKey)
 	}
 	return secrets.ForGit(cfg.SecretsDir, cfg.EnvFile, private, files...)
 }

@@ -20,7 +20,8 @@ A host fetches only the secrets its own workloads reference.
 
 Anyone who can push to the repository writes these documents, so the agent limits what they can reach on the host:
 
-- `env:` references, and keys of the `env` store, read `agent.env` and the agent's environment, except the references `agent.yaml` uses for the agent's own access (the repository token, registry credentials). Those never resolve from Git.
+- `env:` references, and keys of the `env` store, read `agent.env` and the agent's environment, except the references `agent.yaml` uses for the agent's own access (the repository token and SSH key, registry credentials). Those never resolve from Git.
+- `vault:` references in Git do not exist: the `vault:` scheme belongs to `agent.yaml`'s own `vault` block. A SecretStore in Git names its own server and login. If it logs in with the same AppRole variables as `agent.yaml` (`env:BAO_ROLE_ID`), it can read everything that AppRole's policy allows, including the git credential: keep that policy to the host's own paths.
 - `file:` references, the `file` store and `dataFrom` directories work only inside `secretsDir` in `agent.yaml`, after symlinks are resolved. Absolute paths must point inside it. Without `secretsDir`, no file is readable from Git. `agent.env`, the repository's SSH key and the files `agent.yaml` names for its own credentials are refused even inside `secretsDir`.
 
 ## `env` store - secrets from agent.env

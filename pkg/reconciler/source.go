@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/git"
@@ -23,6 +25,8 @@ type Source struct {
 	Log        *slog.Logger
 	// TokenRefs holds each repository's auth.token reference by repo name.
 	TokenRefs map[string]string
+	// SSHKeyRefs holds each repository's auth.sshKey reference by repo name.
+	SSHKeyRefs map[string]string
 	// ValuesFiles are agent.yaml values files, by repo name.
 	ValuesFiles map[string][]string
 
@@ -44,10 +48,20 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 		if len(only) > 0 && !slices.Contains(only, repo.Name) {
 			continue
 		}
-		if err := s.resolveAuth(ctx, repo); err != nil {
+		var sha string
+		cleanup, err := s.resolveAuth(ctx, repo)
+		switch {
+		case err == nil:
+			sha, err = repo.Sync(ctx)
+			cleanup()
+		case errors.Is(err, secrets.ErrUnreachable) && repo.Exists():
+			// The credential store is down: like an unreachable remote, use the commit already on disk.
+			if sha, _ = repo.Head(ctx); sha != "" {
+				err = fmt.Errorf("%w: %w", git.ErrOffline, err)
+			}
+		default:
 			return nil, nil, revisions, offline, err
 		}
-		sha, err := repo.Sync(ctx)
 		switch {
 		case err == nil:
 			if s.offline[repo.Name] {
@@ -87,21 +101,54 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 	return index, values, revisions, offline, nil
 }
 
-// resolveAuth resolves the token reference on every load, so rotation needs no restart.
-func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) error {
-	ref := s.TokenRefs[repo.Name]
-	if ref == "" {
-		return nil
+// resolveAuth resolves the token and SSH key references on every load, so rotation needs no restart.
+// The returned cleanup removes the key file written for this fetch; call it once the fetch is done.
+func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(), error) {
+	noop := func() {}
+	tokenRef, keyRef := s.TokenRefs[repo.Name], s.SSHKeyRefs[repo.Name]
+	if tokenRef == "" && keyRef == "" {
+		return noop, nil
 	}
 	if s.Secrets == nil {
-		return fmt.Errorf("repository %s: auth.token needs a secret provider", repo.Name)
+		return noop, fmt.Errorf("repository %s: auth needs a secret provider", repo.Name)
 	}
-	token, err := s.Secrets.Resolve(ctx, ref)
+	if tokenRef != "" {
+		token, err := s.Secrets.Resolve(ctx, tokenRef)
+		if err != nil {
+			return noop, fmt.Errorf("repository %s: auth.token: %w", repo.Name, err)
+		}
+		repo.Auth.Token = token
+	}
+	if keyRef == "" {
+		return noop, nil
+	}
+	key, err := s.Secrets.Resolve(ctx, keyRef)
 	if err != nil {
-		return fmt.Errorf("repository %s: auth.token: %w", repo.Name, err)
+		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
 	}
-	repo.Auth.Token = token
-	return nil
+	path, remove, err := writeKey(key)
+	if err != nil {
+		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
+	}
+	repo.Auth.SSHKeyPath = path
+	return func() { repo.Auth.SSHKeyPath = ""; remove() }, nil
+}
+
+// writeKey writes an SSH private key as a 0600 file in a new 0700 directory, under $XDG_RUNTIME_DIR
+// (memory, private to the user) when it is set, else the system temporary directory.
+func writeKey(key string) (string, func(), error) {
+	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "podcd-ssh-")
+	if err != nil {
+		return "", nil, err
+	}
+	remove := func() { _ = os.RemoveAll(dir) } // a leftover would be a key on disk
+	path := filepath.Join(dir, "key")
+	// ssh refuses a key whose last line has no newline; the store may have trimmed it.
+	if err := os.WriteFile(path, []byte(strings.TrimRight(key, "\r\n")+"\n"), 0o600); err != nil {
+		remove()
+		return "", nil, err
+	}
+	return path, remove, nil
 }
 
 func (s *Source) logger() *slog.Logger {

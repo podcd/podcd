@@ -116,13 +116,23 @@ func renderStructSlice(b *strings.Builder, key string, v reflect.Value, indent s
 // renderExample writes an unset optional section as a commented block of its example tags.
 func renderExample(b *strings.Builder, key string, t reflect.Type, indent string) {
 	fmt.Fprintf(b, "%s# %s:\n", indent, key)
+	renderExampleFields(b, t, indent+"#   ")
+}
+
+// renderExampleFields writes t's example tags after prefix, nested structs indented beneath their key.
+func renderExampleFields(b *strings.Builder, t reflect.Type, prefix string) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		k, ex := yamlKey(f), f.Tag.Get("example")
+		if k != "" && f.Type.Kind() == reflect.Struct && f.Type != reflect.TypeOf(time.Duration(0)) {
+			fmt.Fprintf(b, "%s%s:\n", prefix, k)
+			renderExampleFields(b, f.Type, prefix+"  ")
+			continue
+		}
 		if k == "" || ex == "" {
 			continue
 		}
-		fmt.Fprintf(b, "%s#   %s: %s\n", indent, k, ex)
+		fmt.Fprintf(b, "%s%s: %s\n", prefix, k, ex)
 	}
 }
 

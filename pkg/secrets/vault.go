@@ -18,6 +18,18 @@ import (
 
 // Consider using https://github.com/hashicorp/vault-client-go once it is out of beta.
 
+// ErrUnreachable marks a Vault that could not be reached or answered with a server error (5xx), as
+// opposed to one that refused: the caller may fall back to what it already has.
+var ErrUnreachable = errors.New("vault unreachable")
+
+// statusErr describes a failed HTTP status; 5xx is ErrUnreachable.
+func statusErr(status int) error {
+	if status >= 500 {
+		return fmt.Errorf("%w: HTTP %d", ErrUnreachable, status)
+	}
+	return fmt.Errorf("HTTP %d", status)
+}
+
 // VaultOptions configures a VaultProvider.
 type VaultOptions struct {
 	Address   string
@@ -185,7 +197,7 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("vault: %s: %w", cacheKey, ErrNotFound)
 	default:
-		return nil, fmt.Errorf("vault: reading %s: HTTP %d", cacheKey, status)
+		return nil, fmt.Errorf("vault: reading %s: %w", cacheKey, statusErr(status))
 	}
 	v.cache[cacheKey] = cacheEntry{data: data, expires: time.Now().Add(v.opts.CacheTTL)}
 	return data, nil
@@ -273,7 +285,7 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 		return fmt.Errorf("vault: approle login: %w", err)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("vault: approle login: HTTP %d", status)
+		return fmt.Errorf("vault: approle login: %w", statusErr(status))
 	}
 	var login struct {
 		Auth struct {
@@ -324,7 +336,7 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

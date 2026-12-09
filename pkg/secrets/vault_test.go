@@ -224,3 +224,29 @@ func TestVaultCACertMustBeASmallRegularFile(t *testing.T) {
 		}
 	}
 }
+
+// A Vault that cannot be reached or answers 5xx is ErrUnreachable, so the agent may fall back to what it
+// has; one that refuses the login is not.
+func TestVaultUnreachableIsToldApartFromRefused(t *testing.T) {
+	down := httptest.NewServer(nil)
+	down.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer failing.Close()
+	f, _ := newTestVault(t, 2)
+	refusing := httptest.NewServer(f.handler())
+	defer refusing.Close()
+	for addr, want := range map[string]bool{down.URL: true, failing.URL: true, refusing.URL: false} {
+		p, err := NewVaultProvider(VaultOptions{
+			Address:  addr,
+			RoleID:   func(context.Context) (string, error) { return "role", nil },
+			SecretID: func(context.Context) (string, error) { return "wrong", nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Resolve(context.Background(), "secret/prod/api/DATABASE_PASSWORD")
+		if err == nil || errors.Is(err, ErrUnreachable) != want {
+			t.Errorf("%s: unreachable = %v, want %v: %v", addr, errors.Is(err, ErrUnreachable), want, err)
+		}
+	}
+}
