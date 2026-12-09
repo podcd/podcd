@@ -201,3 +201,16 @@ spec:
 		t.Error("scoping changed the documents loaded from Git")
 	}
 }
+
+// The played name <app>.<secret> must fit podman's 253 characters.
+func TestAScopedSecretNameMustFitPodman(t *testing.T) {
+	long := strings.Repeat("s", 250)
+	ix := loadIndex(t, map[string]string{ //nolint:gosec // test fixture, not a credential
+		"host.yaml":   "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [api]}\n",
+		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: " + long + "}\nstringData: {k: x}\n",
+		"api.yaml":    "apiVersion: v1\nkind: Pod\nmetadata: {name: api}\nspec:\n  containers: [{name: c, image: nginx, envFrom: [{secretRef: {name: " + long + "}}]}]\n",
+	})
+	if _, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"}); err == nil || !strings.Contains(err.Error(), "over the 253 podman takes") {
+		t.Fatalf("want the long name refused, got %v", err)
+	}
+}

@@ -269,6 +269,12 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	pod.Spec.ImagePullSecrets = nil
 
 	checkFiles(&p, pod, configMaps, secretDocs)
+	for _, s := range secretDocs {
+		// podman refuses longer secret names; see scopeSecrets.
+		if n := len(name) + 1 + len(s.Name); n > validation.DNS1123SubdomainMaxLength {
+			p.add("Secret %q: played as %s.%s, %d characters, over the %d podman takes; shorten the Secret's name", s.Name, name, s.Name, n, validation.DNS1123SubdomainMaxLength)
+		}
+	}
 
 	if err := p.err(); err != nil {
 		return model.Application{}, err

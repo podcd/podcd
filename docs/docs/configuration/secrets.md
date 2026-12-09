@@ -16,7 +16,7 @@ On a podcd-gitops repository you can define references to a secret via `External
 
 A host fetches only the secrets its own workloads reference.
 
-Each application plays its own copy of a Secret, named `<application>.<secret>` in the played manifest. Podman keeps played Secrets in the agent user's one secret store and removes them when a pod that names them stops, so applications sharing a Secret under its Git name would remove it from each other; under the scoped name they cannot, and a podman secret the agent user made by hand is never replaced. Expect the scoped name in `podman secret ls` and in podman's messages.
+Each application plays its own copy of a Secret, named `<application>.<secret>` in the played manifest. Podman keeps played Secrets in the agent user's one secret store and removes them when a pod that names them stops, so applications sharing a Secret under its Git name would remove it from each other; under the scoped name they cannot, and a podman secret the agent user made by hand is never replaced. Expect the scoped name in `podman secret ls` and in podman's messages. Podman takes at most 253 characters, so the application and Secret names together must fit in 252.
 
 ### What Git may reference
 
@@ -208,7 +208,7 @@ spec:
         key: secret/prod/db     # all fields become Secret keys
 ```
 
-The agent logs in once per SecretStore on first use, again on token expiry or rejection, or when the store's `provider` changes in Git, and keeps the login across reconciles. Within one reconcile it reads each path once, so many keys from one path cost one round trip; every reconcile reads afresh, so a value rotated in Vault reaches the next one.
+The agent logs in once per SecretStore on first use, again when its token expires or Vault no longer knows it (a 403 for a path the role may not read keeps the token), or when the store's `provider` or its `caCert` file changes, and keeps the login across reconciles. Within one reconcile it reads each path once, so many keys from one path cost one round trip; every reconcile reads afresh, so a value rotated in Vault reaches the next one.
 
 ---
 
