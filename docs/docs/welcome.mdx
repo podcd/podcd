@@ -4,29 +4,27 @@ title: Welcome
 slug: /
 ---
 
-import ThemedImage from '@theme/ThemedImage';
-import useBaseUrl from '@docusaurus/useBaseUrl';
+# podcd
 
-<p style={{textAlign: 'center'}}>
-  <ThemedImage
-    alt="podcd"
-    width={200}
-    sources={{
-      light: useBaseUrl('/img/logo.svg'),
-      dark: useBaseUrl('/img/logo-dark.svg'),
-    }}
-  />
-</p>
+<p className="lead">A Git-driven reconciler for Linux workloads.</p>
 
-<p style={{textAlign: 'center'}}>A Git-driven reconciler for Linux workloads.</p>
+An agent on each host compiles the Git repository for that host and runs its pods, networks and secrets with Quadlet and systemd, or [Docker](configuration/docker.md). No control plane.
 
-podcd is a GitOps tool to manage quadlets on a linux host.
-Podman pods are managed by utilizing Quadlets and systemd (or Docker Compose projects).
+## Try it
 
-There is no control plane beyond the agent on each host.
+Run the demo on a Linux host:
 
-## Where to go next
+```bash
+curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
+  --repo-url https://github.com/podcd/podcd.git --repo-path examples --host local
+podcd status
+```
 
-- [Installation](installation.md) - install the binary.
-- [Overview](overview.md) - how podcd works.
-- [Configuration](configuration/agent.md) - the agent's config (`agent.yaml`) and the manifests/documents in Git.
+Details and teardown: [Demo deploy](installation.md#demo-deploy).
+
+## Next
+
+- [Overview](overview.md): how podcd works
+- [Installation](installation.md): install the binary
+- [Configuration](configuration/agent.md): `agent.yaml` and the documents in Git
+- [CLI](reference/cli.md): everyday commands

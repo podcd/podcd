@@ -38,7 +38,7 @@ podcd lint --host prod-web-01 ./gitops      # only compile one host
 podcd lint --values values/common.yaml .    # the agent.yaml fallback layer for *.tpl templates
 
 podcd get                                   # every document, with its file and line
-podcd get hosts                             # NAME  ENVIRONMENT  GROUPS  APPLICATIONS  SOURCE
+podcd get hosts                             # every host, even with --host
 podcd get networks                          # NAME  DRIVER  SUBNET  SOURCE
 podcd get pod api -o yaml                   # one document, as written
 podcd get all --repo ./gitops               # a checkout you are editing
@@ -47,7 +47,25 @@ podcd get pods --repo ./gitops --host vm-1  # *.tpl Pods too, rendered with vm-1
 podcd get pods -a                           # every host's Pods, not only this one's
 ```
 
-With a host (the agent's own for its repository, `--host` for any) `get` lists only what that host uses: its Host, environment and groups, the Pods it runs, the ConfigMaps, Secrets and Networks they reference, and the ExternalSecrets and SecretStores behind those Secrets. `-a`/`--all` lists every host's; `get hosts` always does. `*.tpl` templates are listed as rendered with the host's values; without a host `get` lists the plain documents and says how many templates it skipped. A `--repo` directory or URL renders without agent.yaml's values, and `-o yaml` shows a template rendered, not as written.
+`get` narrows to one host:
+
+- agent.yaml's repository: the agent's host, or `--host`
+- `--repo`: the `--host` host; without `--host`, no host and every plain document is listed
+
+That host's listing holds only:
+
+- its Host, environment and groups
+- the Pods it runs
+- the ConfigMaps, Secrets and Networks they reference
+- the ExternalSecrets and SecretStores behind those Secrets
+
+| Option | Effect |
+|---|---|
+| `-a`, `--all` | list everything, not only what the host uses |
+| `--repo DIR\|URL` | rendered without agent.yaml's values |
+| `-o yaml` | templates as rendered, not as written |
+
+Templates (`*.tpl`) render with the host's values. With no host they are skipped and counted.
 
 ## The agent
 

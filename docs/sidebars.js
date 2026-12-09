@@ -1,57 +1,23 @@
 // @ts-check
 
+// Sections are plain labels, never collapsed. Labels are short; pages keep their full titles.
+const section = (label, items) => ({ type: 'category', label, collapsible: false, items });
+const doc = (id, label) => ({ type: 'doc', id, label });
+
 /** @type {import('@docusaurus/plugin-content-docs').SidebarsConfig} */
 const sidebars = {
   docs: [
-    {
-      type: 'doc',
-      id: 'welcome',
-    },
-    {
-      type: 'doc',
-      id: 'installation',
-    },
-    {
-      type: 'doc',
-      id: 'overview',
-    },
-    {
-      type: 'category',
-      label: 'Configuration',
-      link: {
-        type: 'doc',
-        id: 'configuration/agent',
-      },
-      collapsed: false,
-      items: [
-        'configuration/agent',
-        'configuration/model',
-        'configuration/networks',
-        'configuration/values',
-        'configuration/secrets',
-        'configuration/docker',
-      ],
-    },
-    {
-      type: 'category',
-      label: 'Reference',
-      link: {
-        type: 'doc',
-        id: 'reference/cli',
-      },
-      collapsed: false,
-      items: ['reference/cli'],
-    },
-    {
-      type: 'category',
-      label: 'Community',
-      link: {
-        type: 'doc',
-        id: 'community/contribution',
-      },
-      collapsed: false,
-      items: ['community/contribution', 'community/security'],
-    },
+    section('Getting started', [doc('welcome', 'Welcome'), doc('overview', 'Overview'), doc('installation', 'Installation')]),
+    section('Configuration', [
+      doc('configuration/agent', 'Agent'),
+      doc('configuration/model', 'Configuration model'),
+      doc('configuration/networks', 'Networks'),
+      doc('configuration/values', 'Values'),
+      doc('configuration/secrets', 'Secrets'),
+      doc('configuration/docker', 'Docker'),
+    ]),
+    section('Reference', [doc('reference/cli', 'CLI')]),
+    section('Community', [doc('community/contribution', 'Contributing'), doc('community/security', 'Security')]),
   ],
 };
 
