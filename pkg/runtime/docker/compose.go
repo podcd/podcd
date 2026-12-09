@@ -9,6 +9,7 @@ package docker
 // (defaultMode, else 0644), since docker runs containers as real host uids.
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"maps"
@@ -641,5 +642,7 @@ func marshalCompose(cf composeFile) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Compose substitutes $VAR from the agent's environment in every value; $$ keeps the manifest's own text.
+	out = bytes.ReplaceAll(out, []byte("$"), []byte("$$"))
 	return append([]byte("# Managed by podcd - do not edit. Generated from the played manifest; secrets resolved on this host.\n"), out...), nil
 }
