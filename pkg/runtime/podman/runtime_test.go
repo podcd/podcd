@@ -6,6 +6,7 @@ package podman
 // reads them is caught here, on any machine, without a container in sight.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -452,32 +453,50 @@ func TestApplyStopsWithTheOldManifestBeforeReplacingIt(t *testing.T) {
 	if manifestAtStop != string(old.Manifest) {
 		t.Errorf("stopped with manifest %q, want the old one", manifestAtStop)
 	}
-	if len(f.calls) != 3 || f.calls[0].args != "--user stop podcd-api.service" || f.calls[2].args != "--user restart podcd-api.service" {
-		t.Fatalf("want stop, daemon-reload, restart; got %+v", f.calls)
+	if len(f.calls) != 4 || f.calls[1].args != "--user stop podcd-api.service" || f.calls[3].args != "--user restart podcd-api.service" {
+		t.Fatalf("want show, stop, daemon-reload, restart; got %+v", f.calls)
 	}
 }
 
-// A step failing between the stop and the restart starts the pod again from what is on disk, rather than
-// leaving it stopped until a later apply succeeds.
-func TestApplyStartsThePodAgainWhenAWriteFailsAfterTheStop(t *testing.T) {
-	r, f := newRuntime(t, nil)
-	old := writeUnit(t, r, app("api"), true)
-	kubeDir := filepath.Dir(old.ManifestPath)
-	if err := os.Chmod(kubeDir, 0o500); err != nil { //nolint:gosec // a directory made read-only to fail the write
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(kubeDir, 0o700) }) //nolint:gosec // the directory restored for cleanup
-	next := app("api")
-	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
-	if err := r.Apply(context.Background(), next); err == nil {
-		t.Skip("the kube directory is writable anyway (running as root?)")
-	}
-	var calls []string
-	for _, c := range f.calls {
-		calls = append(calls, c.args)
-	}
-	if want := []string{"--user stop podcd-api.service", "--user start podcd-api.service"}; !slices.Equal(calls, want) {
-		t.Fatalf("got %v, want %v", calls, want)
+// A step failing between the stop and the restart puts the old manifest and unit back and starts the old
+// version again, but only when it was running: a failed apply leaves the application as it was.
+func TestAFailedApplyPutsThePreviousVersionBack(t *testing.T) {
+	for _, state := range []string{"active", "inactive"} {
+		reloads := 0
+		r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+			switch joined := strings.Join(args, " "); {
+			case strings.Contains(joined, "show --property=ActiveState"):
+				return state + "\n", nil
+			case strings.HasSuffix(joined, "daemon-reload"):
+				if reloads++; reloads == 1 {
+					return "", errors.New("daemon-reload failed")
+				}
+			}
+			return "", nil
+		})
+		old := writeUnit(t, r, app("api"), true)
+		next := app("api")
+		next.UserNS = "keep-id"
+		next.SetManifest(append([]byte("# next\n"), old.Manifest...))
+		if err := r.Apply(context.Background(), next); err == nil || !strings.Contains(err.Error(), "daemon-reload failed") {
+			t.Fatalf("%s: want the reload failure, got %v", state, err)
+		}
+		for path, want := range map[string][]byte{old.ManifestPath: old.Manifest, old.Path: old.Content} {
+			if got, _ := os.ReadFile(path); !bytes.Equal(got, want) {
+				t.Errorf("%s: %s is not the previous version:\n%s", state, path, got)
+			}
+		}
+		var calls []string
+		for _, c := range f.calls {
+			calls = append(calls, c.args)
+		}
+		want := []string{"--user show --property=ActiveState --value podcd-api.service", "--user stop podcd-api.service", "--user daemon-reload", "--user daemon-reload"}
+		if state == "active" {
+			want = append(want, "--user start podcd-api.service")
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("%s: got %v, want %v", state, calls, want)
+		}
 	}
 }
 
