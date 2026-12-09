@@ -1,7 +1,6 @@
 // @ts-check
 
-// Categories are plain section labels: no page of their own, never collapsed, so the whole map stays in view.
-// Labels here are short nav names; each page keeps its full title.
+// Sections are plain labels, never collapsed. Labels are short; pages keep their full titles.
 const section = (label, items) => ({ type: 'category', label, collapsible: false, items });
 const doc = (id, label) => ({ type: 'doc', id, label });
 

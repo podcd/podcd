@@ -1,7 +1,7 @@
 // @ts-check
 // See: https://docusaurus.io/docs/api/docusaurus-config
 
-// One code theme for both modes: every colour is a CSS variable, set per mode in src/css/custom.css.
+// One code theme for both modes; colours are CSS variables in src/css/custom.css.
 const codeTheme = {
   plain: { color: 'var(--code-ink)', backgroundColor: 'var(--code-bg)' },
   styles: [
@@ -33,7 +33,7 @@ const config = {
   organizationName: 'podcd',
   projectName: 'podcd',
 
-  // The repository's assets/ (logo set) is served at the site root next to static/.
+  // assets/ holds the logo set.
   staticDirectories: ['static', '../assets'],
 
   onBrokenLinks: 'throw',

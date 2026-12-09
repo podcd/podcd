@@ -8,25 +8,23 @@ slug: /
 
 <p className="lead">A Git-driven reconciler for Linux workloads.</p>
 
-podcd reconciles a Linux host to match Git: pods, the networks they join, and the secrets they read. A local agent compiles the repository for its host; Quadlet and systemd run the containers. Hosts without podman can use [Docker](configuration/docker.md) instead.
-
-There is no control plane beyond the agent on each host.
+An agent on each host compiles the Git repository for that host and runs its pods, networks and secrets with Quadlet and systemd, or [Docker](configuration/docker.md). No control plane.
 
 ## Try it
 
-`bootstrap.sh` installs Podman, enables lingering, downloads and verifies a release, points the agent at the example repository (the `local` Host defines one nginx), and starts the agent as a systemd user service.
+Run the demo on a Linux host. It installs Podman and starts the agent on the example repository (one nginx):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
   --repo-url https://github.com/podcd/podcd.git --repo-path examples --host local
-podcd status   # last reconcile, and podcd-local running
+podcd status
 ```
 
-The [demo deploy](installation.md#demo-deploy) covers what it sets up and how to tear it down.
+Details and teardown: [Demo deploy](installation.md#demo-deploy).
 
-## Where to go next
+## Next
 
-- [Overview](overview.md): how podcd works.
-- [Installation](installation.md): install the binary.
-- [Configuration](configuration/agent.md): the agent's config (`agent.yaml`) and the manifests/documents in Git.
-- [CLI reference](reference/cli.md): the everyday commands.
+- [Overview](overview.md): how podcd works
+- [Installation](installation.md): install the binary
+- [Configuration](configuration/agent.md): `agent.yaml` and the documents in Git
+- [CLI](reference/cli.md): everyday commands
