@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -220,6 +221,9 @@ func (c *AgentConfig) applyDefaults() {
 	c.UnitDir = expandPath(cmp.Or(c.UnitDir, d.UnitDir))
 	c.EnvFile = expandPath(c.EnvFile)
 	c.SecretsDir = expandPath(c.SecretsDir)
+	if c.Vault != nil {
+		c.Vault.CACert = expandPath(c.Vault.CACert)
+	}
 	r := &c.Repository
 	r.Name = cmp.Or(r.Name, "infrastructure")
 	r.Revision = cmp.Or(r.Revision, "main")
@@ -235,6 +239,9 @@ func (c AgentConfig) checkVault(p *problems) {
 	if v := c.Vault; v != nil {
 		if u, err := url.Parse(v.Server); v.Server == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			p.add("vault.server %q must be an http:// or https:// address", v.Server)
+		}
+		if strings.ContainsFunc(v.Namespace, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			p.add("vault.namespace %q must not contain spaces or control characters", v.Namespace)
 		}
 		for _, f := range []struct{ field, ref, example string }{
 			{"roleId", v.AppRole.RoleID, "env:BAO_ROLE_ID"},

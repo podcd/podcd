@@ -315,7 +315,8 @@ func (e *Engine) registryLogins(ctx context.Context, index *config.Index, prov *
 			}
 			// Vault down: keep the login already made, as the repository keeps its commit.
 			if last, ok := e.logins[reg.Server]; ok && errors.Is(err, secrets.ErrUnreachable) {
-				e.log.Warn("vault unreachable, keeping the registry login already made", "server", reg.Server)
+				// The error stays out of the log: it comes from resolving a password.
+				e.log.Warn("vault unreachable, keeping the registry login already made", "server", reg.Server, "field", field)
 				logins = append(logins, last)
 				continue
 			}

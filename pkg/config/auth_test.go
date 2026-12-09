@@ -116,6 +116,7 @@ func TestVaultBlockAndSSHKey(t *testing.T) {
 		"no server":               {head + "vault:\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"\" must be an http:// or https:// address"},
 		"appRole from vault":      {head + "vault:\n  server: https://b\n  appRole: {roleId: env:A, secretId: vault:secret/x/y}\n", "vault.appRole.secretId must be an env: or file: reference"},
 		"server scheme typo":      {head + "vault:\n  server: htps://bao.example.com\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"htps://bao.example.com\" must be an http:// or https:// address"},
+		"namespace with a space":  {head + "vault:\n  server: https://bao.example.com\n  namespace: \"team a\"\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.namespace \"team a\" must not contain spaces or control characters"},
 		"appRole literal":         {head + "vault:\n  server: https://b\n  appRole: {roleId: literal, secretId: env:B}\n", "vault.appRole.roleId must be an env: or file: reference"},
 	} {
 		t.Run(name, func(t *testing.T) {

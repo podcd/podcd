@@ -112,7 +112,10 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 				return nil, fmt.Errorf("vault: %s holds no certificates", opts.CACert)
 			}
 			// Clone the default transport so proxy settings and timeouts stay.
-			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+			if d, ok := http.DefaultTransport.(*http.Transport); ok {
+				transport = d.Clone()
+			}
 			transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 			client.Transport = transport
 		}
