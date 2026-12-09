@@ -245,3 +245,11 @@ func TestRenderRegistriesExampleWhenEmptyAndRoundTripsWhenSet(t *testing.T) {
 		t.Fatalf("round trip lost registries: %+v", back.Registries)
 	}
 }
+
+// An unset optional section shows its nested examples too, so the vault block shows how to log in.
+func TestRenderAgentConfigShowsNestedExamples(t *testing.T) {
+	out := RenderAgentConfig(DefaultAgentConfig())
+	if !strings.Contains(out, "#   appRole:\n#     roleId: env:BAO_ROLE_ID\n#     secretId: env:BAO_SECRET_ID\n") {
+		t.Fatalf("vault.appRole example missing:\n%s", out)
+	}
+}

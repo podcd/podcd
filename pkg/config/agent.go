@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -228,16 +229,18 @@ func (c *AgentConfig) applyDefaults() {
 	}
 }
 
-// Validate rejects configurations that cannot work, loudly and all at once.
 // checkVault: the vault block logs in with env: or file: references only, and vault: references need it.
 func (c AgentConfig) checkVault(p *problems) {
 	if v := c.Vault; v != nil {
-		if v.Server == "" {
-			p.add("vault.server is not set")
+		if u, err := url.Parse(v.Server); v.Server == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			p.add("vault.server %q must be an http:// or https:// address", v.Server)
 		}
-		for field, ref := range map[string]string{"roleId": v.AppRole.RoleID, "secretId": v.AppRole.SecretID} {
-			if scheme, _, ok := secrets.SplitRef(ref); !ok || (scheme != "env" && scheme != "file") {
-				p.add("vault.appRole.%s must be an env: or file: reference such as env:BAO_ROLE_ID", field)
+		for _, f := range []struct{ field, ref, example string }{
+			{"roleId", v.AppRole.RoleID, "env:BAO_ROLE_ID"},
+			{"secretId", v.AppRole.SecretID, "env:BAO_SECRET_ID"},
+		} {
+			if scheme, _, ok := secrets.SplitRef(f.ref); !ok || (scheme != "env" && scheme != "file") {
+				p.add("vault.appRole.%s must be an env: or file: reference such as %s", f.field, f.example)
 			}
 		}
 		return
@@ -256,6 +259,7 @@ func (c AgentConfig) checkVault(p *problems) {
 	}
 }
 
+// Validate rejects configurations that cannot work, loudly and all at once.
 func (c AgentConfig) Validate() error {
 	var p problems
 	if c.EnvFile == "" {

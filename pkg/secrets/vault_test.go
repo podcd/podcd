@@ -250,3 +250,23 @@ func TestVaultUnreachableIsToldApartFromRefused(t *testing.T) {
 		}
 	}
 }
+
+// A mistyped address or TLS against a plain-HTTP server is a configuration error: it must fail loudly,
+// not pass as an outage the agent waits out.
+func TestVaultConfigurationErrorsAreNotUnreachable(t *testing.T) {
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
+	for _, addr := range []string{"htps://" + strings.TrimPrefix(plain.URL, "http://"), strings.Replace(plain.URL, "http://", "https://", 1)} {
+		p, err := NewVaultProvider(VaultOptions{
+			Address:  addr,
+			RoleID:   func(context.Context) (string, error) { return "role", nil },
+			SecretID: func(context.Context) (string, error) { return "secret", nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Resolve(context.Background(), "secret/prod/api/KEY"); err == nil || errors.Is(err, ErrUnreachable) {
+			t.Errorf("%s: want a plain error, got %v", addr, err)
+		}
+	}
+}

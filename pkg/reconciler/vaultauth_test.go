@@ -3,11 +3,15 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/podcd/podcd/pkg/config"
@@ -112,5 +116,86 @@ func TestGitCannotUseTheAgentsVaultOrSSHKey(t *testing.T) {
 		if v, err := r.Resolve(context.Background(), ref); err == nil {
 			t.Errorf("Git resolved %s to %q", ref, v)
 		}
+	}
+}
+
+// auth.sshKey in agent.yaml reaches the fetch, and the key is gone once LoadIndex returns.
+func TestAnSSHKeyFromAgentYAMLLastsOnlyForTheFetch(t *testing.T) {
+	cfg := config.DefaultAgentConfig()
+	cfg.Host = "h"
+	cfg.StateDir = t.TempDir()
+	cfg.Repository = config.RepositorySpec{Name: "infra", URL: "git@git.example.com:acme/infra.git", Revision: "main",
+		Auth: &config.RepoAuth{SSHKey: "env:PODCD_TEST_GIT_KEY"}}
+	wired, err := NewEngine(cfg, nil)
+	if err != nil || wired.source.SSHKeyRefs["infra"] != "env:PODCD_TEST_GIT_KEY" {
+		t.Fatalf("agent.yaml's sshKey did not reach the source: %v %v", err, wired.source.SSHKeyRefs)
+	}
+
+	e, _ := newTestEngine(t, newFakeRuntime(), appWithPullSecrets)
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("PODCD_TEST_GIT_KEY", "KEY")
+	e.source.SSHKeyRefs = map[string]string{"infra": "env:PODCD_TEST_GIT_KEY"}
+	if _, _, _, _, err := e.source.LoadIndex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(runtimeDir); len(left) != 0 || e.source.Repos[0].Auth.SSHKeyPath != "" {
+		t.Errorf("the key outlived the fetch: %v %q", left, e.source.Repos[0].Auth.SSHKeyPath)
+	}
+}
+
+// A Vault answering 5xx sends the repository offline; once it answers again the repository is back.
+func TestARepositoryReturnsFromAVaultOutage(t *testing.T) {
+	_, upstream := newFakeVault(t)
+	var failing atomic.Bool
+	target, _ := neturl.Parse(upstream)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	e, _ := newTestEngine(t, newFakeRuntime(), appWithPullSecrets)
+	e.source.TokenRefs = map[string]string{"infra": "vault:secret/demo/db/password"}
+	ctx := context.Background()
+	for i, down := range []bool{false, true, false} {
+		failing.Store(down)
+		e.source.Secrets, _ = agentSecrets(vaultConfig(t, srv.URL)) // fresh: no cached read hides the outage
+		_, _, _, offline, err := e.source.LoadIndex(ctx)
+		if err != nil || (len(offline) == 1) != down {
+			t.Fatalf("pass %d (vault down %v): offline %v, %v", i, down, offline, err)
+		}
+	}
+}
+
+// Registry credentials from Vault: while Vault is down the agent keeps the login it already made; with
+// no earlier login there is nothing to keep, and the pass fails.
+func TestRegistryCredentialsFromVaultSurviveAnOutage(t *testing.T) {
+	_, url := newFakeVault(t)
+	down := httptest.NewServer(nil)
+	down.Close()
+	ctx := context.Background()
+
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, appWithPullSecrets)
+	e.cfg.Registries = []config.RegistryAuth{{Server: "registry.example.com", Username: "robot", Password: "vault:secret/demo/db/password"}}
+	e.source.Secrets, _ = agentSecrets(vaultConfig(t, url))
+	if _, err := e.Reconcile(ctx, Options{}); err != nil || strings.Join(rt.logins, ",") != "registry.example.com robot hunter2" {
+		t.Fatalf("first login: %v %q", err, rt.logins)
+	}
+	e.source.Secrets, _ = agentSecrets(vaultConfig(t, down.URL))
+	if _, err := e.Reconcile(ctx, Options{}); err != nil || len(rt.logins) != 1 {
+		t.Fatalf("Vault down must keep the login: %v %q", err, rt.logins)
+	}
+
+	fresh, _ := newTestEngine(t, newFakeRuntime(), appWithPullSecrets)
+	fresh.cfg.Registries = e.cfg.Registries
+	fresh.source.Secrets = e.source.Secrets
+	if _, err := fresh.Reconcile(ctx, Options{}); err == nil || !strings.Contains(err.Error(), "registry registry.example.com password") {
+		t.Errorf("no earlier login: want the password error, got %v", err)
 	}
 }

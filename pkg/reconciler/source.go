@@ -52,13 +52,16 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 		cleanup, err := s.resolveAuth(ctx, repo)
 		switch {
 		case err == nil:
-			sha, err = repo.Sync(ctx)
-			cleanup()
+			func() {
+				defer cleanup() // the key must not outlive the fetch, even on a panic
+				sha, err = repo.Sync(ctx)
+			}()
 		case errors.Is(err, secrets.ErrUnreachable) && repo.Exists():
 			// The credential store is down: like an unreachable remote, use the commit already on disk.
-			if sha, _ = repo.Head(ctx); sha != "" {
-				err = fmt.Errorf("%w: %w", git.ErrOffline, err)
+			if sha, _ = repo.Head(ctx); sha == "" {
+				return nil, nil, revisions, offline, err
 			}
+			err = fmt.Errorf("%w: %w", git.ErrOffline, err)
 		default:
 			return nil, nil, revisions, offline, err
 		}
@@ -137,14 +140,14 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 // writeKey writes an SSH private key as a 0600 file in a new 0700 directory, under $XDG_RUNTIME_DIR
 // (memory, private to the user) when it is set, else the system temporary directory.
 func writeKey(key string) (string, func(), error) {
-	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "podcd-ssh-")
+	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "podcd-ssh-") //nolint:gosec // the agent user's own runtime directory
 	if err != nil {
 		return "", nil, err
 	}
 	remove := func() { _ = os.RemoveAll(dir) } // a leftover would be a key on disk
 	path := filepath.Join(dir, "key")
 	// ssh refuses a key whose last line has no newline; the store may have trimmed it.
-	if err := os.WriteFile(path, []byte(strings.TrimRight(key, "\r\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.TrimRight(key, "\r\n")+"\n"), 0o600); err != nil { //nolint:gosec // a fresh directory just made under it
 		remove()
 		return "", nil, err
 	}

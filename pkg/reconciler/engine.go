@@ -302,17 +302,24 @@ func (e *Engine) registryLogins(ctx context.Context, index *config.Index, prov *
 	var logins []model.RegistryLogin
 	for _, reg := range e.cfg.Registries {
 		if reg.SecretRef == "" {
-			user := reg.Username
+			user, field := reg.Username, "username"
+			var err error
 			if secrets.IsReference(user) {
-				v, err := e.source.Secrets.Resolve(ctx, user)
-				if err != nil {
-					return nil, fmt.Errorf("registry %s username: %w", reg.Server, err)
-				}
-				user = v
+				user, err = e.source.Secrets.Resolve(ctx, user)
 			}
-			pass, err := e.source.Secrets.Resolve(ctx, reg.Password)
+			var pass string
+			if err == nil {
+				field = "password"
+				pass, err = e.source.Secrets.Resolve(ctx, reg.Password)
+			}
+			// Vault down: keep the login already made, as the repository keeps its commit.
+			if last, ok := e.logins[reg.Server]; ok && errors.Is(err, secrets.ErrUnreachable) {
+				e.log.Warn("vault unreachable, keeping the registry login already made", "server", reg.Server, "error", err)
+				logins = append(logins, last)
+				continue
+			}
 			if err != nil {
-				return nil, fmt.Errorf("registry %s password: %w", reg.Server, err)
+				return nil, fmt.Errorf("registry %s %s: %w", reg.Server, field, err)
 			}
 			logins = append(logins, model.RegistryLogin{Server: reg.Server, Username: user, Password: pass})
 			continue

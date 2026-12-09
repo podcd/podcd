@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -21,6 +22,18 @@ import (
 // ErrUnreachable marks a Vault that could not be reached or answered with a server error (5xx), as
 // opposed to one that refused: the caller may fall back to what it already has.
 var ErrUnreachable = errors.New("vault unreachable")
+
+// networkFailure tells a server that could not be reached (refused, no route, no answer in time) from a
+// request that cannot work however long one waits: a bad address, TLS or certificate errors, cancellation.
+func networkFailure(err error) bool {
+	var cert *tls.CertificateVerificationError
+	var ne net.Error
+	if errors.As(err, &cert) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) || errors.As(err, &ne) && ne.Timeout()
+}
 
 // statusErr describes a failed HTTP status; 5xx is ErrUnreachable.
 func statusErr(status int) error {
@@ -336,7 +349,10 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		if networkFailure(err) {
+			return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		}
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

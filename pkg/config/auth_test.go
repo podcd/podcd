@@ -113,7 +113,7 @@ func TestVaultBlockAndSSHKey(t *testing.T) {
 		"registry ref no block":   {head + "registries: [{server: r.example.com, username: robot, password: vault:secret/r/pw}]\n", "registries[0].password is a vault: reference"},
 		"sshKey literal":          {head + "  auth: {sshKey: '-----BEGIN OPENSSH PRIVATE KEY-----'}\n", "auth.sshKey must be a secret reference"},
 		"sshKey with sshKeyPath":  {head + "  auth: {sshKey: env:K, sshKeyPath: ~/.ssh/k}\n", "auth.sshKey replaces token and sshKeyPath"},
-		"no server":               {head + "vault:\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server is not set"},
+		"no server":               {head + "vault:\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"\" must be an http:// or https:// address"},
 		"appRole from vault":      {head + "vault:\n  server: https://b\n  appRole: {roleId: env:A, secretId: vault:secret/x/y}\n", "vault.appRole.secretId must be an env: or file: reference"},
 		"appRole literal":         {head + "vault:\n  server: https://b\n  appRole: {roleId: literal, secretId: env:B}\n", "vault.appRole.roleId must be an env: or file: reference"},
 	} {
