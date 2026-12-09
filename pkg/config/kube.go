@@ -187,11 +187,7 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 		}
 	}
 
-	for _, v := range pod.Spec.Volumes {
-		if v.HostPath != nil {
-			app.HostPaths = append(app.HostPaths, v.HostPath.Path)
-		}
-	}
+	app.HostPaths = hostPaths(pod, &p)
 	// Referenced ConfigMaps and Secrets must exist unless optional.
 	refs := collectRefs(pod)
 	var configMaps []corev1.ConfigMap
@@ -485,4 +481,36 @@ func kubeRestartPolicy(p corev1.RestartPolicy) string {
 	default:
 		return "always"
 	}
+}
+
+// hostPaths lists every host path the pod reaches: each hostPath volume, mounted or not, and each
+// subPath beneath one. The host's pod policy judges them, so a path the agent cannot judge is refused here.
+func hostPaths(pod corev1.Pod, p *problems) []string {
+	for key := range pod.Annotations {
+		if strings.HasPrefix(key, "io.podman.annotations.volumes-from/") {
+			p.add("annotation %s: mounting another container's volumes is not supported", key)
+		}
+	}
+	var paths []string
+	byName := map[string]string{}
+	for _, v := range pod.Spec.Volumes {
+		if v.HostPath == nil {
+			continue
+		}
+		// A relative or ~ path means one place to podcd and another to the runtime.
+		if !filepath.IsAbs(v.HostPath.Path) {
+			p.add("volume %q: hostPath %q must be an absolute path", v.Name, v.HostPath.Path)
+			continue
+		}
+		byName[v.Name] = v.HostPath.Path
+		paths = append(paths, v.HostPath.Path)
+	}
+	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		for _, m := range c.VolumeMounts {
+			if base, ok := byName[m.Name]; ok && m.SubPath != "" {
+				paths = append(paths, filepath.Join(base, m.SubPath))
+			}
+		}
+	}
+	return paths
 }

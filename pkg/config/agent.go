@@ -49,7 +49,7 @@ type RepoAuth struct {
 
 // PodPolicy is the host's own say over pods from Git; nothing in Git changes it.
 type PodPolicy struct {
-	AllowHostPaths []string `yaml:"allowHostPaths,omitempty" example:"[/]" doc:"hostPath volumes a pod may mount although they reach the agent's files, the runtime socket or /proc, each exactly as the pod names it."`
+	AllowHostPaths []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. A path that reaches the agent's own files needs an entry naming it exactly, as the pod writes it."`
 }
 
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
@@ -98,7 +98,7 @@ type AgentConfig struct {
 	SecretsDir string `yaml:"secretsDir,omitempty" doc:"Root for relative file: secret references, and the only place file: references written in Git may read."`
 	EnvFile    string `yaml:"envFile" doc:"KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart."`
 
-	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may do on this host beyond the defaults. A pod may not mount the agent's own files (this file, envFile, stateDir, unitDir, its SSH key and file: references), a folder holding one, the container runtime's socket, nor /proc; allowHostPaths names the hostPath volumes that may."`
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may mount from this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever the list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless an entry names that path exactly as the pod writes it. A pod with such a mount can take the agent's access."`
 
 	Prune *bool `yaml:"prune,omitempty" doc:"Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift."`
 
@@ -228,6 +228,11 @@ func (c *AgentConfig) applyDefaults() {
 	c.UnitDir = expandPath(cmp.Or(c.UnitDir, d.UnitDir))
 	c.EnvFile = expandPath(c.EnvFile)
 	c.SecretsDir = expandPath(c.SecretsDir)
+	if c.PodPolicy != nil {
+		for i, path := range c.PodPolicy.AllowHostPaths {
+			c.PodPolicy.AllowHostPaths[i] = expandPath(path)
+		}
+	}
 	if c.Vault != nil {
 		c.Vault.CACert = expandPath(c.Vault.CACert)
 	}

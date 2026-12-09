@@ -11,59 +11,97 @@ import (
 	"github.com/podcd/podcd/pkg/model"
 )
 
-// A pod may not mount the agent's files, a folder holding one, a path inside its state, nor a symlink to
-// any of them; agent.yaml's allow-list lifts the block for exactly the path named.
-func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
+// hostPathFixture is an agent whose every protected file sits in a folder of its own under root, so a
+// test that passes proves that one protection.
+func hostPathFixture(t *testing.T) (config.AgentConfig, string) {
 	root := t.TempDir()
-	conf, secretsDir, data := filepath.Join(root, "conf"), filepath.Join(root, "secrets"), filepath.Join(root, "data")
-	for _, dir := range []string{conf, secretsDir, data, filepath.Join(root, "state")} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	for _, dir := range []string{"conf", "env", "state", "units", "keys", "token", "secrets", "ca", "home/.ssh", "run", "sock", "data/sub"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{filepath.Join(conf, "agent.env"), filepath.Join(secretsDir, "secret-id")} {
-		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+	for _, file := range []string{"env/agent.env", "keys/id", "token/git", "secrets/secret-id", "secrets/registry", "secrets/other", "ca/ca.pem"} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	link := filepath.Join(data, "innocent")
-	if err := os.Symlink(filepath.Join(conf, "agent.env"), link); err != nil {
+	// agent.yaml names envFile through a link; the pod names the real folder.
+	if err := os.Symlink(filepath.Join(root, "env"), filepath.Join(root, "env-link")); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(root, "sock", "docker.sock"))
+	t.Setenv("CONTAINER_HOST", "")
 
 	cfg := config.DefaultAgentConfig()
-	cfg.Path = filepath.Join(conf, "agent.yaml")
-	cfg.EnvFile = filepath.Join(conf, "agent.env")
+	cfg.Path = filepath.Join(root, "conf", "agent.yaml")
+	cfg.EnvFile = filepath.Join(root, "env-link", "agent.env")
 	cfg.StateDir = filepath.Join(root, "state")
 	cfg.UnitDir = filepath.Join(root, "units")
-	cfg.SecretsDir = secretsDir
-	cfg.Vault = &config.VaultSpec{AppRole: config.VaultAppRole{RoleID: "env:R", SecretID: "file:secret-id"}} //nolint:gosec // secret references, not credentials
+	cfg.SecretsDir = filepath.Join(root, "secrets")
+	cfg.Repository.Auth = &config.RepoAuth{SSHKeyPath: filepath.Join(root, "keys", "id"), Token: "file:" + filepath.Join(root, "token", "git")}
+	cfg.Registries = []config.RegistryAuth{{Server: "registry.example.com", Username: "robot", Password: "file:registry"}}
+	cfg.Vault = &config.VaultSpec{CACert: filepath.Join(root, "ca", "ca.pem"), AppRole: config.VaultAppRole{RoleID: "env:R", SecretID: "file:secret-id"}} //nolint:gosec // secret references, not credentials
+	return cfg, root
+}
 
-	check := func(path string) error {
-		return checkHostPaths(cfg, []model.Application{{Name: "web", HostPaths: []string{path}}})
+func mount(cfg config.AgentConfig, path string) error {
+	return checkHostPaths(cfg, []model.Application{{Name: "web", HostPaths: []string{path}}})
+}
+
+// With no allow-list every host path is open except what reaches the agent: its files, a folder holding
+// one, a path inside one, or a symlink to any of them.
+func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
+	cfg, root := hostPathFixture(t)
+	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	link := in("data", "innocent")
+	if err := os.Symlink(in("env", "agent.env"), link); err != nil {
+		t.Fatal(err)
 	}
 	for _, path := range []string{
-		cfg.EnvFile, cfg.Path, conf, root, "/", link, conf + "/../conf/agent.env",
-		filepath.Join(cfg.StateDir, "repos"), cfg.UnitDir, filepath.Join(secretsDir, "secret-id"),
-		filepath.Join(root, "run", "podman", "podman.sock"), "/var/run/docker.sock", "/proc",
+		in("conf", "agent.yaml"), in("env", "agent.env"), in("env"), in("state", "repos"), in("units"),
+		in("keys", "id"), in("token", "git"), in("secrets", "secret-id"), in("secrets", "registry"), in("secrets"), in("ca", "ca.pem"),
+		in("home"), in("home", ".ssh"), in("home", ".docker", "config.json"), in("home", ".config", "systemd", "user"),
+		in("run", "bus"), in("run", "containers", "auth.json"), in("run", "podman", "podman.sock"), in("sock", "docker.sock"),
+		"/proc", "/var/run/docker.sock", "/run/podman/podman.sock", root, "/", link, in("data", "..", "env"),
 	} {
-		if err := check(path); err == nil || !strings.Contains(err.Error(), "podPolicy.allowHostPaths") {
-			t.Errorf("hostPath %s was allowed: %v", path, err)
+		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "can take the agent's access") {
+			t.Errorf("host path %s was allowed: %v", path, err)
 		}
 	}
-	for _, path := range []string{data, "/var/log/journal", "/etc/machine-id", filepath.Join(root, "confidential")} {
-		if err := check(path); err != nil {
-			t.Errorf("hostPath %s: %v", path, err)
+	for _, path := range []string{in("data"), in("data", "sub"), in("secrets", "other"), in("not-there-yet"), "/var/log/journal", "/etc/machine-id"} {
+		if err := mount(cfg, path); err != nil {
+			t.Errorf("host path %s: %v", path, err)
+		}
+	}
+}
+
+// An allow-list closes every path outside its folders, and an entry naming a protected path exactly, as
+// the pod writes it, opens that path and nothing beneath or above it.
+func TestTheAllowListDecidesWhatPodsMount(t *testing.T) {
+	cfg, root := hostPathFixture(t)
+	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	if err := os.Symlink("/etc", in("data", "etc")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{in("data") + "/", in("env") + "/", "/"}}
+	for _, path := range []string{in("data"), in("data", "sub"), in("data", "new"), in("env"), in("env") + "/", "/", "/etc/machine-id"} {
+		if err := mount(cfg, path); err != nil {
+			t.Errorf("host path %s: %v", path, err)
+		}
+	}
+	for _, path := range []string{in("env", "agent.env"), root, in("home"), "/proc"} {
+		if err := mount(cfg, path); err == nil {
+			t.Errorf("host path %s was allowed by an entry for another path", path)
 		}
 	}
 
-	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{"/"}}
-	if err := check("/"); err != nil {
-		t.Errorf("an allowed path was refused: %v", err)
-	}
-	if err := check(conf); err == nil {
-		t.Error("allowing / also allowed the agent's folder")
+	cfg.PodPolicy.AllowHostPaths = []string{in("data")}
+	for _, path := range []string{"/etc/machine-id", in("data", "etc"), in("data", "etc", "ssh"), in("secrets", "other")} {
+		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "is not inside a folder listed") {
+			t.Errorf("host path %s outside the allow-list: %v", path, err)
+		}
 	}
 }
 
@@ -74,9 +112,11 @@ spec:
   containers:
     - name: api
       image: registry.example.com/api@sha256:aaaa
+      volumeMounts:
+        - {name: PARENT, mountPath: /data, subPath: "SUB"}
   volumes:
-    - name: unmounted
-      hostPath: {path: STATE}
+    - name: PARENT
+      hostPath: {path: HOSTPATH}
 ---
 apiVersion: gitops.podcd.io/v1
 kind: Host
@@ -85,15 +125,20 @@ spec:
   applications: [api]
 `
 
-// The block holds in a reconcile, for a volume no container mounts too, and nothing is applied.
+// The block holds in a reconcile: a subPath into the agent's state is refused before anything is applied.
 func TestAReconcileRefusesAPodMountingTheAgentsState(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, appWithPullSecrets)
-	writeRepo(t, repoDir, strings.ReplaceAll(appMountingTheAgentsState, "STATE", e.cfg.StateDir))
-	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err == nil || !strings.Contains(err.Error(), "application api: hostPath") {
-		t.Fatalf("want the pod refused, got %v", err)
+	parent, sub := filepath.Split(e.cfg.StateDir)
+	writeRepo(t, repoDir, strings.NewReplacer("PARENT", "state", "HOSTPATH", parent, "SUB", sub).Replace(appMountingTheAgentsState))
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	if err == nil || !strings.Contains(err.Error(), "application api: host path "+e.cfg.StateDir+" reaches") {
+		t.Fatalf("want the subPath refused, got %v", err)
 	}
-	e.cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{e.cfg.StateDir}}
+	if len(rt.applied) != 0 {
+		t.Fatalf("applied %v before the pod was refused", rt.applied)
+	}
+	e.cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{filepath.Clean(parent), e.cfg.StateDir}}
 	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err != nil {
 		t.Fatalf("the allow-list did not lift the block: %v", err)
 	}

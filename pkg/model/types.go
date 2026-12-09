@@ -136,7 +136,8 @@ type Application struct {
 
 	Ports   []Port   `json:"ports,omitempty"`
 	Volumes []Volume `json:"volumes,omitempty"`
-	// HostPaths is every hostPath volume of the pod, mounted or not; runtime-only, for the host's pod policy.
+	// HostPaths is every host path the pod reaches: hostPath volumes, mounted or not, and subPaths beneath them.
+	// Runtime-only, for the host's pod policy.
 	HostPaths []string `json:"-"`
 	// Networks the pod joins. Those with a Network document are also in
 	// ManagedNetworks and referenced through their Quadlet unit; others must already exist.
