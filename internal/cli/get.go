@@ -107,7 +107,8 @@ func newGetCommand(f *configFlags) *cobra.Command {
 				default:
 					// Only a failure that touches this kind is worth a warning.
 					if err != nil && (kind == "" || v.Used[kind] == nil) {
-						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+						// One line per joined error (one per template), each marked.
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", strings.ReplaceAll(err.Error(), "\n", "\nwarning: "))
 					}
 					if v.Rendered != nil {
 						docs = append(docs, v.Rendered)

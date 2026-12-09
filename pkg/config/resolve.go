@@ -387,17 +387,22 @@ func (ix *Index) layerValues(repo string, files []string) (Values, error) {
 }
 
 // renderTemplates renders every template with one host's values and decodes
-// the results like plain documents. Rendered names must not collide with any other.
+// the results like plain documents. Every failure is reported, not only the first.
+// Rendered names must not collide with any other.
 func (ix *Index) renderTemplates(values Values) (*Documents, error) {
 	rendered := newDocuments()
+	var errs []error
 	for _, tpl := range ix.templates {
 		out, err := renderTemplate(tpl.String(), tpl.Raw, values)
+		if err == nil {
+			err = rendered.addDocuments(tpl.Repo, tpl.Path, out, true)
+		}
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
 		}
-		if err := rendered.addDocuments(tpl.Repo, tpl.Path, out, true); err != nil {
-			return nil, err
-		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	if err := ix.checkNoOverlap(&rendered); err != nil {
 		return nil, err

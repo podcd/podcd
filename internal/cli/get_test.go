@@ -187,8 +187,8 @@ func TestLintCommand(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "ok: ") || !strings.Contains(out, "host vm-3: ") || !strings.Contains(out, `"ghost"`) {
 		t.Fatalf("lint should say what loaded fine, then fail and name the host:\n%s", out)
 	}
-	if out, code := run(t, "lint", "--host", "vm-1", dir); code != 0 {
-		t.Fatalf("--host vm-1 should still be clean:\n%s", out)
+	if out, code := run(t, "lint", "--host", "vm-1", dir); code != 0 || !strings.Contains(out, "ok: 1 host(s)") {
+		t.Fatalf("--host vm-1 should still be clean, and count only itself:\n%s", out)
 	}
 	out, _ = run(t, "lint", "-o", "json", dir)
 	if !strings.Contains(out, `"host": "vm-3"`) {
