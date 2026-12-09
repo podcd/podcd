@@ -85,16 +85,45 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		log:   log,
 	}
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
+	agentSecrets, err := agentSecrets(cfg)
+	if err != nil {
+		return nil, err
+	}
 	e.source = &Source{
 		Repos:       repos,
 		TokenRefs:   tokenRefs,
+		SSHKeyRefs:  map[string]string{},
 		ValuesFiles: valuesFiles,
 		Host:        ident.Host,
-		Secrets:     secrets.Default(cfg.SecretsDir, cfg.EnvFile),
+		Secrets:     agentSecrets,
 		GitSecrets:  gitSecrets(cfg, tokenRefs),
 		Log:         log,
 	}
+	if a := cfg.Repository.Auth; a != nil && a.SSHKey != "" {
+		e.source.SSHKeyRefs[cfg.Repository.Name] = a.SSHKey
+	}
 	return e, nil
+}
+
+// agentSecrets resolves the references in agent.yaml: env: and file:, and vault: when agent.yaml has a
+// vault block, which logs in with its own env: or file: references.
+func agentSecrets(cfg config.AgentConfig) (*secrets.Resolver, error) {
+	base := secrets.Default(cfg.SecretsDir, cfg.EnvFile)
+	v := cfg.Vault
+	if v == nil {
+		return base, nil
+	}
+	vp, err := secrets.NewVaultProvider(secrets.VaultOptions{
+		Address:   v.Server,
+		Namespace: v.Namespace,
+		CACert:    v.CACert,
+		RoleID:    func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.RoleID) },
+		SecretID:  func(ctx context.Context) (string, error) { return base.Resolve(ctx, v.AppRole.SecretID) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return secrets.NewResolver(secrets.EnvProvider{File: cfg.EnvFile}, secrets.FileProvider{Root: cfg.SecretsDir}, vp), nil
 }
 
 // Config returns the agent configuration in use.
@@ -274,17 +303,25 @@ func (e *Engine) registryLogins(ctx context.Context, index *config.Index, prov *
 	var logins []model.RegistryLogin
 	for _, reg := range e.cfg.Registries {
 		if reg.SecretRef == "" {
-			user := reg.Username
+			user, field := reg.Username, "username"
+			var err error
 			if secrets.IsReference(user) {
-				v, err := e.source.Secrets.Resolve(ctx, user)
-				if err != nil {
-					return nil, fmt.Errorf("registry %s username: %w", reg.Server, err)
-				}
-				user = v
+				user, err = e.source.Secrets.Resolve(ctx, user)
 			}
-			pass, err := e.source.Secrets.Resolve(ctx, reg.Password)
+			var pass string
+			if err == nil {
+				field = "password"
+				pass, err = e.source.Secrets.Resolve(ctx, reg.Password)
+			}
+			// Vault down: keep the login already made, as the repository keeps its commit.
+			if last, ok := e.logins[reg.Server]; ok && errors.Is(err, secrets.ErrUnreachable) {
+				// The error stays out of the log: it comes from resolving a password.
+				e.log.Warn("vault unreachable, keeping the registry login already made", "server", reg.Server, "field", field)
+				logins = append(logins, last)
+				continue
+			}
 			if err != nil {
-				return nil, fmt.Errorf("registry %s password: %w", reg.Server, err)
+				return nil, fmt.Errorf("registry %s %s: %w", reg.Server, field, err)
 			}
 			logins = append(logins, model.RegistryLogin{Server: reg.Server, Username: user, Password: pass})
 			continue
@@ -584,6 +621,13 @@ func gitSecrets(cfg config.AgentConfig, tokenRefs map[string]string) *secrets.Re
 	}
 	if a := cfg.Repository.Auth; a != nil && a.SSHKeyPath != "" {
 		files = append(files, a.SSHKeyPath)
+	}
+	if a := cfg.Repository.Auth; a != nil && a.SSHKey != "" {
+		private = append(private, a.SSHKey)
+	}
+	// The agent's own AppRole: Git logging in with it would read the repository token.
+	if v := cfg.Vault; v != nil {
+		private = append(private, v.AppRole.RoleID, v.AppRole.SecretID)
 	}
 	return secrets.ForGit(cfg.SecretsDir, cfg.EnvFile, private, files...)
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +18,30 @@ import (
 )
 
 // Consider using https://github.com/hashicorp/vault-client-go once it is out of beta.
+
+// ErrUnreachable marks a Vault that could not be reached or answered with a server error (5xx), as
+// opposed to one that refused: the caller may fall back to what it already has.
+var ErrUnreachable = errors.New("vault unreachable")
+
+// networkFailure tells a server that could not be reached (refused, no route, no answer in time) from a
+// request that cannot work however long one waits: a bad address, TLS or certificate errors, cancellation.
+func networkFailure(err error) bool {
+	var cert *tls.CertificateVerificationError
+	var ne net.Error
+	if errors.As(err, &cert) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// statusErr describes a failed HTTP status; 5xx is ErrUnreachable.
+func statusErr(status int) error {
+	if status >= 500 {
+		return fmt.Errorf("%w: HTTP %d", ErrUnreachable, status)
+	}
+	return fmt.Errorf("HTTP %d", status)
+}
 
 // VaultOptions configures a VaultProvider.
 type VaultOptions struct {
@@ -86,7 +111,13 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 			if !pool.AppendCertsFromPEM(pem) {
 				return nil, fmt.Errorf("vault: %s holds no certificates", opts.CACert)
 			}
-			client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+			// Clone the default transport so proxy settings and timeouts stay.
+			transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+			if d, ok := http.DefaultTransport.(*http.Transport); ok {
+				transport = d.Clone()
+			}
+			transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+			client.Transport = transport
 		}
 	}
 	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}}, nil
@@ -185,7 +216,7 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("vault: %s: %w", cacheKey, ErrNotFound)
 	default:
-		return nil, fmt.Errorf("vault: reading %s: HTTP %d", cacheKey, status)
+		return nil, fmt.Errorf("vault: reading %s: %w", cacheKey, statusErr(status))
 	}
 	v.cache[cacheKey] = cacheEntry{data: data, expires: time.Now().Add(v.opts.CacheTTL)}
 	return data, nil
@@ -273,7 +304,7 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 		return fmt.Errorf("vault: approle login: %w", err)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("vault: approle login: HTTP %d", status)
+		return fmt.Errorf("vault: approle login: %w", statusErr(status))
 	}
 	var login struct {
 		Auth struct {
@@ -324,6 +355,9 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
+		if networkFailure(err) {
+			return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		}
 		return nil, 0, err
 	}
 	defer resp.Body.Close()

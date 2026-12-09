@@ -100,3 +100,30 @@ registries:
 		t.Fatalf("registries not loaded: %+v", cfg.Registries)
 	}
 }
+
+// Issue #44: the vault block and auth.sshKey. vault: references need the block; the block logs in with
+// env: or file: references only; sshKey is a reference and excludes token and sshKeyPath.
+func TestVaultBlockAndSSHKey(t *testing.T) {
+	const head = "host: x\nenvFile: /etc/podcd/agent.env\nrepository:\n  name: gitops\n  url: git@git.example.com:acme/gitops.git\n"
+	const vault = "vault:\n  server: https://bao.example.com:8200\n  appRole: {roleId: env:BAO_ROLE_ID, secretId: env:BAO_SECRET_ID}\n"
+	for name, tc := range map[string]struct{ yaml, wantErr string }{
+		"sshKey from vault":       {head + "  auth: {sshKey: vault:secret/nodes/x/git/private_key}\n" + vault, ""},
+		"token from vault":        {head + "  auth: {token: vault:secret/nodes/x/git/token}\n" + vault, ""},
+		"vault ref without block": {head + "  auth: {sshKey: vault:secret/nodes/x/git/private_key}\n", "repository.auth.sshKey is a vault: reference, but agent.yaml has no vault block"},
+		"registry ref no block":   {head + "registries: [{server: r.example.com, username: robot, password: vault:secret/r/pw}]\n", "registries[0].password is a vault: reference"},
+		"sshKey literal":          {head + "  auth: {sshKey: '-----BEGIN OPENSSH PRIVATE KEY-----'}\n", "auth.sshKey must be a secret reference"},
+		"sshKey with sshKeyPath":  {head + "  auth: {sshKey: env:K, sshKeyPath: ~/.ssh/k}\n", "auth.sshKey replaces token and sshKeyPath"},
+		"no server":               {head + "vault:\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"\" must be an http:// or https:// address"},
+		"appRole from vault":      {head + "vault:\n  server: https://b\n  appRole: {roleId: env:A, secretId: vault:secret/x/y}\n", "vault.appRole.secretId must be an env: or file: reference"},
+		"server scheme typo":      {head + "vault:\n  server: htps://bao.example.com\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"htps://bao.example.com\" must be an http:// or https:// address"},
+		"namespace with a space":  {head + "vault:\n  server: https://bao.example.com\n  namespace: \"team a\"\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.namespace \"team a\" must not contain spaces or control characters"},
+		"appRole literal":         {head + "vault:\n  server: https://b\n  appRole: {roleId: literal, secretId: env:B}\n", "vault.appRole.roleId must be an env: or file: reference"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadAgent(t, tc.yaml)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("got %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

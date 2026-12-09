@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -30,7 +34,7 @@ type RepositorySpec struct {
 	Path     string    `yaml:"path,omitempty" doc:"Read only this subdirectory of the repository."`
 	Values   []string  `yaml:"values,omitempty" doc:"Values file(s), relative to this repository's tree (path, if set), for {{ .Values }} templating of *.tpl files - a host-local fallback beneath what Host, Group and Environment documents declare. Repeated files merge, later ones winning per key."`
 	Insecure bool      `yaml:"insecure,omitempty" doc:"Disable host key / TLS verification. Visible here on purpose, rather than an environment variable nobody sees."`
-	Auth     *RepoAuth `yaml:"auth,omitempty" doc:"A private repository needs a read credential. The token is a secret reference (env: or file:), never a literal in this file; it is resolved on every fetch. GitLab deploy tokens have their own username."`
+	Auth     *RepoAuth `yaml:"auth,omitempty" doc:"A private repository needs a read credential. The token or sshKey is a secret reference (env:, file:, or vault: with a vault block), never a literal in this file; it is resolved on every fetch. GitLab deploy tokens have their own username."`
 }
 
 // RepoAuth is a repository's read credential. The token must be a secret
@@ -39,7 +43,22 @@ type RepoAuth struct {
 	Username          string `yaml:"username,omitempty" example:"gitlab+deploy-token-42" doc:"Username for HTTPS. Needed for GitLab deploy tokens; access tokens work with the default (x-access-token on github.com, oauth2 elsewhere)."`
 	Token             string `yaml:"token,omitempty" example:"env:GITOPS_TOKEN" doc:"A secret reference to the token, resolved at fetch time."`
 	SSHKeyPath        string `yaml:"sshKeyPath,omitempty" example:"~/.ssh/deploy_key" doc:"Instead of a token: a private key on this host, used with IdentitiesOnly."`
+	SSHKey            string `yaml:"sshKey,omitempty" example:"vault:secret/nodes/host-a/git/private_key" doc:"Instead of sshKeyPath: a secret reference to the private key, resolved at fetch time and written to a private temporary file for that fetch only."`
 	SSHKnownHostsPath string `yaml:"sshKnownHostsPath,omitempty" example:"~/.ssh/known_hosts" doc:"Overrides ~/.ssh/known_hosts for host key checks."`
+}
+
+// VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
+type VaultSpec struct {
+	Server    string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"Address of the Vault or OpenBao server."`
+	Namespace string       `yaml:"namespace,omitempty" example:"team-a" doc:"Namespace to log in and read in; for Vault Enterprise or an OpenBao namespace."`
+	CACert    string       `yaml:"caCert,omitempty" example:"/etc/pki/vault-ca.pem" doc:"PEM bundle of a private CA. It replaces the system store for this server; leave it unset to trust the system store."`
+	AppRole   VaultAppRole `yaml:"appRole" doc:"AppRole login: roleId and secretId are env: or file: references, resolved at each login."`
+}
+
+// VaultAppRole holds the references to an AppRole's role and secret IDs.
+type VaultAppRole struct {
+	RoleID   string `yaml:"roleId" example:"env:BAO_ROLE_ID"`
+	SecretID string `yaml:"secretId" example:"env:BAO_SECRET_ID"`
 }
 
 // RegistryAuth is a container registry the agent logs in to before it pulls:
@@ -66,6 +85,8 @@ type AgentConfig struct {
 	Repository RepositorySpec `yaml:"repository" doc:"The Git repository this host reconciles against."`
 
 	Registries []RegistryAuth `yaml:"registries,omitempty" doc:"Container registries to log in to before applying: server (host[:port]) with username (a literal or a secret reference) and password (a secret reference), or with secretRef, the name of a Secret the agent provisions - an ExternalSecret target, typically fetched from Vault, or a plain Secret in Git - holding a .dockerconfigjson or username and password keys. Pods add their own through imagePullSecrets. The agent runs podman login (docker login) with the password on stdin, again whenever the credentials change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot clears; the restarted agent logs in again. Docker writes it to ~/.docker/config.json."`
+
+	Vault *VaultSpec `yaml:"vault,omitempty" doc:"A Vault or OpenBao server the agent reads its own credentials from, for vault: references in this file (repository.auth.token, repository.auth.sshKey, registry username and password). Git cannot use it: SecretStores in Git name their own server and login."`
 
 	StateDir   string `yaml:"stateDir,omitempty" doc:"Where the agent keeps checkouts, played manifests and state.json."`
 	UnitDir    string `yaml:"unitDir,omitempty" doc:"Where Quadlet units are written. Must be a directory systemd --user reads."`
@@ -200,6 +221,9 @@ func (c *AgentConfig) applyDefaults() {
 	c.UnitDir = expandPath(cmp.Or(c.UnitDir, d.UnitDir))
 	c.EnvFile = expandPath(c.EnvFile)
 	c.SecretsDir = expandPath(c.SecretsDir)
+	if c.Vault != nil {
+		c.Vault.CACert = expandPath(c.Vault.CACert)
+	}
 	r := &c.Repository
 	r.Name = cmp.Or(r.Name, "infrastructure")
 	r.Revision = cmp.Or(r.Revision, "main")
@@ -207,6 +231,39 @@ func (c *AgentConfig) applyDefaults() {
 	if a := r.Auth; a != nil {
 		a.SSHKeyPath = expandPath(a.SSHKeyPath)
 		a.SSHKnownHostsPath = expandPath(a.SSHKnownHostsPath)
+	}
+}
+
+// checkVault: the vault block logs in with env: or file: references only, and vault: references need it.
+func (c AgentConfig) checkVault(p *problems) {
+	if v := c.Vault; v != nil {
+		if u, err := url.Parse(v.Server); v.Server == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			p.add("vault.server %q must be an http:// or https:// address", v.Server)
+		}
+		if strings.ContainsFunc(v.Namespace, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			p.add("vault.namespace %q must not contain spaces or control characters", v.Namespace)
+		}
+		for _, f := range []struct{ field, ref, example string }{
+			{"roleId", v.AppRole.RoleID, "env:BAO_ROLE_ID"},
+			{"secretId", v.AppRole.SecretID, "env:BAO_SECRET_ID"},
+		} {
+			if scheme, _, ok := secrets.SplitRef(f.ref); !ok || (scheme != "env" && scheme != "file") {
+				p.add("vault.appRole.%s must be an env: or file: reference such as %s", f.field, f.example)
+			}
+		}
+		return
+	}
+	refs := map[string]string{}
+	if a := c.Repository.Auth; a != nil {
+		refs["repository.auth.token"], refs["repository.auth.sshKey"] = a.Token, a.SSHKey
+	}
+	for i, reg := range c.Registries {
+		refs[fmt.Sprintf("registries[%d].username", i)], refs[fmt.Sprintf("registries[%d].password", i)] = reg.Username, reg.Password
+	}
+	for _, field := range slices.Sorted(maps.Keys(refs)) {
+		if scheme, _, _ := secrets.SplitRef(refs[field]); scheme == "vault" {
+			p.add("%s is a vault: reference, but agent.yaml has no vault block", field)
+		}
 	}
 }
 
@@ -244,11 +301,18 @@ func (c AgentConfig) Validate() error {
 			if a.Token != "" && !secrets.IsReference(a.Token) {
 				p.add("repository %q: auth.token must be a secret reference such as env:GITOPS_TOKEN, not a literal (agent.yaml is not a secret store)", r.Name)
 			}
-			if a.Token == "" && a.SSHKeyPath == "" {
-				p.add("repository %q: auth needs a token or an sshKeyPath", r.Name)
+			if a.Token == "" && a.SSHKeyPath == "" && a.SSHKey == "" {
+				p.add("repository %q: auth needs a token, an sshKeyPath or an sshKey", r.Name)
+			}
+			if a.SSHKey != "" && (a.Token != "" || a.SSHKeyPath != "") {
+				p.add("repository %q: auth.sshKey replaces token and sshKeyPath; set only one", r.Name)
+			}
+			if a.SSHKey != "" && !secrets.IsReference(a.SSHKey) {
+				p.add("repository %q: auth.sshKey must be a secret reference such as vault:secret/nodes/host-a/git/private_key, not the key itself", r.Name)
 			}
 		}
 	}
+	c.checkVault(&p)
 	seen := map[string]bool{}
 	for i, reg := range c.Registries {
 		if err := CheckRegistryServer(reg.Server); err != nil {

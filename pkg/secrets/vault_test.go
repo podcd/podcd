@@ -3,9 +3,12 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,4 +226,74 @@ func TestVaultCACertMustBeASmallRegularFile(t *testing.T) {
 			t.Errorf("caCert %s: want a refusal, got %v", path, err)
 		}
 	}
+}
+
+// A Vault that cannot be reached or answers 5xx is ErrUnreachable, so the agent may fall back to what it
+// has; one that refuses the login is not.
+func TestVaultUnreachableIsToldApartFromRefused(t *testing.T) {
+	down := httptest.NewServer(nil)
+	down.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer failing.Close()
+	f, _ := newTestVault(t, 2)
+	refusing := httptest.NewServer(f.handler())
+	defer refusing.Close()
+	for addr, want := range map[string]bool{down.URL: true, failing.URL: true, refusing.URL: false} {
+		p, err := NewVaultProvider(VaultOptions{
+			Address:  addr,
+			RoleID:   func(context.Context) (string, error) { return "role", nil },
+			SecretID: func(context.Context) (string, error) { return "wrong", nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Resolve(context.Background(), "secret/prod/api/DATABASE_PASSWORD")
+		if err == nil || errors.Is(err, ErrUnreachable) != want {
+			t.Errorf("%s: unreachable = %v, want %v: %v", addr, errors.Is(err, ErrUnreachable), want, err)
+		}
+	}
+}
+
+// A mistyped address or TLS against a plain-HTTP server is a configuration error: it must fail loudly,
+// not pass as an outage the agent waits out.
+func TestVaultConfigurationErrorsAreNotUnreachable(t *testing.T) {
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
+	for _, addr := range []string{"htps://" + strings.TrimPrefix(plain.URL, "http://"), strings.Replace(plain.URL, "http://", "https://", 1)} {
+		p, err := NewVaultProvider(VaultOptions{
+			Address:  addr,
+			RoleID:   func(context.Context) (string, error) { return "role", nil },
+			SecretID: func(context.Context) (string, error) { return "secret", nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Resolve(context.Background(), "secret/prod/api/KEY"); err == nil || errors.Is(err, ErrUnreachable) {
+			t.Errorf("%s: want a plain error, got %v", addr, err)
+		}
+	}
+}
+
+// A private CA replaces the system store, but the client still honours HTTPS_PROXY.
+func TestVaultCACertKeepsProxySettings(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(path, block, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVaultProvider(VaultOptions{Address: srv.URL, CACert: path, Token: func(context.Context) (string, error) { return "t", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := v.client.Transport.(*http.Transport)
+	if transport.Proxy == nil {
+		t.Error("caCert dropped the proxy settings")
+	}
+	resp, err := v.client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("the private CA is not trusted: %v", err)
+	}
+	_ = resp.Body.Close()
 }
