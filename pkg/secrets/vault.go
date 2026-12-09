@@ -111,7 +111,10 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 			if !pool.AppendCertsFromPEM(pem) {
 				return nil, fmt.Errorf("vault: %s holds no certificates", opts.CACert)
 			}
-			client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+			// Clone the default transport so proxy settings and timeouts stay.
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+			client.Transport = transport
 		}
 	}
 	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}}, nil

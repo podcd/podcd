@@ -3,9 +3,12 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -269,4 +272,28 @@ func TestVaultConfigurationErrorsAreNotUnreachable(t *testing.T) {
 			t.Errorf("%s: want a plain error, got %v", addr, err)
 		}
 	}
+}
+
+// A private CA replaces the system store, but the client still honours HTTPS_PROXY.
+func TestVaultCACertKeepsProxySettings(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(path, block, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVaultProvider(VaultOptions{Address: srv.URL, CACert: path, Token: func(context.Context) (string, error) { return "t", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := v.client.Transport.(*http.Transport)
+	if transport.Proxy == nil {
+		t.Error("caCert dropped the proxy settings")
+	}
+	resp, err := v.client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("the private CA is not trusted: %v", err)
+	}
+	_ = resp.Body.Close()
 }
