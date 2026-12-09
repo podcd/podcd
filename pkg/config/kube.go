@@ -307,6 +307,10 @@ func checkFiles(p *problems, pod corev1.Pod, configMaps []corev1.ConfigMap, secr
 			if m.SubPath != "" && !filepath.IsLocal(m.SubPath) {
 				p.add("container %q: subPath %q must be relative and stay inside the volume", c.Name, m.SubPath)
 			}
+			// A mount point is also a path podcd creates on the host, below a ConfigMap it writes for docker.
+			if !strings.HasPrefix(m.MountPath, "/") || slices.Contains(strings.Split(m.MountPath, "/"), "..") {
+				p.add("container %q: mountPath %q must be absolute and hold no .. element", c.Name, m.MountPath)
+			}
 		}
 	}
 }
