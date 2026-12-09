@@ -56,7 +56,8 @@ With a host (the agent's own, or `--host`), `get` lists only what it uses:
 
 | Option | Effect |
 |---|---|
-| `-a`, `--all` | every host's; `get hosts` always does |
+| `-a`, `--all` | list everything, not only what the host uses |
+| `get hosts` | always lists every host |
 | `*.tpl` | rendered with the host's values; without a host, skipped and counted |
 | `--repo DIR\|URL` | rendered without agent.yaml's values |
 | `-o yaml` | templates as rendered, not as written |
