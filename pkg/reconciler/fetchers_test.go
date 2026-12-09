@@ -33,7 +33,10 @@ type fakeVault struct {
 	data     map[string]map[string]any
 	logins   atomic.Int32
 	reads    atomic.Int32
+	revokes  atomic.Int32
 	lastNS   string
+	// noDefaultPolicy: tokens may not look themselves up, as with token_no_default_policy.
+	noDefaultPolicy bool
 }
 
 func (f *fakeVault) serve(t *testing.T) string {
@@ -50,9 +53,13 @@ func (f *fakeVault) serve(t *testing.T) string {
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": "approle-token", "lease_duration": 3600}})
 	})
 	mux.HandleFunc("GET /v1/auth/token/lookup-self", func(w http.ResponseWriter, r *http.Request) {
-		if tok := r.Header.Get("X-Vault-Token"); tok != f.token && tok != "approle-token" {
+		if tok := r.Header.Get("X-Vault-Token"); f.noDefaultPolicy || tok != f.token && tok != "approle-token" {
 			w.WriteHeader(http.StatusForbidden)
 		}
+	})
+	mux.HandleFunc("POST /v1/auth/token/revoke-self", func(w http.ResponseWriter, r *http.Request) {
+		f.revokes.Add(1)
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/", func(w http.ResponseWriter, r *http.Request) {
 		f.lastNS = r.Header.Get("X-Vault-Namespace")
@@ -266,22 +273,31 @@ spec:
       remoteRef: {key: secret/demo/denied, property: p}
 `
 	resolver := resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n")
-	stores := newStoreCache()
-	for range 3 {
-		p := NewProvisioner(indexFrom(t, repo), resolver)
-		p.stores = stores
-		if _, _, err := p.ProvisionSecret(context.Background(), "denied"); err == nil || !strings.Contains(err.Error(), "403") {
-			t.Fatalf("want the refusal, got %v", err)
+	for _, noDefault := range []bool{false, true} {
+		f.noDefaultPolicy = noDefault
+		f.logins.Store(0)
+		stores := newStoreCache()
+		for range 3 {
+			p := NewProvisioner(indexFrom(t, repo), resolver)
+			p.stores = stores
+			if _, _, err := p.ProvisionSecret(context.Background(), "denied"); err == nil || !strings.Contains(err.Error(), "403") {
+				t.Fatalf("want the refusal, got %v", err)
+			}
 		}
-	}
-	if got := f.logins.Load(); got != 1 {
-		t.Errorf("three refused reads: want one login, got %d", got)
+		// Without lookup-self the first refusal costs one more login, which then remembers the path.
+		want := int32(1)
+		if noDefault {
+			want = 2
+		}
+		if got := f.logins.Load(); got != want {
+			t.Errorf("no default policy %v: three refused reads, want %d logins, got %d", noDefault, want, got)
+		}
 	}
 }
 
 // Stores Git no longer defines leave the cache, with their login and reads.
 func TestRemovedStoresLeaveTheCache(t *testing.T) {
-	_, url := newFakeVault(t)
+	f, url := newFakeVault(t)
 	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
 	stores := newStoreCache()
 	p := NewProvisioner(ix, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
@@ -292,6 +308,9 @@ func TestRemovedStoresLeaveTheCache(t *testing.T) {
 	stores.retain(map[string]config.Doc[config.SecretStoreSpec]{"by-token": {}})
 	if len(stores.entries) != 0 {
 		t.Errorf("a removed store is still cached: %v", stores.entries)
+	}
+	if got := f.revokes.Load(); got != 1 {
+		t.Errorf("the removed store's login: want it revoked once, got %d", got)
 	}
 }
 

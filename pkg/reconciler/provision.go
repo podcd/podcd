@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,10 +45,20 @@ func newStoreCache() *storeCache { return &storeCache{entries: map[string]storeE
 func (c *storeCache) retain(stores map[string]config.Doc[config.SecretStoreSpec]) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for name := range c.entries {
+	for name, e := range c.entries {
 		if _, ok := stores[name]; !ok {
+			revoke(e.fetcher)
 			delete(c.entries, name)
 		}
+	}
+}
+
+// revoke ends the login of a fetcher being dropped, best effort: a token left behind expires with its TTL.
+func revoke(f secretFetcher) {
+	if v, ok := f.(*vaultSecretFetcher); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = v.p.Revoke(ctx)
 	}
 }
 
@@ -69,6 +80,9 @@ func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, a
 	f, err := newSecretFetcher(provider, agent)
 	if err != nil {
 		return nil, err
+	}
+	if e, ok := c.entries[name]; ok {
+		revoke(e.fetcher)
 	}
 	c.entries[name] = storeEntry{provider: spec, fetcher: f}
 	return f, nil

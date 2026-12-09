@@ -75,6 +75,9 @@ type VaultProvider struct {
 	token       string
 	tokenExpiry time.Time
 	cache       map[string]cacheEntry
+	// refused holds the paths the current token was refused on, so a policy refusal costs one check, not a
+	// login every time. Reset with the token.
+	refused map[string]bool
 }
 
 type cacheEntry struct {
@@ -122,7 +125,7 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 			client.Transport = transport
 		}
 	}
-	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}}, nil
+	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}, refused: map[string]bool{}}, nil
 }
 
 // Scheme implements Provider.
@@ -205,11 +208,16 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 
 	data, status, err := v.readOnce(ctx, ref)
-	if status == http.StatusForbidden && !v.tokenValid(ctx) {
+	if status == http.StatusForbidden && !v.refused[cacheKey] && !v.tokenValid(ctx) {
 		// The token expired or was revoked underneath us: log in again, once. A 403 for a token that is
-		// still valid is a policy refusal; logging in again would only add a token.
+		// still valid is a policy refusal; logging in again would only add a token. A token that may not
+		// look itself up (no default policy) cannot tell, so a refusal it meets again after a fresh login
+		// is remembered for that token instead.
 		v.token = ""
 		data, status, err = v.readOnce(ctx, ref)
+	}
+	if status == http.StatusForbidden {
+		v.refused[cacheKey] = true
 	}
 	if err != nil {
 		return nil, err
@@ -297,6 +305,9 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("vault: token: %w", err)
 		}
+		if t != v.token {
+			v.refused = map[string]bool{}
+		}
 		v.token, v.tokenExpiry = t, time.Time{}
 		return nil
 	}
@@ -329,10 +340,30 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 	}
 	v.token = login.Auth.ClientToken
 	v.tokenExpiry = time.Time{}
+	v.refused = map[string]bool{}
 	if login.Auth.LeaseDuration > 0 {
 		// Renew a little early rather than racing the expiry.
 		ttl := time.Duration(login.Auth.LeaseDuration) * time.Second
 		v.tokenExpiry = time.Now().Add(ttl - ttl/10)
+	}
+	return nil
+}
+
+// Revoke ends a token the provider got by logging in, for a provider that is being dropped. A token it was
+// given (token mode) belongs to whoever made it and is left alone.
+func (v *VaultProvider) Revoke(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.opts.Token != nil || v.token == "" {
+		return nil
+	}
+	_, status, err := v.do(ctx, http.MethodPost, v.opts.Address+"/v1/auth/token/revoke-self", nil)
+	v.token = ""
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK {
+		return statusErr(status)
 	}
 	return nil
 }
