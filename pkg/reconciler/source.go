@@ -144,7 +144,7 @@ func writeKey(key string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	remove := func() { _ = os.RemoveAll(dir) } // a leftover would be a key on disk
+	remove := func() { _ = os.RemoveAll(dir) } //nolint:gosec // our own fresh directory; a leftover would be a key on disk
 	path := filepath.Join(dir, "key")
 	// ssh refuses a key whose last line has no newline; the store may have trimmed it.
 	if err := os.WriteFile(path, []byte(strings.TrimRight(key, "\r\n")+"\n"), 0o600); err != nil { //nolint:gosec // a fresh directory just made under it

@@ -115,6 +115,7 @@ func TestVaultBlockAndSSHKey(t *testing.T) {
 		"sshKey with sshKeyPath":  {head + "  auth: {sshKey: env:K, sshKeyPath: ~/.ssh/k}\n", "auth.sshKey replaces token and sshKeyPath"},
 		"no server":               {head + "vault:\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"\" must be an http:// or https:// address"},
 		"appRole from vault":      {head + "vault:\n  server: https://b\n  appRole: {roleId: env:A, secretId: vault:secret/x/y}\n", "vault.appRole.secretId must be an env: or file: reference"},
+		"server scheme typo":      {head + "vault:\n  server: htps://bao.example.com\n  appRole: {roleId: env:A, secretId: env:B}\n", "vault.server \"htps://bao.example.com\" must be an http:// or https:// address"},
 		"appRole literal":         {head + "vault:\n  server: https://b\n  appRole: {roleId: literal, secretId: env:B}\n", "vault.appRole.roleId must be an env: or file: reference"},
 	} {
 		t.Run(name, func(t *testing.T) {
