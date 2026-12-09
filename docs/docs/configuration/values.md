@@ -83,7 +83,7 @@ Go's own `text/template`, plus a small helper set:
 | Function | Use |
 |---|---|
 | `default DEF VAL` | `VAL` if set, else `DEF`. For anything genuinely optional. |
-| `required MSG VAL` | `VAL` if set, else fails the render with `MSG`. Per host: a host that never selects the application never renders its template, so only hosts that actually need the value have to supply it. |
+| `required MSG VAL` | `VAL` if set, else fails the render with `MSG`. Every host renders every template it reads, whether it runs the application or not, so a failed render stops all of them. Scope a template to the hosts that set the value: give it its own folder read with agent.yaml's `repository.path`, or use `default` or `if` instead. |
 | `upper`, `lower`, `trim` | String transforms. |
 | `trimPrefix P S`, `trimSuffix SUF S` | Strip a fixed prefix/suffix from `S`. |
 | `replace OLD NEW S` | `strings.ReplaceAll`. |
