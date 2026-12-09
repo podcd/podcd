@@ -463,10 +463,10 @@ func TestApplyStartsThePodAgainWhenAWriteFailsAfterTheStop(t *testing.T) {
 	r, f := newRuntime(t, nil)
 	old := writeUnit(t, r, app("api"), true)
 	kubeDir := filepath.Dir(old.ManifestPath)
-	if err := os.Chmod(kubeDir, 0o500); err != nil {
+	if err := os.Chmod(kubeDir, 0o500); err != nil { //nolint:gosec // a directory made read-only to fail the write
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(kubeDir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(kubeDir, 0o700) }) //nolint:gosec // the directory restored for cleanup
 	next := app("api")
 	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
 	if err := r.Apply(context.Background(), next); err == nil {
