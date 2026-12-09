@@ -47,6 +47,13 @@ type Engine struct {
 	stores *storeCache
 }
 
+// Close ends the secret store logins the engine holds. Call it once the engine is no longer used.
+func (e *Engine) Close() {
+	if e.stores != nil {
+		e.stores.close()
+	}
+}
+
 // NewEngine builds an engine from the agent configuration.
 func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 	if log == nil {

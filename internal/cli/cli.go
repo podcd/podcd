@@ -153,6 +153,7 @@ func withEngineArgs(f *configFlags, body func(context.Context, *environment, *co
 		if err != nil {
 			return err
 		}
+		defer env.engine.Close()
 		env.out = cmd.OutOrStdout()
 		return body(ctx, env, cmd, args)
 	}
