@@ -47,7 +47,12 @@ podcd get pods --repo ./gitops --host vm-1  # *.tpl Pods too, rendered with vm-1
 podcd get pods -a                           # every host's Pods, not only this one's
 ```
 
-With a host (the agent's own, or `--host`), `get` lists only what it uses:
+`get` narrows to one host:
+
+- agent.yaml's repository: the agent's host, or `--host`
+- `--repo`: the `--host` host; without `--host`, no host and every plain document is listed
+
+That host's listing holds only:
 
 - its Host, environment and groups
 - the Pods it runs
@@ -57,9 +62,10 @@ With a host (the agent's own, or `--host`), `get` lists only what it uses:
 | Option | Effect |
 |---|---|
 | `-a`, `--all` | list everything, not only what the host uses |
-| `*.tpl` | rendered with the host's values; without a host, skipped and counted |
 | `--repo DIR\|URL` | rendered without agent.yaml's values |
 | `-o yaml` | templates as rendered, not as written |
+
+Templates (`*.tpl`) render with the host's values. With no host they are skipped and counted.
 
 ## The agent
 
