@@ -54,7 +54,7 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 		if err != nil {
 			return nil, nil, revisions, offline, err
 		}
-		defer lock.Release()
+		defer func() { _ = lock.Release() }() // closing drops the flock even if unlocking failed
 	}
 
 	for _, repo := range s.Repos {
@@ -155,7 +155,7 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 func writeKey(fallbackDir, key string) (string, func(), error) {
 	parent := cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), fallbackDir)
 	if parent != "" {
-		if err := os.MkdirAll(parent, 0o700); err != nil {
+		if err := os.MkdirAll(parent, 0o700); err != nil { //nolint:gosec // XDG_RUNTIME_DIR or the agent's stateDir, never a path from Git
 			return "", nil, err
 		}
 	}

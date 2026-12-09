@@ -78,7 +78,7 @@ func TestLoadIndexWaitsForTheCheckoutLock(t *testing.T) {
 	if _, _, _, _, err := s.LoadIndex(ctx); err == nil || !strings.Contains(err.Error(), "waiting for lock") {
 		t.Fatalf("loaded while the lock was held: %v", err)
 	}
-	go func() { time.Sleep(100 * time.Millisecond); held.Release() }()
+	go func() { time.Sleep(100 * time.Millisecond); _ = held.Release() }()
 	if _, _, _, _, err := s.LoadIndex(context.Background()); err != nil {
 		t.Fatalf("after release: %v", err)
 	}

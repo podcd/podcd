@@ -175,7 +175,7 @@ spec:
     - name: c
       image: nginx
       envFrom: [{secretRef: {name: db}}]
-      env: [{name: P, valueFrom: {secretKeyRef: {name: db, key: password}}}]
+      env: [{name: P, valueFrom: {secretKeyRef: {name: db, key: k}}}]
   volumes:
     - {name: v, secret: {secretName: db}}
     - {name: p, projected: {sources: [{secret: {name: db}}]}}
@@ -183,7 +183,7 @@ spec:
 	}
 	ix := loadIndex(t, map[string]string{
 		"host.yaml":   "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [api, web]}\n",
-		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {password: x}\n",
+		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {k: x}\n",
 		"api.yaml":    pod("api"),
 		"web.yaml":    pod("web"),
 	})
