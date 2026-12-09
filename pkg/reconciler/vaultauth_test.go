@@ -24,7 +24,7 @@ func vaultConfig(t *testing.T, server string) config.AgentConfig {
 	t.Setenv("PODCD_TEST_ROLE_ID", "rid")
 	t.Setenv("PODCD_TEST_SECRET_ID", "sid")
 	cfg := config.DefaultAgentConfig()
-	cfg.Vault = &config.VaultSpec{Server: server, AppRole: config.VaultAppRole{RoleID: "env:PODCD_TEST_ROLE_ID", SecretID: "env:PODCD_TEST_SECRET_ID"}}
+	cfg.Vault = &config.VaultSpec{Server: server, AppRole: config.VaultAppRole{RoleID: "env:PODCD_TEST_ROLE_ID", SecretID: "env:PODCD_TEST_SECRET_ID"}} //nolint:gosec // secret references, not credentials
 	return cfg
 }
 
