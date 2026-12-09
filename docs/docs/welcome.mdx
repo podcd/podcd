@@ -4,29 +4,29 @@ title: Welcome
 slug: /
 ---
 
-import ThemedImage from '@theme/ThemedImage';
-import useBaseUrl from '@docusaurus/useBaseUrl';
+# podcd
 
-<p style={{textAlign: 'center'}}>
-  <ThemedImage
-    alt="podcd"
-    width={200}
-    sources={{
-      light: useBaseUrl('/img/logo.svg'),
-      dark: useBaseUrl('/img/logo-dark.svg'),
-    }}
-  />
-</p>
+<p className="lead">A Git-driven reconciler for Linux workloads.</p>
 
-<p style={{textAlign: 'center'}}>A Git-driven reconciler for Linux workloads.</p>
-
-podcd is a GitOps tool to manage quadlets on a linux host.
-Podman pods are managed by utilizing Quadlets and systemd (or Docker Compose projects).
+podcd reconciles a Linux host to match Git: pods, the networks they join, and the secrets they read. A local agent compiles the repository for its host; Quadlet and systemd run the containers. Hosts without podman can use [Docker](configuration/docker.md) instead.
 
 There is no control plane beyond the agent on each host.
 
+## Try it
+
+`bootstrap.sh` installs Podman, enables lingering, downloads and verifies a release, points the agent at the example repository (the `local` Host defines one nginx), and starts the agent as a systemd user service.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
+  --repo-url https://github.com/podcd/podcd.git --repo-path examples --host local
+podcd status   # last reconcile, and podcd-local running
+```
+
+The [demo deploy](installation.md#demo-deploy) covers what it sets up and how to tear it down.
+
 ## Where to go next
 
-- [Installation](installation.md) - install the binary.
-- [Overview](overview.md) - how podcd works.
-- [Configuration](configuration/agent.md) - the agent's config (`agent.yaml`) and the manifests/documents in Git.
+- [Overview](overview.md): how podcd works.
+- [Installation](installation.md): install the binary.
+- [Configuration](configuration/agent.md): the agent's config (`agent.yaml`) and the manifests/documents in Git.
+- [CLI reference](reference/cli.md): the everyday commands.
