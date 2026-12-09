@@ -119,6 +119,14 @@ repository:
 # Re-read on every lookup so rotation needs no restart.
 # envFile: /home/podcd/.config/podcd/agent.env
 
+# What pods from Git may do on this host beyond the defaults. A pod may not
+# mount the agent's own files (this file, envFile, stateDir, unitDir, its
+# SSH key and file: references), a folder holding one, the container
+# runtime's socket, nor /proc; allowHostPaths names the hostPath volumes
+# that may.
+# podPolicy:
+#   allowHostPaths: [/]
+
 # Remove applications that Git no longer declares. On by default; leaving
 # orphans running is its own kind of drift.
 # prune: true

@@ -175,6 +175,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 		Values:    values,
 	})
 	if err == nil || errors.As(err, new(*config.ProvisioningError)) {
+		if policyErr := checkHostPaths(e.cfg, desired.Applications); policyErr != nil {
+			return model.DesiredState{}, offline, revisions, nil, policyErr
+		}
 		logins, loginErr := e.registryLogins(ctx, index, prov)
 		if loginErr != nil {
 			return model.DesiredState{}, offline, revisions, nil, loginErr

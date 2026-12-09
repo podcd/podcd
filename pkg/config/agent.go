@@ -47,6 +47,11 @@ type RepoAuth struct {
 	SSHKnownHostsPath string `yaml:"sshKnownHostsPath,omitempty" example:"~/.ssh/known_hosts" doc:"Overrides ~/.ssh/known_hosts for host key checks."`
 }
 
+// PodPolicy is the host's own say over pods from Git; nothing in Git changes it.
+type PodPolicy struct {
+	AllowHostPaths []string `yaml:"allowHostPaths,omitempty" example:"[/]" doc:"hostPath volumes a pod may mount although they reach the agent's files, the runtime socket or /proc, each exactly as the pod names it."`
+}
+
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
 type VaultSpec struct {
 	Server    string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"Address of the Vault or OpenBao server."`
@@ -92,6 +97,8 @@ type AgentConfig struct {
 	UnitDir    string `yaml:"unitDir,omitempty" doc:"Where Quadlet units are written. Must be a directory systemd --user reads."`
 	SecretsDir string `yaml:"secretsDir,omitempty" doc:"Root for relative file: secret references, and the only place file: references written in Git may read."`
 	EnvFile    string `yaml:"envFile" doc:"KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart."`
+
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may do on this host beyond the defaults. A pod may not mount the agent's own files (this file, envFile, stateDir, unitDir, its SSH key and file: references), a folder holding one, the container runtime's socket, nor /proc; allowHostPaths names the hostPath volumes that may."`
 
 	Prune *bool `yaml:"prune,omitempty" doc:"Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift."`
 
@@ -272,6 +279,13 @@ func (c AgentConfig) Validate() error {
 	var p problems
 	if c.EnvFile == "" {
 		p.add("envFile is not set: name the KEY=value file holding this host's secrets (podcd config create writes agent.env beside the config)")
+	}
+	if c.PodPolicy != nil {
+		for _, path := range c.PodPolicy.AllowHostPaths {
+			if !filepath.IsAbs(path) {
+				p.add("podPolicy.allowHostPaths: %q must be an absolute path", path)
+			}
+		}
 	}
 	r := c.Repository
 	if r.URL == "" {

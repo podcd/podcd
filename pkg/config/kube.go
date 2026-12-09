@@ -187,6 +187,11 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 		}
 	}
 
+	for _, v := range pod.Spec.Volumes {
+		if v.HostPath != nil {
+			app.HostPaths = append(app.HostPaths, v.HostPath.Path)
+		}
+	}
 	// Referenced ConfigMaps and Secrets must exist unless optional.
 	refs := collectRefs(pod)
 	var configMaps []corev1.ConfigMap
