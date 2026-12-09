@@ -205,7 +205,7 @@ func TestVaultStoreWithAppRoleLogsInWithTheAgentsCredentials(t *testing.T) {
 }
 
 // The engine shares its store cache with every reconcile's provisioner: one AppRole login serves them all
-// until the store's provider changes in Git.
+// until the store's provider changes in Git, while every reconcile reads the values afresh.
 func TestStoreLoginOutlivesOneReconcile(t *testing.T) {
 	f, url := newFakeVault(t)
 	repo := strings.ReplaceAll(vaultRepoTemplate, "SERVER", url)
@@ -223,6 +223,10 @@ func TestStoreLoginOutlivesOneReconcile(t *testing.T) {
 	reconcile(repo)
 	if got := f.logins.Load(); got != 1 {
 		t.Errorf("two reconciles: want one AppRole login, got %d", got)
+	}
+	// Reads are not carried over: a value rotated in Vault reaches the next reconcile.
+	if got := f.reads.Load(); got != 2 {
+		t.Errorf("two reconciles: want one read each, got %d", got)
 	}
 	reconcile(strings.ReplaceAll(repo, "server: "+url+"\n      auth:\n        appRole", "server: "+url+"/\n      auth:\n        appRole"))
 	if got := f.logins.Load(); got != 2 {

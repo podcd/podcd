@@ -23,6 +23,8 @@ type Provisioner struct {
 	cache   map[string]corev1.Secret
 	// stores keeps each SecretStore's fetcher, and with it a Vault login, beyond one reconcile when the engine shares it.
 	stores *storeCache
+	// fetchers are the stores this reconcile has used; their reads are cached for this reconcile only.
+	fetchers map[string]secretFetcher
 }
 
 // storeCache holds one fetcher per SecretStore, replaced when the store's provider changes.
@@ -59,7 +61,7 @@ func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, a
 
 // NewProvisioner indexes ExternalSecrets by target name; agent resolves store credentials.
 func NewProvisioner(index *config.Index, agent *secrets.Resolver) *Provisioner {
-	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}, stores: newStoreCache()}
+	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}, stores: newStoreCache(), fetchers: map[string]secretFetcher{}}
 	p.AddExternalSecrets(index.ExternalSecrets)
 	return p
 }
@@ -90,9 +92,16 @@ func (p *Provisioner) ProvisionSecret(ctx context.Context, name string) (corev1.
 	if !ok {
 		return corev1.Secret{}, false, fmt.Errorf("references unknown SecretStore %q", es.SecretStoreRef.Name)
 	}
-	fetcher, err := p.stores.fetcher(es.SecretStoreRef.Name, storeDoc.Spec.Provider, p.agent)
-	if err != nil {
-		return corev1.Secret{}, false, err
+	fetcher, ok := p.fetchers[es.SecretStoreRef.Name]
+	if !ok {
+		var err error
+		if fetcher, err = p.stores.fetcher(es.SecretStoreRef.Name, storeDoc.Spec.Provider, p.agent); err != nil {
+			return corev1.Secret{}, false, err
+		}
+		if f, ok := fetcher.(interface{ forgetReads() }); ok {
+			f.forgetReads()
+		}
+		p.fetchers[es.SecretStoreRef.Name] = fetcher
 	}
 
 	data := make(map[string][]byte)
@@ -179,6 +188,9 @@ func newVaultSecretFetcher(spec *config.VaultStoreProvider, resolver *secrets.Re
 	}
 	return &vaultSecretFetcher{p: vp}, nil
 }
+
+// forgetReads starts a reconcile with fresh values: a secret rotated in Vault is seen by the next reconcile.
+func (v *vaultSecretFetcher) forgetReads() { v.p.ForgetReads() }
 
 // fetch returns one field (property) of the KV secret at key ("secret/prod/db").
 func (v *vaultSecretFetcher) fetch(ctx context.Context, key, property string) (string, error) {

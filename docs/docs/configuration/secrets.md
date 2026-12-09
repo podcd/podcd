@@ -208,7 +208,7 @@ spec:
         key: secret/prod/db     # all fields become Secret keys
 ```
 
-The agent logs in once per SecretStore on first use, again on token expiry or rejection, or when the store's `provider` changes in Git, and keeps the login across reconciles. It caches reads for 30s, so many keys from one path cost one round trip.
+The agent logs in once per SecretStore on first use, again on token expiry or rejection, or when the store's `provider` changes in Git, and keeps the login across reconciles. Within one reconcile it reads each path once, so many keys from one path cost one round trip; every reconcile reads afresh, so a value rotated in Vault reaches the next one.
 
 ---
 

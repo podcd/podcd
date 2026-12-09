@@ -325,6 +325,13 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 	return nil
 }
 
+// ForgetReads drops cached reads and keeps the login, so the next read sees what Vault holds now.
+func (v *VaultProvider) ForgetReads() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	clear(v.cache)
+}
+
 // ReadPath returns all key/value pairs at path (first segment is the KV mount,
 // the remainder is the secret path). Used by the provision phase for dataFrom.
 func (v *VaultProvider) ReadPath(ctx context.Context, path string) (map[string]string, error) {
