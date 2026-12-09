@@ -311,6 +311,13 @@ h3 code {
   overflow-wrap: anywhere;
 }
 
+/* YAML meaning lives in its columns: scroll instead of wrapping */
+.theme-code-block.language-yaml pre code,
+.theme-code-block.language-yml pre code {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
 /* --- tables --- */
 
 .markdown table {

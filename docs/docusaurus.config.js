@@ -6,10 +6,10 @@ const codeTheme = {
   plain: { color: 'var(--code-ink)', backgroundColor: 'var(--code-bg)' },
   styles: [
     { types: ['comment', 'prolog', 'doctype', 'cdata'], style: { color: 'var(--code-comment)', fontStyle: 'italic' } },
-    { types: ['keyword', 'selector', 'atrule', 'important'], style: { color: 'var(--code-keyword)', fontWeight: 500 } },
+    { types: ['keyword', 'selector', 'important'], style: { color: 'var(--code-keyword)', fontWeight: 500 } },
     { types: ['string', 'char', 'attr-value', 'inserted', 'regex', 'url'], style: { color: 'var(--code-string)' } },
     { types: ['number', 'boolean', 'constant', 'symbol'], style: { color: 'var(--code-number)' } },
-    { types: ['property', 'attr-name', 'tag', 'key', 'variable', 'function', 'builtin', 'class-name'], style: { color: 'var(--code-name)' } },
+    { types: ['property', 'attr-name', 'atrule', 'tag', 'key', 'variable', 'function', 'builtin', 'class-name'], style: { color: 'var(--code-name)' } },
     { types: ['punctuation', 'operator'], style: { color: 'var(--code-punct)' } },
     { types: ['deleted'], style: { color: 'var(--code-deleted)' } },
   ],
