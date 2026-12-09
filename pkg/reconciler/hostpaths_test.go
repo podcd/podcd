@@ -206,6 +206,12 @@ func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {
 	if got := checkPodPolicy(cfg, []model.Application{{Name: "plain"}}); len(got) != 0 {
 		t.Errorf("a pod without host paths was refused: %v", got)
 	}
+	// The checks that need no path still hold.
+	got := checkPodPolicy(cfg, []model.Application{{Name: "caps", Capabilities: []string{"SYS_ADMIN"}}, {Name: "net", HostNetwork: true},
+		{Name: "ipc", HostIPC: true}, {Name: "pid", HostPID: true}, {Name: "priv", Privileged: true}})
+	if len(got) != 5 {
+		t.Errorf("an unknown home let pods past the other checks: %v", got)
+	}
 }
 
 const appMountingTheAgentsState = `apiVersion: v1

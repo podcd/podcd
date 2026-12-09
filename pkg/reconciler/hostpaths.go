@@ -112,16 +112,9 @@ var agentHome = func() (string, error) {
 // leaves it running; upgrade to a check at container start.
 func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string]error {
 	refused := map[string]error{}
-	home, err := agentHome()
-	if err != nil {
-		// Fail closed: without the home folder the agent's own files cannot be told apart.
-		for _, app := range apps {
-			if len(app.HostPaths) > 0 {
-				refused[app.Name] = fmt.Errorf("host paths cannot be checked: the agent's home folder is unknown: %w", err)
-			}
-		}
-		return refused
-	}
+	// Fail closed: without the home folder the agent's own files cannot be told apart, so every host path is
+	// refused; the checks that need no path still run.
+	home, homeErr := agentHome()
 	granted, folders := map[string]bool{}, []string{"/"}
 	if p := cfg.PodPolicy; p != nil {
 		for _, path := range p.AllowAgentPaths {
@@ -135,7 +128,7 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		}
 	}
 	var protected, writable []string
-	for _, p := range agentPaths(cfg, home) {
+	for _, p := range agentPaths(cfg, cmp.Or(home, "/")) {
 		protected = append(protected, realPath(p))
 	}
 	for _, app := range apps {
@@ -163,7 +156,13 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		if extra := extraCapabilities(app.Capabilities, policy); len(extra) > 0 {
 			errs = append(errs, fmt.Errorf("the pod adds capabilities %s, beyond the Kubernetes baseline set; with docker, SYS_ADMIN, SYS_MODULE or ALL are root on the host. To allow them for every pod on this host, list them in podPolicy.allowCapabilities in agent.yaml", strings.Join(extra, ", ")))
 		}
+		if homeErr != nil && len(app.HostPaths) > 0 {
+			errs = append(errs, fmt.Errorf("host paths cannot be checked: the agent's home folder is unknown: %w", homeErr))
+		}
 		for _, hp := range app.HostPaths {
+			if homeErr != nil {
+				break
+			}
 			real := realPath(hp.Path)
 			if i := slices.IndexFunc(writable, func(w string) bool { return w != real && within(w, real) }); i >= 0 {
 				errs = append(errs, fmt.Errorf("host path %s lies inside %s, which a pod on this host mounts read-write and could replace with a link; mount that folder read-only or move this path out of it", hp.Path, writable[i]))
