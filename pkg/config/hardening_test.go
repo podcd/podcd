@@ -134,7 +134,7 @@ func TestEveryBrokenTemplateIsReported(t *testing.T) {
 // Dropping an absent optional Secret for one host must not edit the document loaded from Git: a host
 // resolved later from the same index, where the Secret exists, keeps the reference.
 func TestDroppingAnOptionalSecretLeavesTheLoadedPodAlone(t *testing.T) {
-	ix := loadIndex(t, map[string]string{
+	ix := loadIndex(t, map[string]string{ //nolint:gosec // test fixture, not a credential
 		"hosts.yaml": "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [web]}\n---\n" +
 			"apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-2}\nspec: {applications: [web], values: [vm2.yaml]}\n",
 		"vm2.yaml":       "withCreds: true\n",
