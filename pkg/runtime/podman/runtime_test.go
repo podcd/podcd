@@ -500,6 +500,87 @@ func TestAFailedApplyPutsThePreviousVersionBack(t *testing.T) {
 	}
 }
 
+// failApply runs an apply that changes the manifest and fails before its restart, and returns its error and
+// the systemctl calls it made.
+func failApply(t *testing.T, respond func(joined string) (string, error), prepare func(*Runtime)) (renderer.Unit, []string, error) {
+	t.Helper()
+	r, f := newRuntime(t, func(bin string, args []string) (string, error) { return respond(strings.Join(args, " ")) })
+	old := writeUnit(t, r, app("api"), true)
+	if prepare != nil {
+		prepare(r)
+	}
+	next := app("api")
+	next.UserNS = "keep-id"
+	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
+	err := r.Apply(context.Background(), next)
+	if err == nil {
+		t.Fatal("the apply should fail")
+	}
+	var calls []string
+	for _, c := range f.calls {
+		calls = append(calls, c.args)
+	}
+	return old, calls, err
+}
+
+func TestAFailedUnitWriteStartsThePreviousVersion(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	old, calls, err := failApply(t, func(joined string) (string, error) {
+		if strings.Contains(joined, "show --property=ActiveState") {
+			return "active\n", nil
+		}
+		return "", nil
+	}, func(r *Runtime) {
+		_ = os.Chmod(r.unitDir, 0o555)                       //nolint:gosec // test: a unit directory podcd cannot write
+		t.Cleanup(func() { _ = os.Chmod(r.unitDir, 0o755) }) //nolint:gosec // test cleanup
+	})
+	if !strings.Contains(err.Error(), "writing unit") || strings.Contains(err.Error(), "putting the previous version back") {
+		t.Fatalf("want only the unit write failure, got %v", err)
+	}
+	if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
+		t.Errorf("the manifest is not the previous version:\n%s", got)
+	}
+	want := []string{"--user show --property=ActiveState --value podcd-api.service", "--user stop podcd-api.service", "--user start podcd-api.service"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("got %v, want %v", calls, want)
+	}
+}
+
+func TestAFailedReloadStillStartsThePreviousVersion(t *testing.T) {
+	_, calls, err := failApply(t, func(joined string) (string, error) {
+		switch {
+		case strings.Contains(joined, "show --property=ActiveState"):
+			return "active\n", nil
+		case strings.HasSuffix(joined, "daemon-reload"):
+			return "", errors.New("daemon-reload failed")
+		}
+		return "", nil
+	}, nil)
+	if strings.Count(err.Error(), "daemon-reload failed") != 2 {
+		t.Errorf("want both reload failures reported, got %v", err)
+	}
+	if calls[len(calls)-1] != "--user start podcd-api.service" {
+		t.Errorf("the previous version should be started, got %v", calls)
+	}
+}
+
+func TestAnUnreadableStateCountsAsRunning(t *testing.T) {
+	_, calls, _ := failApply(t, func(joined string) (string, error) {
+		switch {
+		case strings.Contains(joined, "show --property=ActiveState"):
+			return "", errors.New("Failed to connect to bus")
+		case strings.HasSuffix(joined, "daemon-reload"):
+			return "", errors.New("daemon-reload failed")
+		}
+		return "", nil
+	}, nil)
+	if calls[len(calls)-1] != "--user start podcd-api.service" {
+		t.Errorf("an application in an unknown state should be started again, got %v", calls)
+	}
+}
+
 func TestApplyReportsAFailedStartWithTheJournal(t *testing.T) {
 	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
 		joined := strings.Join(args, " ")
