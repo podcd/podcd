@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ type Source struct {
 	TokenRefs map[string]string
 	// SSHKeyRefs holds each repository's auth.sshKey reference by repo name.
 	SSHKeyRefs map[string]string
+	// KeyDir holds an SSH key for the length of a fetch when there is no XDG_RUNTIME_DIR; a folder pods cannot mount.
+	KeyDir string
 	// ValuesFiles are agent.yaml values files, by repo name.
 	ValuesFiles map[string][]string
 
@@ -129,7 +132,7 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 	if err != nil {
 		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
 	}
-	path, remove, err := writeKey(key)
+	path, remove, err := writeKey(s.KeyDir, key)
 	if err != nil {
 		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
 	}
@@ -139,8 +142,14 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 
 // writeKey writes an SSH private key as a 0600 file in a new 0700 directory, under $XDG_RUNTIME_DIR
 // (memory, private to the user) when it is set, else the system temporary directory.
-func writeKey(key string) (string, func(), error) {
-	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "podcd-ssh-") //nolint:gosec // the agent user's own runtime directory
+func writeKey(fallbackDir, key string) (string, func(), error) {
+	parent := cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), fallbackDir)
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", nil, err
+		}
+	}
+	dir, err := os.MkdirTemp(parent, "podcd-ssh-") //nolint:gosec // the agent user's own runtime directory
 	if err != nil {
 		return "", nil, err
 	}

@@ -115,6 +115,13 @@ type Resources struct {
 	CPU    string `json:"cpu,omitempty"`    // e.g. 150% -> CPUQuota
 }
 
+// HostPath is one path on the host a pod reaches.
+type HostPath struct {
+	Path string
+	// Writable: a container mounts exactly this path read-write, so it can replace what lies beneath it.
+	Writable bool
+}
+
 // Application is one workload fully resolved for one host: no inheritance or templating left.
 type Application struct {
 	Name string `json:"name"`
@@ -138,7 +145,7 @@ type Application struct {
 	Volumes []Volume `json:"volumes,omitempty"`
 	// HostPaths is every host path the pod reaches: hostPath volumes, mounted or not, and subPaths beneath them.
 	// Runtime-only, for the host's pod policy.
-	HostPaths []string `json:"-"`
+	HostPaths []HostPath `json:"-"`
 	// Networks the pod joins. Those with a Network document are also in
 	// ManagedNetworks and referenced through their Quadlet unit; others must already exist.
 	Networks        []string          `json:"networks,omitempty"`

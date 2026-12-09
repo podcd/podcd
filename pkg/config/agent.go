@@ -49,7 +49,8 @@ type RepoAuth struct {
 
 // PodPolicy is the host's own say over pods from Git; nothing in Git changes it.
 type PodPolicy struct {
-	AllowHostPaths []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. A path that reaches the agent's own files needs an entry naming it exactly, as the pod writes it."`
+	AllowHostPaths  []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files."`
+	AllowAgentPaths []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access."`
 }
 
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
@@ -98,7 +99,7 @@ type AgentConfig struct {
 	SecretsDir string `yaml:"secretsDir,omitempty" doc:"Root for relative file: secret references, and the only place file: references written in Git may read."`
 	EnvFile    string `yaml:"envFile" doc:"KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart."`
 
-	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may mount from this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever the list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless an entry names that path exactly as the pod writes it. A pod with such a mount can take the agent's access."`
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may mount from this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless allowAgentPaths names that path exactly. Nor may a pod mount a path inside a folder some pod mounts read-write, since that pod could swap it for a link to anywhere. A refused pod is not applied; the others are."`
 
 	Prune *bool `yaml:"prune,omitempty" doc:"Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift."`
 
@@ -229,8 +230,10 @@ func (c *AgentConfig) applyDefaults() {
 	c.EnvFile = expandPath(c.EnvFile)
 	c.SecretsDir = expandPath(c.SecretsDir)
 	if c.PodPolicy != nil {
-		for i, path := range c.PodPolicy.AllowHostPaths {
-			c.PodPolicy.AllowHostPaths[i] = expandPath(path)
+		for _, list := range [][]string{c.PodPolicy.AllowHostPaths, c.PodPolicy.AllowAgentPaths} {
+			for i, path := range list {
+				list[i] = expandPath(path)
+			}
 		}
 	}
 	if c.Vault != nil {
@@ -286,9 +289,11 @@ func (c AgentConfig) Validate() error {
 		p.add("envFile is not set: name the KEY=value file holding this host's secrets (podcd config create writes agent.env beside the config)")
 	}
 	if c.PodPolicy != nil {
-		for _, path := range c.PodPolicy.AllowHostPaths {
-			if !filepath.IsAbs(path) {
-				p.add("podPolicy.allowHostPaths: %q must be an absolute path", path)
+		for key, list := range map[string][]string{"allowHostPaths": c.PodPolicy.AllowHostPaths, "allowAgentPaths": c.PodPolicy.AllowAgentPaths} {
+			for _, path := range list {
+				if !filepath.IsAbs(path) {
+					p.add("podPolicy.%s: %q must be an absolute path", key, path)
+				}
 			}
 		}
 	}

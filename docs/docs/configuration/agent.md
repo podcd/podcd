@@ -121,15 +121,17 @@ repository:
 
 # What pods from Git may mount from this host. allowHostPaths lists the
 # folders hostPath volumes may come from; unset, every path is allowed.
-# Whatever the list says, a pod may not mount a path that reaches the
+# Whatever that list says, a pod may not mount a path that reaches the
 # agent's own files - its home folder and runtime folder (which hold this
 # file, envFile, stateDir, unitDir, SSH keys, registry logins and the
 # systemd and container sockets), the files this file names for credentials,
-# the container runtime's sockets and /proc - unless an entry names that
-# path exactly as the pod writes it. A pod with such a mount can take the
-# agent's access.
+# the container runtime's sockets and /proc - unless allowAgentPaths names
+# that path exactly. Nor may a pod mount a path inside a folder some pod
+# mounts read-write, since that pod could swap it for a link to anywhere. A
+# refused pod is not applied; the others are.
 # podPolicy:
 #   allowHostPaths: [/srv, /var/log/journal]
+#   allowAgentPaths: [/run/user/1001/podman/podman.sock]
 
 # Remove applications that Git no longer declares. On by default; leaving
 # orphans running is its own kind of drift.

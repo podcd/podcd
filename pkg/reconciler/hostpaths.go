@@ -1,10 +1,10 @@
 package reconciler
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +18,7 @@ import (
 // Rootless pods run as the agent's user, so that is the whole of the agent's home and runtime folders
 // (configuration, credentials, units, SSH keys, registry logins, the systemd and container sockets),
 // the files agent.yaml names wherever they are, the runtime's sockets, and /proc for its environment.
-func agentPaths(cfg config.AgentConfig) []string {
+func agentPaths(cfg config.AgentConfig, home string) []string {
 	paths := []string{cfg.Path, cfg.EnvFile, cfg.StateDir, cfg.UnitDir, "/proc", "/run/podman/podman.sock", "/run/docker.sock", "/var/run/docker.sock"}
 	refs := []string{}
 	if a := cfg.Repository.Auth; a != nil {
@@ -42,9 +42,15 @@ func agentPaths(cfg config.AgentConfig) []string {
 			paths = append(paths, filepath.Join(cfg.SecretsDir, locator))
 		}
 	}
-	paths = append(paths, cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), fmt.Sprintf("/run/user/%d", os.Getuid())))
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		paths = append(paths, dir)
+	} else {
+		// Without it, rootless podman keeps its runtime state and logins under /tmp.
+		uid := os.Getuid()
+		paths = append(paths, fmt.Sprintf("/run/user/%d", uid), fmt.Sprintf("/tmp/podman-run-%d", uid), fmt.Sprintf("/tmp/containers-user-%d", uid), fmt.Sprintf("/tmp/storage-run-%d", uid))
+	}
 	// A home of / would protect the whole host; such an agent names its files in agent.yaml.
-	if home, err := os.UserHomeDir(); err == nil && home != "/" {
+	if home != "/" {
 		paths = append(paths, home)
 	}
 	for _, env := range []string{"DOCKER_HOST", "CONTAINER_HOST"} {
@@ -79,39 +85,86 @@ func within(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// checkHostPaths applies agent.yaml's podPolicy to the host paths pods reach. A path must lie inside an
-// allowHostPaths folder; with no list every path does. A path that is, holds or lies inside one of the
-// agent's own files is refused whatever the list says, unless an entry names it exactly as the pod writes it.
-// shortcut: checked at reconcile time only. A symlink a container makes later is caught at the next
-// reconcile, which then fails for the host while that pod keeps running; upgrade to a check at container start.
-func checkHostPaths(cfg config.AgentConfig, apps []model.Application) error {
-	exact, folders := map[string]bool{}, []string{"/"}
-	if cfg.PodPolicy != nil && len(cfg.PodPolicy.AllowHostPaths) > 0 {
-		folders = nil
-		for _, p := range cfg.PodPolicy.AllowHostPaths {
-			exact[filepath.Clean(p)] = true
-			folders = append(folders, realPath(p))
+// agentHome is the agent user's home folder, from the environment or the user database; a variable for tests.
+var agentHome = func() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil {
+		return home, nil
+	}
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
+
+// checkHostPaths applies agent.yaml's podPolicy to the host paths pods reach and returns why each refused
+// application is refused.
+//   - A path must lie inside an allowHostPaths folder; with no list every path does.
+//   - A path that is, holds or lies inside one of the agent's own files is refused whatever that list says,
+//     unless allowAgentPaths names it exactly as the pod writes it.
+//   - A path inside a folder any pod on the host mounts read-write is refused: that pod can replace it with
+//     a link to anywhere, and the runtime follows the link at the next start.
+//
+// shortcut: checked at reconcile time only. A link made by something other than a pod, or by a pod already
+// running before this policy, is caught at the next reconcile, which refuses the pod's next version but
+// leaves it running; upgrade to a check at container start.
+func checkHostPaths(cfg config.AgentConfig, apps []model.Application) map[string]error {
+	refused := map[string]error{}
+	home, err := agentHome()
+	if err != nil {
+		// Fail closed: without the home folder the agent's own files cannot be told apart.
+		for _, app := range apps {
+			if len(app.HostPaths) > 0 {
+				refused[app.Name] = fmt.Errorf("host paths cannot be checked: the agent's home folder is unknown: %w", err)
+			}
+		}
+		return refused
+	}
+	granted, folders := map[string]bool{}, []string{"/"}
+	if p := cfg.PodPolicy; p != nil {
+		for _, path := range p.AllowAgentPaths {
+			granted[filepath.Clean(path)] = true
+		}
+		if len(p.AllowHostPaths) > 0 {
+			folders = nil
+			for _, path := range p.AllowHostPaths {
+				folders = append(folders, realPath(path))
+			}
 		}
 	}
-	var protected []string
-	for _, p := range agentPaths(cfg) {
+	var protected, writable []string
+	for _, p := range agentPaths(cfg, home) {
 		protected = append(protected, realPath(p))
 	}
-	var errs []error
 	for _, app := range apps {
-		for _, hostPath := range app.HostPaths {
-			if exact[filepath.Clean(hostPath)] {
+		for _, hp := range app.HostPaths {
+			if hp.Writable {
+				writable = append(writable, realPath(hp.Path))
+			}
+		}
+	}
+	for _, app := range apps {
+		var errs []error
+		for _, hp := range app.HostPaths {
+			real := realPath(hp.Path)
+			if i := slices.IndexFunc(writable, func(w string) bool { return w != real && within(w, real) }); i >= 0 {
+				errs = append(errs, fmt.Errorf("host path %s lies inside %s, which a pod on this host mounts read-write and could replace with a link; mount that folder read-only or move this path out of it", hp.Path, writable[i]))
 				continue
 			}
-			real := realPath(hostPath)
+			if granted[filepath.Clean(hp.Path)] {
+				continue
+			}
 			if i := slices.IndexFunc(protected, func(p string) bool { return within(real, p) || within(p, real) }); i >= 0 {
-				errs = append(errs, fmt.Errorf("application %s: host path %s reaches %s, which belongs to the agent or the container runtime; a pod with it can take the agent's access. To allow it on this host, add exactly %s to podPolicy.allowHostPaths in agent.yaml", app.Name, hostPath, protected[i], filepath.Clean(hostPath)))
+				errs = append(errs, fmt.Errorf("host path %s reaches %s, which belongs to the agent or the container runtime; a pod with it can take the agent's access. To allow it for every pod on this host, add exactly %s to podPolicy.allowAgentPaths in agent.yaml", hp.Path, protected[i], filepath.Clean(hp.Path)))
 				continue
 			}
 			if !slices.ContainsFunc(folders, func(dir string) bool { return within(dir, real) }) {
-				errs = append(errs, fmt.Errorf("application %s: host path %s is not inside a folder listed in podPolicy.allowHostPaths in agent.yaml", app.Name, hostPath))
+				errs = append(errs, fmt.Errorf("host path %s is not inside a folder listed in podPolicy.allowHostPaths in agent.yaml", hp.Path))
 			}
 		}
+		if len(errs) > 0 {
+			refused[app.Name] = errors.Join(errs...)
+		}
 	}
-	return errors.Join(errs...)
+	return refused
 }

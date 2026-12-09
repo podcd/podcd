@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/podcd/podcd/pkg/model"
 )
 
 const podWithHostPaths = `
@@ -22,7 +24,7 @@ spec:
     - name: api
       image: registry.example.com/api@sha256:aaaa
       volumeMounts:
-        - {name: data, mountPath: /data, subPath: live/db}
+        - {name: data, mountPath: /data, subPath: live/db, readOnly: true}
   volumes:
     - name: data
       hostPath: {path: HOSTPATH}
@@ -42,18 +44,29 @@ func TestEveryHostPathOfAPodIsListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"/srv/data", "/srv/unmounted", "/srv/data/seed", "/srv/data/live/db"}; !slices.Equal(app.HostPaths, want) {
+	want := []model.HostPath{{Path: "/srv/data"}, {Path: "/srv/unmounted"}, {Path: "/srv/data/seed", Writable: true}, {Path: "/srv/data/live/db"}}
+	if !slices.Equal(app.HostPaths, want) {
 		t.Errorf("host paths = %v; want %v", app.HostPaths, want)
 	}
 	for path, want := range map[string]string{
-		"~/.config/podcd": "must be an absolute path",
-		"../../podcd":     "must be an absolute path",
+		"~/.config/podcd":      "must be absolute and hold no .. element",
+		"../../podcd":          "must be absolute and hold no .. element",
+		"/srv/data/link/../up": "must be absolute and hold no .. element",
 	} {
 		if _, err := resolveOne(t, pod(path, "")); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("hostPath %s: want %q, got %v", path, want, err)
 		}
 	}
-	if _, err := resolveOne(t, pod("/srv/data", `"io.podman.annotations.volumes-from/api": other`)); err == nil || !strings.Contains(err.Error(), "another container's volumes") {
-		t.Errorf("volumes-from: got %v", err)
+	for annotation, want := range map[string]string{
+		`"io.podman.annotations.volumes-from/api": other`:   "another container's volumes",
+		`"io.podman.annotations.cid-file/api": /srv/victim`: "container ID file",
+	} {
+		if _, err := resolveOne(t, pod("/srv/data", annotation)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("annotation %s: got %v", annotation, err)
+		}
+	}
+	app, err = resolveOne(t, pod("/srv/data", ""))
+	if err != nil || app.HostPaths[0].Writable {
+		t.Errorf("a volume mounted only through subPaths is not itself writable: %v %v", app.HostPaths, err)
 	}
 }

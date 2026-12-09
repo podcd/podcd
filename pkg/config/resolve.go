@@ -24,8 +24,8 @@ type SecretProvisioner interface {
 	AddExternalSecrets(docs map[string]Doc[ExternalSecretSpec])
 }
 
-// ProvisioningError: an application's ExternalSecret could not be fetched.
-// Transient; the other applications can still reconcile.
+// ProvisioningError: an application's ExternalSecret could not be fetched, or the host's pod policy
+// refused it. The other applications can still reconcile.
 type ProvisioningError struct {
 	Applications map[string]error
 }

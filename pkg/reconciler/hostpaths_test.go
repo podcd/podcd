@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func hostPathFixture(t *testing.T) (config.AgentConfig, string) {
 }
 
 func mount(cfg config.AgentConfig, path string) error {
-	return checkHostPaths(cfg, []model.Application{{Name: "web", HostPaths: []string{path}}})
+	return checkHostPaths(cfg, []model.Application{{Name: "web", HostPaths: []model.HostPath{{Path: path}}}})["web"]
 }
 
 // With no allow-list every host path is open except what reaches the agent: its files, a folder holding
@@ -77,31 +78,89 @@ func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
 	}
 }
 
-// An allow-list closes every path outside its folders, and an entry naming a protected path exactly, as
-// the pod writes it, opens that path and nothing beneath or above it.
-func TestTheAllowListDecidesWhatPodsMount(t *testing.T) {
+// allowHostPaths closes every path outside its folders and never opens a protected one; allowAgentPaths
+// opens a protected path named exactly, and nothing beneath or above it.
+func TestTheAllowListsDecideWhatPodsMount(t *testing.T) {
 	cfg, root := hostPathFixture(t)
 	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
-	if err := os.Symlink("/etc", in("data", "etc")); err != nil {
-		t.Fatal(err)
+	for link, target := range map[string]string{in("data", "etc"): "/etc", in("data-link"): in("data")} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{in("data") + "/", in("env") + "/", "/"}}
-	for _, path := range []string{in("data"), in("data", "sub"), in("data", "new"), in("env"), in("env") + "/", "/", "/etc/machine-id"} {
+	// A list of / is the same as no list: everything but the agent's files.
+	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{"/", root}}
+	for _, path := range []string{"/", root, in("env"), in("home"), "/proc"} {
+		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "podPolicy.allowAgentPaths") {
+			t.Errorf("allowHostPaths opened the protected path %s: %v", path, err)
+		}
+	}
+	if err := mount(cfg, "/etc/machine-id"); err != nil {
+		t.Errorf("allowHostPaths of /: %v", err)
+	}
+
+	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{in("data-link") + "/"}, AllowAgentPaths: []string{in("env") + "/", "/"}}
+	for _, path := range []string{in("data"), in("data", "sub"), in("data", "new"), in("env"), in("env") + "/", "/"} {
 		if err := mount(cfg, path); err != nil {
 			t.Errorf("host path %s: %v", path, err)
 		}
 	}
-	for _, path := range []string{in("env", "agent.env"), root, in("home"), "/proc"} {
+	for _, path := range []string{in("env", "agent.env"), root, in("home")} {
 		if err := mount(cfg, path); err == nil {
 			t.Errorf("host path %s was allowed by an entry for another path", path)
 		}
 	}
-
-	cfg.PodPolicy.AllowHostPaths = []string{in("data")}
 	for _, path := range []string{"/etc/machine-id", in("data", "etc"), in("data", "etc", "ssh"), in("secrets", "other")} {
 		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "is not inside a folder listed") {
 			t.Errorf("host path %s outside the allow-list: %v", path, err)
 		}
+	}
+}
+
+// A pod that mounts a folder read-write can swap what lies beneath it for a link to the agent's files, so
+// nothing on the host may mount a path beneath it, in the same pod or another.
+func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
+	cfg, root := hostPathFixture(t)
+	data, sub := filepath.Join(root, "data"), filepath.Join(root, "data", "sub")
+	check := func(writer, reader []model.HostPath) map[string]error {
+		return checkHostPaths(cfg, []model.Application{{Name: "writer", HostPaths: writer}, {Name: "reader", HostPaths: reader}})
+	}
+	rw, ro := []model.HostPath{{Path: data, Writable: true}}, []model.HostPath{{Path: data}}
+	if got := check(rw, []model.HostPath{{Path: sub}}); got["reader"] == nil || !strings.Contains(got["reader"].Error(), "mounts read-write") || got["writer"] != nil {
+		t.Errorf("a path beneath another pod's writable mount: %v", got)
+	}
+	if got := check(append(rw, model.HostPath{Path: sub}), nil); got["writer"] == nil {
+		t.Errorf("a path beneath the pod's own writable mount was allowed")
+	}
+	if got := check(rw, rw); len(got) != 0 {
+		t.Errorf("two pods sharing one writable folder: %v", got)
+	}
+	if got := check(ro, []model.HostPath{{Path: sub, Writable: true}}); len(got) != 0 {
+		t.Errorf("a path beneath a read-only mount: %v", got)
+	}
+	// allowAgentPaths does not lift it: the link could lead anywhere.
+	cfg.PodPolicy = &config.PodPolicy{AllowAgentPaths: []string{sub}}
+	if got := check(rw, []model.HostPath{{Path: sub}}); got["reader"] == nil {
+		t.Errorf("allowAgentPaths lifted the writable-mount rule")
+	}
+}
+
+// HOME unset falls back to the user database; with no home to be found at all, host paths cannot be judged,
+// so every pod with one is refused.
+func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {
+	cfg, root := hostPathFixture(t)
+	t.Setenv("HOME", "")
+	if home, err := agentHome(); err == nil && home != "/" && mount(cfg, filepath.Join(home, ".ssh")) == nil {
+		t.Errorf("%s/.ssh was allowed with HOME unset", home)
+	}
+	lookup := agentHome
+	t.Cleanup(func() { agentHome = lookup })
+	agentHome = func() (string, error) { return "", os.ErrNotExist }
+	if err := mount(cfg, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "home folder is unknown") {
+		t.Errorf("a host path was judged although the agent's home is unknown: %v", err)
+	}
+	if got := checkHostPaths(cfg, []model.Application{{Name: "plain"}}); len(got) != 0 {
+		t.Errorf("a pod without host paths was refused: %v", got)
 	}
 }
 
@@ -125,21 +184,36 @@ spec:
   applications: [api]
 `
 
-// The block holds in a reconcile: a subPath into the agent's state is refused before anything is applied.
+const otherApp = `---
+apiVersion: v1
+kind: Pod
+metadata: {name: other}
+spec:
+  containers:
+    - name: other
+      image: registry.example.com/other@sha256:bbbb
+`
+
+// In a reconcile a subPath into the agent's state refuses that pod alone: it is not applied, the host's
+// other pods are, and the error names it.
 func TestAReconcileRefusesAPodMountingTheAgentsState(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, appWithPullSecrets)
 	parent, sub := filepath.Split(e.cfg.StateDir)
-	writeRepo(t, repoDir, strings.NewReplacer("PARENT", "state", "HOSTPATH", parent, "SUB", sub).Replace(appMountingTheAgentsState))
+	docs := strings.NewReplacer("PARENT", "state", "HOSTPATH", parent, "SUB", sub, "applications: [api]", "applications: [api, other]").Replace(appMountingTheAgentsState) + otherApp
+	writeRepo(t, repoDir, docs)
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
-	if err == nil || !strings.Contains(err.Error(), "application api: host path "+e.cfg.StateDir+" reaches") {
+	if err == nil || !strings.Contains(err.Error(), "host path "+e.cfg.StateDir+" reaches") {
 		t.Fatalf("want the subPath refused, got %v", err)
 	}
-	if len(rt.applied) != 0 {
-		t.Fatalf("applied %v before the pod was refused", rt.applied)
+	if !slices.Equal(rt.applied, []string{"other"}) {
+		t.Fatalf("applied %v; want only the pod the policy allows", rt.applied)
 	}
-	e.cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{filepath.Clean(parent), e.cfg.StateDir}}
+	e.cfg.PodPolicy = &config.PodPolicy{AllowAgentPaths: []string{filepath.Clean(parent), e.cfg.StateDir}}
 	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err != nil {
-		t.Fatalf("the allow-list did not lift the block: %v", err)
+		t.Fatalf("allowAgentPaths did not lift the block: %v", err)
+	}
+	if !slices.Contains(rt.applied, "api") {
+		t.Fatalf("applied %v; want api once it is allowed", rt.applied)
 	}
 }

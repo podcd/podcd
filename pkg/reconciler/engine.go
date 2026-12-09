@@ -93,6 +93,7 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		Repos:       repos,
 		TokenRefs:   tokenRefs,
 		SSHKeyRefs:  map[string]string{},
+		KeyDir:      cfg.StateDir,
 		ValuesFiles: valuesFiles,
 		Host:        ident.Host,
 		Secrets:     agentSecrets,
@@ -174,28 +175,31 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 		Revisions: revisions,
 		Values:    values,
 	})
-	if err == nil || errors.As(err, new(*config.ProvisioningError)) {
-		if policyErr := checkHostPaths(e.cfg, desired.Applications); policyErr != nil {
-			return model.DesiredState{}, offline, revisions, nil, policyErr
-		}
-		logins, loginErr := e.registryLogins(ctx, index, prov)
-		if loginErr != nil {
-			return model.DesiredState{}, offline, revisions, nil, loginErr
-		}
-		desired.Logins = logins
-	}
-	if err == nil {
-		return desired, offline, revisions, nil, nil
-	}
-	var provisioningErr *config.ProvisioningError
-	if !errors.As(err, &provisioningErr) {
+	var failed *config.ProvisioningError
+	if err != nil && !errors.As(err, &failed) {
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
-	protected := make(map[string]bool, len(provisioningErr.Applications))
-	for app := range provisioningErr.Applications {
+	// A pod the host's policy refuses is left as it is on the host; the others reconcile.
+	if refused := checkHostPaths(e.cfg, desired.Applications); len(refused) > 0 {
+		if failed == nil {
+			failed = &config.ProvisioningError{Applications: map[string]error{}}
+		}
+		maps.Copy(failed.Applications, refused)
+		desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
+	}
+	logins, loginErr := e.registryLogins(ctx, index, prov)
+	if loginErr != nil {
+		return model.DesiredState{}, offline, revisions, nil, loginErr
+	}
+	desired.Logins = logins
+	if failed == nil {
+		return desired, offline, revisions, nil, nil
+	}
+	protected := make(map[string]bool, len(failed.Applications))
+	for app := range failed.Applications {
 		protected[app] = true
 	}
-	return desired, offline, revisions, protected, provisioningErr
+	return desired, offline, revisions, protected, failed
 }
 
 // Plan returns what would change, changing nothing.

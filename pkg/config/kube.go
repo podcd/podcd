@@ -485,30 +485,39 @@ func kubeRestartPolicy(p corev1.RestartPolicy) string {
 
 // hostPaths lists every host path the pod reaches: each hostPath volume, mounted or not, and each
 // subPath beneath one. The host's pod policy judges them, so a path the agent cannot judge is refused here.
-func hostPaths(pod corev1.Pod, p *problems) []string {
+func hostPaths(pod corev1.Pod, p *problems) []model.HostPath {
 	for key := range pod.Annotations {
-		if strings.HasPrefix(key, "io.podman.annotations.volumes-from/") {
+		switch {
+		case strings.HasPrefix(key, "io.podman.annotations.volumes-from/"):
 			p.add("annotation %s: mounting another container's volumes is not supported", key)
+		case strings.HasPrefix(key, "io.podman.annotations.cid-file"):
+			// podman removes the file this names along with the container.
+			p.add("annotation %s: naming a container ID file on the host is not supported", key)
 		}
 	}
-	var paths []string
-	byName := map[string]string{}
+	var paths []model.HostPath
+	index := map[string]int{}
 	for _, v := range pod.Spec.Volumes {
 		if v.HostPath == nil {
 			continue
 		}
-		// A relative or ~ path means one place to podcd and another to the runtime.
-		if !filepath.IsAbs(v.HostPath.Path) {
-			p.add("volume %q: hostPath %q must be an absolute path", v.Name, v.HostPath.Path)
+		// A relative, ~ or .. path can mean one place to podcd and another to the runtime.
+		if path := v.HostPath.Path; !filepath.IsAbs(path) || slices.Contains(strings.Split(path, "/"), "..") {
+			p.add("volume %q: hostPath %q must be absolute and hold no .. element", v.Name, path)
 			continue
 		}
-		byName[v.Name] = v.HostPath.Path
-		paths = append(paths, v.HostPath.Path)
+		index[v.Name] = len(paths)
+		paths = append(paths, model.HostPath{Path: v.HostPath.Path})
 	}
 	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 		for _, m := range c.VolumeMounts {
-			if base, ok := byName[m.Name]; ok && m.SubPath != "" {
-				paths = append(paths, filepath.Join(base, m.SubPath))
+			i, ok := index[m.Name]
+			switch {
+			case !ok:
+			case m.SubPath == "":
+				paths[i].Writable = paths[i].Writable || !m.ReadOnly
+			default:
+				paths = append(paths, model.HostPath{Path: filepath.Join(paths[i].Path, m.SubPath), Writable: !m.ReadOnly})
 			}
 		}
 	}
