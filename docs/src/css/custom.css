@@ -85,6 +85,7 @@
 
 :root,
 [data-theme='dark'] {
+  --doc-sidebar-width: 260px !important;
   --ifm-color-primary: var(--accent-ink);
   --ifm-color-primary-dark: var(--accent-ink);
   --ifm-color-primary-darker: var(--accent-ink);
@@ -257,7 +258,6 @@
   --ifm-h2-font-size: 1.5rem;
   --ifm-h3-font-size: 1.1875rem;
   --ifm-h4-font-size: 1rem;
-  max-width: 50rem;
 }
 
 .markdown h1,
@@ -485,3 +485,46 @@ h3 code {
     display: none;
   }
 }
+
+/* wider text column: the TOC column gives up a fifth */
+@media (min-width: 997px) {
+  [class*='docItemCol'] {
+    --ifm-col-width: 80% !important;
+  }
+
+  [class*='docItemCol'] + .col {
+    --ifm-col-width: 20% !important;
+  }
+}
+
+/* --- hand-drawn diagrams (src/components) --- */
+
+.diagram {
+  margin: 0 0 var(--ifm-leading);
+  padding: 1.5rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--paper-2);
+  overflow-x: auto;
+}
+
+.diagram svg {
+  display: block;
+  width: 100%;
+  min-width: 36rem;
+  height: auto;
+  font-family: var(--font-sans);
+}
+
+.dg-frame { fill: none; stroke: var(--rule); stroke-width: 1; }
+.dg-front { fill: var(--paper-2); stroke: var(--outline); }
+.dg-box { fill: var(--paper); stroke: var(--outline); stroke-width: 1; }
+.dg-agent { stroke: var(--accent); stroke-width: 1.5; }
+.dg-line { fill: none; stroke: var(--muted); stroke-width: 1.25; }
+.dg-head { fill: var(--muted); }
+.dg-ink { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.dg-work { fill: var(--accent); }
+.dg-label { fill: var(--muted); font-size: 12px; }
+.dg-name { fill: var(--ink); font-family: var(--font-mono); font-size: 13px; }
+.dg-mono { font-family: var(--font-mono); }
+.dg-strong { font-weight: 500; }
