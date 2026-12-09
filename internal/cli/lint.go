@@ -49,7 +49,11 @@ func newLintCommand() *cobra.Command {
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "ok: %s loaded\n", loaded(ix))
 			if len(findings) == 0 {
-				fmt.Fprintf(w, "ok: %d host(s) compile cleanly\n", len(ix.Hosts))
+				n := len(hosts) // --host narrows what was compiled
+				if n == 0 {
+					n = len(ix.Hosts)
+				}
+				fmt.Fprintf(w, "ok: %d host(s) compile cleanly\n", n)
 				return nil
 			}
 			for _, f := range findings {

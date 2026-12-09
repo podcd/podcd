@@ -45,3 +45,88 @@ spec:
 		t.Fatalf("want the rename refused, got %v", err)
 	}
 }
+
+const hostVM1Web = `
+apiVersion: gitops.podcd.io/v1
+kind: Host
+metadata: {name: vm-1}
+spec: {applications: [web]}
+`
+
+// An optional Secret that is not defined must vanish from the played Pod: left in, kube play looks it up
+// in the agent user's own podman secret store. A defined one stays.
+func TestAnOptionalSecretThatIsNotDefinedIsNotPlayed(t *testing.T) {
+	manifest, err := resolvePod(t, map[string]string{"host.yaml": hostVM1Web, "app.yaml": `
+apiVersion: v1
+kind: Secret
+metadata: {name: present}
+stringData: {k: v}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  initContainers:
+    - name: init
+      image: nginx
+      envFrom: [{secretRef: {name: absent-init, optional: true}}]
+  containers:
+    - name: web
+      image: nginx
+      envFrom:
+        - secretRef: {name: absent-envfrom, optional: true}
+        - secretRef: {name: present}
+      env:
+        - name: A
+          valueFrom: {secretKeyRef: {name: absent-env, key: k, optional: true}}
+      volumeMounts:
+        - {name: creds, mountPath: /creds}
+        - {name: both, mountPath: /both}
+  volumes:
+    - name: creds
+      secret: {secretName: absent-volume, optional: true}
+    - name: both
+      projected:
+        sources:
+          - secret: {name: absent-projected, optional: true}
+          - secret: {name: present}
+`}, "vm-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(manifest, "absent") {
+		t.Errorf("an undefined optional Secret is still referenced:\n%s", manifest)
+	}
+	if strings.Count(manifest, "name: present") < 3 || !strings.Contains(manifest, "emptyDir") {
+		t.Errorf("want the defined Secret kept and the secret volume emptied:\n%s", manifest)
+	}
+}
+
+// Network=host would put the pod on the host's network without hostNetwork saying so.
+func TestTheHostNetworkIsNotANetworkToJoin(t *testing.T) {
+	for _, name := range []string{"host", "Host"} {
+		_, err := resolvePod(t, map[string]string{"host.yaml": hostVM1Web, "app.yaml": `
+apiVersion: v1
+kind: Pod
+metadata: {name: web, annotations: {io.podcd.networks: "backend,` + name + `"}}
+spec: {containers: [{name: web, image: nginx}]}
+`}, "vm-1")
+		if err == nil || !strings.Contains(err.Error(), "hostNetwork: true") {
+			t.Errorf("%s: want the network refused, got %v", name, err)
+		}
+	}
+}
+
+// Every template that does not render is reported at once, not one per commit.
+func TestEveryBrokenTemplateIsReported(t *testing.T) {
+	broken := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\ndata: {k: '{{ required \"%s must be set\" .Values.%s }}'}\n"
+	ix := loadIndex(t, map[string]string{
+		"host.yaml":  "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\n",
+		"a.yaml.tpl": strings.NewReplacer("%s", "a").Replace(broken),
+		"b.yaml.tpl": strings.NewReplacer("%s", "b").Replace(broken),
+	})
+	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"})
+	if err == nil || !strings.Contains(err.Error(), "a must be set") || !strings.Contains(err.Error(), "b must be set") {
+		t.Fatalf("want both templates reported, got %v", err)
+	}
+}

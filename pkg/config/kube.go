@@ -115,8 +115,12 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	}
 	// Written into the unit as Network=; a newline would inject directives.
 	for _, n := range app.Networks {
-		if !networkNameRE.MatchString(n) {
+		switch {
+		case !networkNameRE.MatchString(n):
 			p.add("annotation %s: %q is not a valid network name", AnnotationNetworks, n)
+		case strings.EqualFold(n, "host"):
+			// Network=host is a mode, not a network: the pod would share the host's network unseen.
+			p.add("annotation %s: \"host\" is the host's own network, not a network to join; set hostNetwork: true instead", AnnotationNetworks)
 		}
 	}
 	for _, c := range pod.Spec.InitContainers {
@@ -215,11 +219,17 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 		return doc.Spec, ok
 	}
 	var secretDocs []corev1.Secret
+	unresolved := map[string]bool{}
 	for _, secName := range slices.Sorted(maps.Keys(refs.secrets)) {
 		if sec, ok := lookup(secName, refs.secrets[secName]); ok {
 			secretDocs = append(secretDocs, sec)
+		} else {
+			unresolved[secName] = true
 		}
 	}
+	// Left in, an optional reference to a Secret that is not here would be looked up in the
+	// agent user's own podman secret store when the pod is played.
+	dropSecretRefs(&pod, unresolved)
 
 	// Pull Secrets become registry logins the agent performs; they are not played.
 	hosts := imageHosts(app.Images)
@@ -328,6 +338,36 @@ func (e *SecretProvisionError) Unwrap() error { return e.Err }
 // allContainers lists init containers then regular containers.
 func allContainers(pod corev1.Pod) []corev1.Container {
 	return slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers)
+}
+
+// dropSecretRefs removes every reference to the named Secrets, as Kubernetes treats an optional
+// Secret that does not exist: no variables, and an empty volume in place of a secret volume.
+func dropSecretRefs(pod *corev1.Pod, names map[string]bool) {
+	if len(names) == 0 {
+		return
+	}
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range cs {
+			c := &cs[i]
+			c.EnvFrom = slices.DeleteFunc(c.EnvFrom, func(e corev1.EnvFromSource) bool {
+				return e.SecretRef != nil && names[e.SecretRef.Name]
+			})
+			c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool {
+				return e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && names[e.ValueFrom.SecretKeyRef.Name]
+			})
+		}
+	}
+	for i := range pod.Spec.Volumes {
+		v := &pod.Spec.Volumes[i]
+		if v.Secret != nil && names[v.Secret.SecretName] {
+			v.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		}
+		if v.Projected != nil {
+			v.Projected.Sources = slices.DeleteFunc(v.Projected.Sources, func(s corev1.VolumeProjection) bool {
+				return s.Secret != nil && names[s.Secret.Name]
+			})
+		}
+	}
 }
 
 // renderManifest writes the played documents in a fixed order.
