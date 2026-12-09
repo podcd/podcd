@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"github.com/podcd/podcd/pkg/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -536,6 +537,24 @@ func TestMetricsAddressMustBeHostPort(t *testing.T) {
 		_, err := ParseAgentConfig([]byte(base + "metricsAddress: " + addr))
 		if (err == nil) != ok {
 			t.Errorf("metricsAddress %s: err = %v, want ok = %v", addr, err, ok)
+		}
+	}
+}
+
+// A port published on every address clashes with the same port on one address; two distinct addresses do not.
+func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
+	apps := func(a, b string) []model.Application {
+		return []model.Application{
+			{Name: "a", Ports: []model.Port{{Host: 80, Container: 80, Protocol: "tcp", HostIP: a}}},
+			{Name: "b", Ports: []model.Port{{Host: 80, Container: 80, Protocol: "tcp", HostIP: b}}},
+		}
+	}
+	for _, tc := range []struct {
+		a, b  string
+		clash bool
+	}{{"", "127.0.0.1", true}, {"0.0.0.0", "10.0.0.1", true}, {"10.0.0.1", "::", true}, {"10.0.0.1", "10.0.0.1", true}, {"10.0.0.1", "10.0.0.2", false}} {
+		if got := len(checkHostPortConflicts(apps(tc.a, tc.b))) > 0; got != tc.clash {
+			t.Errorf("%q and %q: clash %v, want %v", tc.a, tc.b, got, tc.clash)
 		}
 	}
 }

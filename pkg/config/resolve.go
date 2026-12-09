@@ -568,23 +568,26 @@ func overlay(layers []layer, pick func(layer) map[string]Override, name, kind st
 	return origins, nil
 }
 
-// checkHostPortConflicts catches two applications publishing the same host port.
+// checkHostPortConflicts catches two applications publishing the same host port. An empty, 0.0.0.0 or ::
+// host IP binds every address, so it clashes with any address on that port.
 func checkHostPortConflicts(apps []model.Application) []error {
 	type key struct {
-		ip    string
 		port  int
 		proto string
 	}
-	seen := map[key]string{}
+	type binding struct{ ip, app string }
+	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
+	seen := map[key][]binding{}
 	var problems []error
 	for _, a := range apps {
 		for _, p := range a.Ports {
-			k := key{p.HostIP, p.Host, p.Protocol}
-			if other, ok := seen[k]; ok {
-				problems = append(problems, fmt.Errorf("applications %q and %q both publish host port %d/%s", other, a.Name, p.Host, p.Protocol))
+			k := key{p.Host, p.Protocol}
+			i := slices.IndexFunc(seen[k], func(b binding) bool { return b.ip == p.HostIP || wildcard(b.ip) || wildcard(p.HostIP) })
+			if i >= 0 {
+				problems = append(problems, fmt.Errorf("applications %q and %q both publish host port %d/%s", seen[k][i].app, a.Name, p.Host, p.Protocol))
 				continue
 			}
-			seen[k] = a.Name
+			seen[k] = append(seen[k], binding{p.HostIP, a.Name})
 		}
 	}
 	return problems
