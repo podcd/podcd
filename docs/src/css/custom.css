@@ -311,6 +311,17 @@ h3 code {
   overflow-wrap: anywhere;
 }
 
+/* flags stand apart from commands and variables */
+.theme-code-block .token.parameter {
+  color: var(--code-number) !important;
+}
+
+/* YAML plain scalars are values: colour them like strings */
+.theme-code-block.language-yaml .token.plain,
+.theme-code-block.language-yml .token.plain {
+  color: var(--code-string);
+}
+
 /* YAML meaning lives in its columns: scroll instead of wrapping */
 .theme-code-block.language-yaml pre code,
 .theme-code-block.language-yml pre code {

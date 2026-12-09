@@ -170,7 +170,7 @@ const config = {
       prism: {
         theme: codeTheme,
         darkTheme: codeTheme,
-        additionalLanguages: ['bash', 'ini', 'diff'],
+        additionalLanguages: ['bash', 'ini', 'diff', 'promql', 'hcl'],
       },
     }),
 };
