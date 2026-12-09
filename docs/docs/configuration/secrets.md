@@ -157,6 +157,8 @@ spec:
         #   name: env:VAULT_TOKEN          # alternative to AppRole
 ```
 
+The server's certificate is checked against the system store. `caCert` names the PEM bundle of a private CA instead; it replaces the system store for that server. The same holds for the `vault` block in `agent.yaml`.
+
 Add the credentials to `agent.env`:
 
 ```bash

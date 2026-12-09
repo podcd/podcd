@@ -100,7 +100,7 @@ repository:
 # it: SecretStores in Git name their own server and login.
 # vault:
 #   server: https://bao.example.internal:8200
-#   caCert: /etc/ssl/certs/ca-certificates.crt
+#   caCert: /etc/pki/vault-ca.pem
 #   appRole:
 #     roleId: env:BAO_ROLE_ID
 #     secretId: env:BAO_SECRET_ID
