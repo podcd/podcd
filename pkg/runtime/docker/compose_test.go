@@ -304,3 +304,19 @@ func TestComposeRefusesAUserNamespaceOtherThanTheHosts(t *testing.T) {
 		t.Fatalf("host is docker's own behaviour, got %v", err)
 	}
 }
+
+// Compose would replace $VAR in a value with the agent's environment; the file keeps the manifest's text.
+func TestComposeKeepsDollarsLiteral(t *testing.T) {
+	out, err := marshalCompose(composeFile{Name: "web", Services: map[string]*service{"web": {
+		Image:       "registry.example.com/${TOKEN}/web",
+		Environment: map[string]string{"A": "${HOME}", "B": "pa$$word", "C": "$HOME"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"registry.example.com/$${TOKEN}/web", "A: $${HOME}", "B: pa$$$$word", "C: $$HOME"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("compose.yaml lacks %q:\n%s", want, out)
+		}
+	}
+}

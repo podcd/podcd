@@ -44,7 +44,7 @@ metadata:
 
 A `Network` nobody joins will not be created. When the last pod on a host leaves it, it is removed in the same reconcile.
 
-A definition with no `Network` document is taken as a reference to a network already on the host (e.g. podman's `podman`, or one made by hand), which podcd joins and otherwise leaves alone.
+A definition with no `Network` document is taken as a reference to a network already on the host (e.g. podman's `podman`, or one made by hand), which podcd joins and otherwise leaves alone. `host` is refused: it is the host's own network, which a pod gets with `hostNetwork: true`.
 
 ## What podcd writes
 

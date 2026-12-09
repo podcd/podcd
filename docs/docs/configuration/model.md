@@ -65,7 +65,7 @@ metadata:
 
 A `--userns` value applies to every container in the pod.
 
-Referenced ConfigMaps and Secrets must exist (or marked optional), and host ports must not conflict across the host's workloads.
+Referenced ConfigMaps and Secrets must exist (or marked optional), and host ports must not conflict across the host's workloads. A reference to an optional Secret that does not exist is removed before the pod is played, and a secret volume for it becomes an empty directory, as in Kubernetes.
 
 ## Network
 
