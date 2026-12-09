@@ -105,17 +105,22 @@ func TestAnUnreachableVaultKeepsTheCommitOnDisk(t *testing.T) {
 	}
 }
 
-// Git cannot use the agent's Vault, nor the reference that holds its SSH key.
+// Git cannot use the agent's Vault, its AppRole login, nor the reference that holds its SSH key.
+// The same IDs under a second name in agent.env are the admin's opt-in to share the AppRole.
 func TestGitCannotUseTheAgentsVaultOrSSHKey(t *testing.T) {
 	_, url := newFakeVault(t)
 	cfg := vaultConfig(t, url)
 	cfg.Repository.Auth = &config.RepoAuth{SSHKey: "env:PODCD_TEST_GIT_KEY"}
 	t.Setenv("PODCD_TEST_GIT_KEY", "KEY")
 	r := gitSecrets(cfg, nil)
-	for _, ref := range []string{"env:PODCD_TEST_GIT_KEY", "vault:secret/demo/db/password"} {
+	for _, ref := range []string{"env:PODCD_TEST_GIT_KEY", "vault:secret/demo/db/password", "env:PODCD_TEST_ROLE_ID", "env:PODCD_TEST_SECRET_ID"} {
 		if v, err := r.Resolve(context.Background(), ref); err == nil {
 			t.Errorf("Git resolved %s to %q", ref, v)
 		}
+	}
+	t.Setenv("PODCD_TEST_SHARED_ROLE_ID", "rid")
+	if v, err := r.Resolve(context.Background(), "env:PODCD_TEST_SHARED_ROLE_ID"); err != nil || v != "rid" {
+		t.Errorf("the admin's second name for the role ID: %q, %v", v, err)
 	}
 }
 

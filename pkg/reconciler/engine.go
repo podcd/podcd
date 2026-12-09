@@ -624,5 +624,9 @@ func gitSecrets(cfg config.AgentConfig, tokenRefs map[string]string) *secrets.Re
 	if a := cfg.Repository.Auth; a != nil && a.SSHKey != "" {
 		private = append(private, a.SSHKey)
 	}
+	// The agent's own AppRole: Git logging in with it would read the repository token.
+	if v := cfg.Vault; v != nil {
+		private = append(private, v.AppRole.RoleID, v.AppRole.SecretID)
+	}
 	return secrets.ForGit(cfg.SecretsDir, cfg.EnvFile, private, files...)
 }
