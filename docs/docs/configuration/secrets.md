@@ -9,22 +9,26 @@ import SecretsDiagram from '@site/src/components/SecretsDiagram';
 
 <SecretsDiagram />
 
-On a podcd-gitops repository you can define references to a secret via `ExternalSecret` and its `SecretStore`
-
 | Document | What it does |
 |---|---|
-| `SecretStore` | Configures the secret backend: the agent's environment, a files directory, or HashiCorp Vault |
-| `ExternalSecret` | Configures one or more keys to fetch from a store and assemble into a `v1/Secret` |
+| `SecretStore` | Where values come from: the agent's environment, a directory, or HashiCorp Vault |
+| `ExternalSecret` | Which keys to fetch from a store, assembled into a `v1/Secret` |
 
-A host fetches only the secrets its own workloads reference.
+A host fetches only the secrets its own pods reference.
 
 ### What Git may reference
 
-Anyone who can push to the repository writes these documents, so the agent limits what they can reach on the host:
+Anyone who can push to Git writes these documents, so the agent limits what they reach:
 
-- `env:` references, and keys of the `env` store, read `agent.env` and the agent's environment, except the references `agent.yaml` uses for the agent's own access (the repository token and SSH key, registry credentials, the Vault AppRole). Those never resolve from Git.
-- `vault:` references in Git do not exist: the `vault:` scheme belongs to `agent.yaml`'s own `vault` block. A SecretStore in Git names its own server and login, and the references of the agent's own AppRole (`env:BAO_ROLE_ID`) do not resolve from Git either. Give SecretStores a separate AppRole whose policy covers only what the host's pods need. An administrator who adds the agent's own IDs to `agent.env` under a second name (`VAULT_ROLE_ID`) shares that AppRole instead: anyone who can push to Git then reads everything it can read, the repository token included, and can point a SecretStore at a server they run and receive the IDs. Bind a shared AppRole to the host with `secret_id_bound_cidrs` and `token_bound_cidrs` so the IDs do not work elsewhere.
-- `file:` references, the `file` store and `dataFrom` directories work only inside `secretsDir` in `agent.yaml`, after symlinks are resolved. Absolute paths must point inside it. Without `secretsDir`, no file is readable from Git. `agent.env`, the repository's SSH key and the files `agent.yaml` names for its own credentials are refused even inside `secretsDir`.
+| Source | From Git | Never from Git |
+|---|---|---|
+| `env:`, `env` store | `agent.env` and the agent's environment | References `agent.yaml` uses for the agent's own access: repository token and SSH key, registry credentials, Vault AppRole |
+| `vault` store | The server and login the SecretStore names | `vault:` references (they belong to `agent.yaml`'s `vault` block); the agent's own AppRole references, e.g. `env:BAO_ROLE_ID` |
+| `file:`, `file` store, `dataFrom` | Files inside `secretsDir` (`agent.yaml`), after symlinks; nothing without `secretsDir` | `agent.env`, the repository's SSH key, the agent's credential files, even inside `secretsDir` |
+
+:::warning
+Give SecretStores their own AppRole, scoped to what the host's pods need. The agent's own IDs in `agent.env` under a second name (`VAULT_ROLE_ID`) share its AppRole: anyone who pushes to Git then reads all it can read, the repository token included, and can send the IDs to a server they run. If shared, bind it to the host with `secret_id_bound_cidrs` and `token_bound_cidrs`.
+:::
 
 ## `env` store - secrets from agent.env
 
@@ -91,8 +95,6 @@ spec:
               key: PASSWORD
 ```
 
----
-
 ## `file` store - secrets delivered by another tool
 
 Reads one file per key from a directory, for when another tool (Vault Agent, a sidecar) writes the files.
@@ -131,12 +133,9 @@ spec:
         key: tls   # directory under dir; every file becomes one key
 ```
 
----
-
 ## `vault` store - HashiCorp Vault KV
 
-Server, KV version and auth method live in the `SecretStore`.
-Vault's own credentials are references resolved from `agent.env`.
+Server, KV version and login in the `SecretStore`; login credentials from `agent.env`.
 
 ```yaml
 apiVersion: external-secrets.io/v1beta1
@@ -159,9 +158,9 @@ spec:
         #   name: env:VAULT_TOKEN          # alternative to AppRole
 ```
 
-The server's certificate is checked against the system store. `caCert` names the PEM bundle of a private CA instead; it replaces the system store for that server. The same holds for the `vault` block in `agent.yaml`.
+TLS: system store by default; `caCert` (a private CA's PEM bundle) replaces it for that server. Same for the `vault` block in `agent.yaml`.
 
-Add the credentials to `agent.env`:
+Credentials in `agent.env`:
 
 ```bash
 sudo -u podcd bash -lc 'umask 077 && cat >> ~/.config/podcd/agent.env' <<'EOF'
@@ -197,13 +196,9 @@ spec:
         key: secret/prod/db     # all fields become Secret keys
 ```
 
-The agent logs in on first use, again on token expiry or rejection, and caches reads for 30s, so many keys from one path cost one round trip.
-
----
+Login on first use, again on token expiry or rejection. Reads cached 30s: many keys from one path, one round trip.
 
 ## Mounting secrets as files
-
-Standard Kubernetes volume syntax:
 
 ```yaml
 apiVersion: v1
@@ -224,21 +219,18 @@ spec:
           readOnly: true
 ```
 
----
-
 ## Git-defined Secrets
 
-You can write a plain `v1/Secret` into Git. Not recommended.
+A plain `v1/Secret` in Git works. Not recommended.
 
 ## Registry credentials
 
-The agent logs in to private registries before it applies anything, with the password on stdin.
-It logs in again when the credentials change; rootless podman keeps the login in `$XDG_RUNTIME_DIR`, so after a reboot the restarted agent restores it.
+- Login before anything is applied, password on stdin; again when credentials change and after a reboot (podman keeps logins in `$XDG_RUNTIME_DIR`).
+- A pull Secret holds `.dockerconfigjson` (as `docker login` writes it) or `username` and `password`. With `username`/`password`, the pod's images must come from one fully qualified registry.
+- One login per registry: every source naming a registry must carry the same credentials, or the reconcile fails.
+- Pull Secrets are never played into the pod.
 
-A pull Secret holds either a `.dockerconfigjson` key (as `docker login` writes it) or `username` and `password` keys.
-With `username`/`password`, the registry is the one the pod's images come from, which must be a single, fully qualified registry.
-
-Fetched from Vault, as the default for one registry (`agent.yaml`):
+Default for one registry (`agent.yaml`), fetched from Vault:
 
 ```yaml
 registries:
@@ -279,9 +271,6 @@ registries:
     username: robot-pull
     password: env:REGISTRY_PASSWORD
 ```
-
-The agent user holds one login per registry, so every source naming the same registry must carry the same credentials; a mismatch fails the reconcile.
-Pull Secrets are never played into the pod.
 
 ## Repository credentials
 
