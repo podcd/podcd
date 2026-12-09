@@ -38,7 +38,7 @@ podcd lint --host prod-web-01 ./gitops      # only compile one host
 podcd lint --values values/common.yaml .    # the agent.yaml fallback layer for *.tpl templates
 
 podcd get                                   # every document, with its file and line
-podcd get hosts                             # NAME  ENVIRONMENT  GROUPS  APPLICATIONS  SOURCE
+podcd get hosts                             # every host, even with --host
 podcd get networks                          # NAME  DRIVER  SUBNET  SOURCE
 podcd get pod api -o yaml                   # one document, as written
 podcd get all --repo ./gitops               # a checkout you are editing
@@ -57,7 +57,6 @@ With a host (the agent's own, or `--host`), `get` lists only what it uses:
 | Option | Effect |
 |---|---|
 | `-a`, `--all` | list everything, not only what the host uses |
-| `get hosts` | always lists every host |
 | `*.tpl` | rendered with the host's values; without a host, skipped and counted |
 | `--repo DIR\|URL` | rendered without agent.yaml's values |
 | `-o yaml` | templates as rendered, not as written |
