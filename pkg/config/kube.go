@@ -277,6 +277,7 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	pod.Labels[LabelManaged] = "true"
 	pod.Labels[LabelApp] = name
 
+	pod, secretDocs = scopeSecrets(name, pod, secretDocs)
 	manifest, err := renderManifest(pod, configMaps, secretDocs)
 	if err != nil {
 		return model.Application{}, fmt.Errorf("pod %q: %w", name, err)
@@ -392,6 +393,52 @@ func dropSecretRefs(pod corev1.Pod, names map[string]bool) corev1.Pod {
 		}
 	}
 	return pod
+}
+
+// scopeSecrets names each played Secret <app>.<name> and points the pod's references at it. Podman keeps
+// played Secrets in the agent user's one secret store and removes them when any pod naming them stops, so
+// two applications sharing a Secret would take it from each other; application names hold no dot, so the
+// scoped names cannot collide. It edits a deep copy, as dropSecretRefs does.
+func scopeSecrets(app string, pod corev1.Pod, secretDocs []corev1.Secret) (corev1.Pod, []corev1.Secret) {
+	if len(secretDocs) == 0 {
+		return pod, secretDocs
+	}
+	scoped := func(name string) string { return app + "." + name }
+	out := make([]corev1.Secret, len(secretDocs))
+	for i, s := range secretDocs {
+		s.ObjectMeta = *s.ObjectMeta.DeepCopy()
+		s.Name = scoped(s.Name)
+		out[i] = s
+	}
+	pod = *pod.DeepCopy()
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range cs {
+			for j := range cs[i].EnvFrom {
+				if r := cs[i].EnvFrom[j].SecretRef; r != nil {
+					r.Name = scoped(r.Name)
+				}
+			}
+			for j := range cs[i].Env {
+				if v := cs[i].Env[j].ValueFrom; v != nil && v.SecretKeyRef != nil {
+					v.SecretKeyRef.Name = scoped(v.SecretKeyRef.Name)
+				}
+			}
+		}
+	}
+	for i := range pod.Spec.Volumes {
+		v := &pod.Spec.Volumes[i]
+		if v.Secret != nil {
+			v.Secret.SecretName = scoped(v.Secret.SecretName)
+		}
+		if v.Projected != nil {
+			for j := range v.Projected.Sources {
+				if s := v.Projected.Sources[j].Secret; s != nil {
+					s.Name = scoped(s.Name)
+				}
+			}
+		}
+	}
+	return pod, out
 }
 
 // renderManifest writes the played documents in a fixed order.

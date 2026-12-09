@@ -368,6 +368,14 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 		return err
 	}
 
+	// Quadlet's stop runs kube down on the manifest on disk. Stop before replacing it, so what the old one
+	// played is taken down, its Secrets in podman's store included, not what the new one would play.
+	if _, err := os.Stat(unit.ManifestPath); err == nil {
+		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
+			return fmt.Errorf("stopping %s: %w", unit.ServiceName, err)
+		}
+	}
+
 	// Manifest may contain resolved secrets: readable by the agent user only.
 	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)

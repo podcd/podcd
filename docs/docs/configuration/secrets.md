@@ -16,6 +16,8 @@ On a podcd-gitops repository you can define references to a secret via `External
 
 A host fetches only the secrets its own workloads reference.
 
+Each application plays its own copy of a Secret, named `<application>.<secret>` in the played manifest. Podman keeps played Secrets in the agent user's one secret store and removes them when a pod that names them stops, so applications sharing a Secret under its Git name would remove it from each other; under the scoped name they cannot, and a podman secret the agent user made by hand is never replaced. Expect the scoped name in `podman secret ls` and in podman's messages.
+
 ### What Git may reference
 
 Anyone who can push to the repository writes these documents, so the agent limits what they can reach on the host:

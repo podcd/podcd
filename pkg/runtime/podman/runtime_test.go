@@ -430,6 +430,32 @@ func TestApplyWritesFilesThenReloadsThenRestarts(t *testing.T) {
 	}
 }
 
+// An update stops the pod while the old manifest is still on disk, so Quadlet's kube down removes what that
+// manifest played (Secrets under an old name would otherwise stay in podman's store).
+func TestApplyStopsWithTheOldManifestBeforeReplacingIt(t *testing.T) {
+	var manifestAtStop string
+	var r *Runtime
+	r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Join(args, " ") == "--user stop podcd-api.service" {
+			b, _ := os.ReadFile(r.rend.ManifestPath("api"))
+			manifestAtStop = string(b)
+		}
+		return "", nil
+	})
+	old := writeUnit(t, r, app("api"), true)
+	next := app("api")
+	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
+	if err := r.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if manifestAtStop != string(old.Manifest) {
+		t.Errorf("stopped with manifest %q, want the old one", manifestAtStop)
+	}
+	if len(f.calls) != 3 || f.calls[0].args != "--user stop podcd-api.service" || f.calls[2].args != "--user restart podcd-api.service" {
+		t.Fatalf("want stop, daemon-reload, restart; got %+v", f.calls)
+	}
+}
+
 func TestApplyReportsAFailedStartWithTheJournal(t *testing.T) {
 	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
 		joined := strings.Join(args, " ")
