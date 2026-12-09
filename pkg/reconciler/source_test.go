@@ -79,9 +79,11 @@ func TestLoadIndexWaitsForTheCheckoutLock(t *testing.T) {
 		t.Fatalf("loaded while the lock was held: %v", err)
 	}
 	// The agent's context never ends; the wait still does.
-	defer func(d time.Duration) { checkoutLockWait = d }(checkoutLockWait)
+	saved := checkoutLockWait
 	checkoutLockWait = 100 * time.Millisecond
-	if _, _, _, _, err := s.LoadIndex(context.Background()); err == nil || !strings.Contains(err.Error(), "waiting for lock") {
+	_, _, _, _, err = s.LoadIndex(context.Background())
+	checkoutLockWait = saved
+	if err == nil || !strings.Contains(err.Error(), "waiting for lock") {
 		t.Fatalf("waited past checkoutLockWait: %v", err)
 	}
 	go func() { time.Sleep(100 * time.Millisecond); _ = held.Release() }()
