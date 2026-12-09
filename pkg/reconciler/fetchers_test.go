@@ -204,6 +204,32 @@ func TestVaultStoreWithAppRoleLogsInWithTheAgentsCredentials(t *testing.T) {
 	}
 }
 
+// The engine shares its store cache with every reconcile's provisioner: one AppRole login serves them all
+// until the store's provider changes in Git.
+func TestStoreLoginOutlivesOneReconcile(t *testing.T) {
+	f, url := newFakeVault(t)
+	repo := strings.ReplaceAll(vaultRepoTemplate, "SERVER", url)
+	resolver := resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n")
+	stores := newStoreCache()
+	reconcile := func(repo string) {
+		t.Helper()
+		p := NewProvisioner(indexFrom(t, repo), resolver)
+		p.stores = stores
+		if _, ok, err := p.ProvisionSecret(context.Background(), "demo-tls-material"); err != nil || !ok {
+			t.Fatalf("got ok=%v err=%v", ok, err)
+		}
+	}
+	reconcile(repo)
+	reconcile(repo)
+	if got := f.logins.Load(); got != 1 {
+		t.Errorf("two reconciles: want one AppRole login, got %d", got)
+	}
+	reconcile(strings.ReplaceAll(repo, "server: "+url+"\n      auth:\n        appRole", "server: "+url+"/\n      auth:\n        appRole"))
+	if got := f.logins.Load(); got != 2 {
+		t.Errorf("a changed store logs in again: want 2 logins, got %d", got)
+	}
+}
+
 func TestVaultStoreFailsLoudlyOnBadCredentials(t *testing.T) {
 	p, _ := vaultProvisioner(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=wrong\n")
 	if _, _, err := p.ProvisionSecret(context.Background(), "demo-tls-material"); err == nil {

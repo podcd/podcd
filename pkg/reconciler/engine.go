@@ -42,6 +42,8 @@ type Engine struct {
 
 	// logins maps a registry to the credentials last logged in with.
 	logins map[string]model.RegistryLogin
+	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
+	stores *storeCache
 }
 
 // NewEngine builds an engine from the agent configuration.
@@ -77,12 +79,13 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 	}
 
 	e := &Engine{
-		cfg:   cfg,
-		ident: ident,
-		rt:    rt,
-		rend:  rend,
-		store: state.NewFileStore(cfg.StatePath()),
-		log:   log,
+		cfg:    cfg,
+		ident:  ident,
+		rt:     rt,
+		rend:   rend,
+		store:  state.NewFileStore(cfg.StatePath()),
+		log:    log,
+		stores: newStoreCache(),
 	}
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
 	agentSecrets, err := agentSecrets(cfg)
@@ -169,6 +172,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
 	prov := NewProvisioner(index, e.source.GitSecrets)
+	if e.stores != nil { // nil in an engine built without NewEngine
+		prov.stores = e.stores
+	}
 	desired, err := index.Resolve(ctx, config.ResolveOptions{
 		Host:      e.source.Host,
 		Secrets:   prov,

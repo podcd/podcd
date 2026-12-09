@@ -1,9 +1,12 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,11 +21,45 @@ type Provisioner struct {
 	agent   *secrets.Resolver
 	targets map[string]config.Doc[config.ExternalSecretSpec] // target Secret name -> ExternalSecret
 	cache   map[string]corev1.Secret
+	// stores keeps each SecretStore's fetcher, and with it a Vault login, beyond one reconcile when the engine shares it.
+	stores *storeCache
+}
+
+// storeCache holds one fetcher per SecretStore, replaced when the store's provider changes.
+type storeCache struct {
+	mu      sync.Mutex
+	entries map[string]storeEntry
+}
+
+type storeEntry struct {
+	provider []byte // the provider as JSON, to tell a changed store
+	fetcher  secretFetcher
+}
+
+func newStoreCache() *storeCache { return &storeCache{entries: map[string]storeEntry{}} }
+
+// fetcher returns the store's fetcher, made anew only when there is none or the provider changed.
+func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, agent *secrets.Resolver) (secretFetcher, error) {
+	spec, err := json.Marshal(provider)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[name]; ok && bytes.Equal(e.provider, spec) {
+		return e.fetcher, nil
+	}
+	f, err := newSecretFetcher(provider, agent)
+	if err != nil {
+		return nil, err
+	}
+	c.entries[name] = storeEntry{provider: spec, fetcher: f}
+	return f, nil
 }
 
 // NewProvisioner indexes ExternalSecrets by target name; agent resolves store credentials.
 func NewProvisioner(index *config.Index, agent *secrets.Resolver) *Provisioner {
-	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}}
+	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}, stores: newStoreCache()}
 	p.AddExternalSecrets(index.ExternalSecrets)
 	return p
 }
@@ -53,7 +90,7 @@ func (p *Provisioner) ProvisionSecret(ctx context.Context, name string) (corev1.
 	if !ok {
 		return corev1.Secret{}, false, fmt.Errorf("references unknown SecretStore %q", es.SecretStoreRef.Name)
 	}
-	fetcher, err := newSecretFetcher(storeDoc.Spec.Provider, p.agent)
+	fetcher, err := p.stores.fetcher(es.SecretStoreRef.Name, storeDoc.Spec.Provider, p.agent)
 	if err != nil {
 		return corev1.Secret{}, false, err
 	}

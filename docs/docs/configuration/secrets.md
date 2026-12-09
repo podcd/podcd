@@ -206,7 +206,7 @@ spec:
         key: secret/prod/db     # all fields become Secret keys
 ```
 
-The agent logs in on first use, again on token expiry or rejection, and caches reads for 30s, so many keys from one path cost one round trip.
+The agent logs in once per SecretStore on first use, again on token expiry or rejection, or when the store's `provider` changes in Git, and keeps the login across reconciles. It caches reads for 30s, so many keys from one path cost one round trip.
 
 ---
 
