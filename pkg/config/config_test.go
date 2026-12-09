@@ -2,12 +2,13 @@ package config
 
 import (
 	"context"
-	"github.com/podcd/podcd/pkg/model"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/podcd/podcd/pkg/model"
 )
 
 // writeTree writes files into a temporary directory and returns its path.
