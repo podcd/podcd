@@ -3,22 +3,9 @@ id: overview
 title: Overview
 ---
 
-```mermaid
-flowchart LR
-  subgraph git["git.yourcompany.com"]
-    repo["your-org/podcd-gitops.git"]
-  end
-  subgraph vm["vm-{dev,prd}"]
-    agent["podcd"]
-    subgraph podman["podman"]
-      app1["app-1"]
-      app2["app-2"]
-    end
-  end
-  agent -- fetch --> repo
-  agent -- reconcile --> app1
-  agent -- reconcile --> app2
-```
+import OverviewDiagram from '@site/src/components/OverviewDiagram';
+
+<OverviewDiagram />
 
 ## Fetch
 
