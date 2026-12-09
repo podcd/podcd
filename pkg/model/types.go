@@ -146,6 +146,10 @@ type Application struct {
 	// HostPaths is every host path the pod reaches: hostPath volumes, mounted or not, and subPaths beneath them.
 	// Runtime-only, for the host's pod policy.
 	HostPaths []HostPath `json:"-"`
+	// Privileged: a container asks for privileged mode. HostPID: the pod shares the host's process
+	// namespace. Runtime-only, for the host's pod policy.
+	Privileged bool `json:"-"`
+	HostPID    bool `json:"-"`
 	// Networks the pod joins. Those with a Network document are also in
 	// ManagedNetworks and referenced through their Quadlet unit; others must already exist.
 	Networks        []string          `json:"networks,omitempty"`

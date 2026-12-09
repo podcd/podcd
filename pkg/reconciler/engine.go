@@ -180,7 +180,7 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
 	// A pod the host's policy refuses is left as it is on the host; the others reconcile.
-	if refused := checkHostPaths(e.cfg, desired.Applications); len(refused) > 0 {
+	if refused := checkPodPolicy(e.cfg, desired.Applications); len(refused) > 0 {
 		if failed == nil {
 			failed = &config.ProvisioningError{Applications: map[string]error{}}
 		}

@@ -188,6 +188,10 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	}
 
 	app.HostPaths = hostPaths(pod, &p)
+	app.HostPID = pod.Spec.HostPID
+	app.Privileged = slices.ContainsFunc(allContainers(pod), func(c corev1.Container) bool {
+		return c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged
+	})
 	// Referenced ConfigMaps and Secrets must exist unless optional.
 	refs := collectRefs(pod)
 	var configMaps []corev1.ConfigMap

@@ -70,3 +70,30 @@ func TestEveryHostPathOfAPodIsListed(t *testing.T) {
 		t.Errorf("a volume mounted only through subPaths is not itself writable: %v %v", app.HostPaths, err)
 	}
 }
+
+// The pod policy needs to know which pods ask for hostPID or a privileged container, init containers too.
+func TestHostPIDAndPrivilegedAreCarriedToThePolicy(t *testing.T) {
+	files := baseFiles()
+	files["apps/api.yaml"] = `
+apiVersion: v1
+kind: Pod
+metadata: {name: api}
+spec:
+  hostPID: true
+  initContainers:
+    - name: prepare
+      image: registry.example.com/api@sha256:aaaa
+      securityContext: {privileged: true}
+  containers:
+    - name: api
+      image: registry.example.com/api@sha256:aaaa
+`
+	app, err := resolveOne(t, files)
+	if err != nil || !app.HostPID || !app.Privileged {
+		t.Errorf("hostPID %v, privileged %v, %v", app.HostPID, app.Privileged, err)
+	}
+	app, err = resolveOne(t, baseFiles())
+	if err != nil || app.HostPID || app.Privileged {
+		t.Errorf("a plain pod: hostPID %v, privileged %v, %v", app.HostPID, app.Privileged, err)
+	}
+}

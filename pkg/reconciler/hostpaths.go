@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -97,8 +98,8 @@ var agentHome = func() (string, error) {
 	return u.HomeDir, nil
 }
 
-// checkHostPaths applies agent.yaml's podPolicy to the host paths pods reach and returns why each refused
-// application is refused.
+// checkPodPolicy applies agent.yaml's podPolicy to what pods reach on the host and returns why each refused
+// application is refused. hostPID and privileged containers need their switch; for host paths:
 //   - A path must lie inside an allowHostPaths folder; with no list every path does.
 //   - A path that is, holds or lies inside one of the agent's own files is refused whatever that list says,
 //     unless allowAgentPaths names it exactly as the pod writes it.
@@ -108,7 +109,7 @@ var agentHome = func() (string, error) {
 // shortcut: checked at reconcile time only. A link made by something other than a pod, or by a pod already
 // running before this policy, is caught at the next reconcile, which refuses the pod's next version but
 // leaves it running; upgrade to a check at container start.
-func checkHostPaths(cfg config.AgentConfig, apps []model.Application) map[string]error {
+func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string]error {
 	refused := map[string]error{}
 	home, err := agentHome()
 	if err != nil {
@@ -143,8 +144,15 @@ func checkHostPaths(cfg config.AgentConfig, apps []model.Application) map[string
 			}
 		}
 	}
+	policy := cmp.Or(cfg.PodPolicy, &config.PodPolicy{})
 	for _, app := range apps {
 		var errs []error
+		if app.HostPID && !policy.AllowHostPID {
+			errs = append(errs, errors.New("hostPID shows the pod every process on the host, the agent's and its environment included. To allow it for every pod on this host, set podPolicy.allowHostPID in agent.yaml"))
+		}
+		if app.Privileged && !policy.AllowPrivileged {
+			errs = append(errs, errors.New("a privileged container is not confined to what the pod mounts. To allow it for every pod on this host, set podPolicy.allowPrivileged in agent.yaml"))
+		}
 		for _, hp := range app.HostPaths {
 			real := realPath(hp.Path)
 			if i := slices.IndexFunc(writable, func(w string) bool { return w != real && within(w, real) }); i >= 0 {

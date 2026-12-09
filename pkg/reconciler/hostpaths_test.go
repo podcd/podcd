@@ -48,7 +48,7 @@ func hostPathFixture(t *testing.T) (config.AgentConfig, string) {
 }
 
 func mount(cfg config.AgentConfig, path string) error {
-	return checkHostPaths(cfg, []model.Application{{Name: "web", HostPaths: []model.HostPath{{Path: path}}}})["web"]
+	return checkPodPolicy(cfg, []model.Application{{Name: "web", HostPaths: []model.HostPath{{Path: path}}}})["web"]
 }
 
 // With no allow-list every host path is open except what reaches the agent: its files, a folder holding
@@ -123,7 +123,7 @@ func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
 	cfg, root := hostPathFixture(t)
 	data, sub := filepath.Join(root, "data"), filepath.Join(root, "data", "sub")
 	check := func(writer, reader []model.HostPath) map[string]error {
-		return checkHostPaths(cfg, []model.Application{{Name: "writer", HostPaths: writer}, {Name: "reader", HostPaths: reader}})
+		return checkPodPolicy(cfg, []model.Application{{Name: "writer", HostPaths: writer}, {Name: "reader", HostPaths: reader}})
 	}
 	rw, ro := []model.HostPath{{Path: data, Writable: true}}, []model.HostPath{{Path: data}}
 	if got := check(rw, []model.HostPath{{Path: sub}}); got["reader"] == nil || !strings.Contains(got["reader"].Error(), "mounts read-write") || got["writer"] != nil {
@@ -145,6 +145,25 @@ func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
 	}
 }
 
+// hostPID and privileged containers reach the agent without a mount; each needs its switch in agent.yaml.
+func TestHostPIDAndPrivilegedNeedTheHostsConsent(t *testing.T) {
+	cfg, _ := hostPathFixture(t)
+	apps := []model.Application{{Name: "pid", HostPID: true}, {Name: "priv", Privileged: true}, {Name: "plain"}}
+	got := checkPodPolicy(cfg, apps)
+	if got["pid"] == nil || !strings.Contains(got["pid"].Error(), "podPolicy.allowHostPID") ||
+		got["priv"] == nil || !strings.Contains(got["priv"].Error(), "podPolicy.allowPrivileged") || got["plain"] != nil {
+		t.Errorf("without consent: %v", got)
+	}
+	cfg.PodPolicy = &config.PodPolicy{AllowHostPID: true}
+	if got := checkPodPolicy(cfg, apps); got["pid"] != nil || got["priv"] == nil {
+		t.Errorf("allowHostPID alone: %v", got)
+	}
+	cfg.PodPolicy = &config.PodPolicy{AllowPrivileged: true}
+	if got := checkPodPolicy(cfg, apps); got["priv"] != nil || got["pid"] == nil {
+		t.Errorf("allowPrivileged alone: %v", got)
+	}
+}
+
 // HOME unset falls back to the user database; with no home to be found at all, host paths cannot be judged,
 // so every pod with one is refused.
 func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {
@@ -159,7 +178,7 @@ func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {
 	if err := mount(cfg, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "home folder is unknown") {
 		t.Errorf("a host path was judged although the agent's home is unknown: %v", err)
 	}
-	if got := checkHostPaths(cfg, []model.Application{{Name: "plain"}}); len(got) != 0 {
+	if got := checkPodPolicy(cfg, []model.Application{{Name: "plain"}}); len(got) != 0 {
 		t.Errorf("a pod without host paths was refused: %v", got)
 	}
 }
