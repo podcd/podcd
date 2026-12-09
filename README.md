@@ -1,9 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="podcd" width="200">
-  </picture>
+  <img src="assets/podcd-mark.svg" alt="podcd" width="120">
 </p>
+
+<h1 align="center">podcd</h1>
 
 <p align="center">A Git-driven reconciler for Linux workloads.</p>
 <p align="center"><a href="https://podcd.github.io/podcd/">Documentation</a></p>
