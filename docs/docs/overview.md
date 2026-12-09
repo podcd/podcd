@@ -67,7 +67,7 @@ The endpoint has no authentication and names the host, the version and every app
 :::
 
 - Containerized agent (`examples/quadlet`): it has its own loopback. Set `metricsAddress: 0.0.0.0:9464` and publish it with `PublishPort=127.0.0.1:9464:9464`.
-- Scraper in a container (e.g. Grafana Alloy deployed by podcd): give its pod `hostNetwork: true` to reach the loopback address. The pod then shares the host's network namespace: it reaches every host port and its own ports open on the host. Use it only for a scraper you trust.
+- Scraper in a container (e.g. Grafana Alloy deployed by podcd): give its pod `hostNetwork: true` to reach the loopback address. The pod then shares the host's network namespace: it reaches every host port and its own ports open on the host. Use it only for a scraper you trust. The host's `podPolicy` must allow it: set `allowHostNetwork: true` in `agent.yaml`.
 
 ```hcl
 prometheus.scrape "podcd" {

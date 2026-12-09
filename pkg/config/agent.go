@@ -49,10 +49,13 @@ type RepoAuth struct {
 
 // PodPolicy is the host's own say over pods from Git; nothing in Git changes it.
 type PodPolicy struct {
-	AllowHostPaths  []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files."`
-	AllowAgentPaths []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access."`
-	AllowHostPID    bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Let pods set hostPID. Such a pod sees every process of the host, the agent's and its environment included."`
-	AllowPrivileged bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Let containers run privileged. With docker that is root on the host; with rootless podman it is every device and no confinement, as the agent's user."`
+	AllowHostPaths    []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files."`
+	AllowAgentPaths   []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access."`
+	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Let pods set hostPID. Such a pod sees every process of the host, the agent's and its environment included."`
+	AllowPrivileged   bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Let containers run privileged. With docker that is root on the host; with rootless podman it is every device and no confinement, as the agent's user."`
+	AllowHostNetwork  bool     `yaml:"allowHostNetwork,omitempty" example:"true" doc:"Let pods set hostNetwork. Such a pod shares the host's network, so it reaches every service listening on the host's loopback."`
+	AllowHostIPC      bool     `yaml:"allowHostIPC,omitempty" example:"true" doc:"Let pods set hostIPC. Such a pod shares the host's shared memory and message queues."`
+	AllowCapabilities []string `yaml:"allowCapabilities,omitempty" example:"[NET_ADMIN]" doc:"Capabilities containers may add beyond the Kubernetes baseline set. SYS_ADMIN, SYS_MODULE or ALL make a docker container root on the host. allowPrivileged allows every capability."`
 }
 
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
@@ -101,7 +104,7 @@ type AgentConfig struct {
 	SecretsDir string `yaml:"secretsDir,omitempty" doc:"Root for relative file: secret references, and the only place file: references written in Git may read."`
 	EnvFile    string `yaml:"envFile" doc:"KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart."`
 
-	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless allowAgentPaths names that path exactly. Nor may a pod mount a path inside a folder some pod mounts read-write, since that pod could swap it for a link to anywhere. hostPID and privileged containers are refused unless allowHostPID or allowPrivileged is set. A refused pod is not applied; the others are."`
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless allowAgentPaths names that path exactly. Nor may a pod mount a path inside a folder some pod mounts read-write, since that pod could swap it for a link to anywhere. hostPID, hostNetwork, hostIPC and privileged containers are refused unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set, and so are capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. A refused pod is not applied; the others are."`
 
 	Prune *bool `yaml:"prune,omitempty" doc:"Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift."`
 
@@ -298,6 +301,11 @@ func (c AgentConfig) Validate() error {
 				}
 			}
 		}
+		for _, c := range c.PodPolicy.AllowCapabilities {
+			if !validCapability(NormalizeCapability(c)) {
+				p.add("podPolicy.allowCapabilities: %q is not a capability name such as NET_ADMIN", c)
+			}
+		}
 	}
 	r := c.Repository
 	if r.URL == "" {
@@ -374,6 +382,15 @@ func (c AgentConfig) Validate() error {
 		}
 	}
 	return p.err()
+}
+
+// NormalizeCapability spells a capability the way the policy compares it: upper case, without CAP_.
+func NormalizeCapability(c string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
+}
+
+func validCapability(c string) bool {
+	return c != "" && !strings.ContainsFunc(c, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' })
 }
 
 // userHome is the home directory the agent's files belong in.

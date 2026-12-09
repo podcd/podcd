@@ -189,6 +189,18 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 
 	app.HostPaths = hostPaths(pod, &p)
 	app.HostPID = pod.Spec.HostPID
+	app.HostNetwork = pod.Spec.HostNetwork
+	app.HostIPC = pod.Spec.HostIPC
+	for _, c := range allContainers(pod) {
+		if sc := c.SecurityContext; sc != nil && sc.Capabilities != nil {
+			for _, cap := range sc.Capabilities.Add {
+				if n := NormalizeCapability(string(cap)); !slices.Contains(app.Capabilities, n) {
+					app.Capabilities = append(app.Capabilities, n)
+				}
+			}
+		}
+	}
+	slices.Sort(app.Capabilities)
 	app.Privileged = slices.ContainsFunc(allContainers(pod), func(c corev1.Container) bool {
 		return c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged
 	})

@@ -97,3 +97,28 @@ spec:
 		t.Errorf("a plain pod: hostPID %v, privileged %v, %v", app.HostPID, app.Privileged, err)
 	}
 }
+
+// hostNetwork, hostIPC and added capabilities reach the policy, capabilities upper case, without CAP_, once each.
+func TestHostNamespacesAndCapabilitiesAreCarriedToThePolicy(t *testing.T) {
+	files := baseFiles()
+	files["apps/api.yaml"] = `
+apiVersion: v1
+kind: Pod
+metadata: {name: api}
+spec:
+  hostNetwork: true
+  hostIPC: true
+  initContainers:
+    - name: prepare
+      image: registry.example.com/api@sha256:aaaa
+      securityContext: {capabilities: {add: [cap_sys_admin]}}
+  containers:
+    - name: api
+      image: registry.example.com/api@sha256:aaaa
+      securityContext: {capabilities: {add: [NET_ADMIN, SYS_ADMIN], drop: [ALL]}}
+`
+	app, err := resolveOne(t, files)
+	if err != nil || !app.HostNetwork || !app.HostIPC || !slices.Equal(app.Capabilities, []string{"NET_ADMIN", "SYS_ADMIN"}) {
+		t.Errorf("hostNetwork %v, hostIPC %v, capabilities %v, %v", app.HostNetwork, app.HostIPC, app.Capabilities, err)
+	}
+}

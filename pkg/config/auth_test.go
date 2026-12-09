@@ -142,3 +142,14 @@ func TestPodPolicyPaths(t *testing.T) {
 		}
 	}
 }
+
+// allowCapabilities takes names with or without CAP_, any case; anything else is refused.
+func TestPodPolicyCapabilities(t *testing.T) {
+	head := "host: h\nenvFile: /etc/podcd/agent.env\nrepository: {url: https://git.example.com/infra.git}\n"
+	if _, err := loadAgent(t, head+"podPolicy:\n  allowCapabilities: [NET_ADMIN, cap_sys_time]\n"); err != nil {
+		t.Errorf("valid capabilities: %v", err)
+	}
+	if _, err := loadAgent(t, head+"podPolicy:\n  allowCapabilities: [\"NET ADMIN\"]\n"); err == nil || !strings.Contains(err.Error(), "not a capability name") {
+		t.Errorf("invalid capability: %v", err)
+	}
+}

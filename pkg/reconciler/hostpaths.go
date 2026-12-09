@@ -99,7 +99,8 @@ var agentHome = func() (string, error) {
 }
 
 // checkPodPolicy applies agent.yaml's podPolicy to what pods reach on the host and returns why each refused
-// application is refused. hostPID and privileged containers need their switch; for host paths:
+// application is refused. hostPID, hostNetwork, hostIPC, privileged containers and
+// capabilities beyond the baseline need their switch; for host paths:
 //   - A path must lie inside an allowHostPaths folder; with no list every path does.
 //   - A path that is, holds or lies inside one of the agent's own files is refused whatever that list says,
 //     unless allowAgentPaths names it exactly as the pod writes it.
@@ -153,6 +154,15 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		if app.Privileged && !policy.AllowPrivileged {
 			errs = append(errs, errors.New("a privileged container is not confined to what the pod mounts. To allow it for every pod on this host, set podPolicy.allowPrivileged in agent.yaml"))
 		}
+		if app.HostNetwork && !policy.AllowHostNetwork {
+			errs = append(errs, errors.New("hostNetwork puts the pod on the host's network, where it reaches every service listening on the host's loopback. To allow it for every pod on this host, set podPolicy.allowHostNetwork in agent.yaml"))
+		}
+		if app.HostIPC && !policy.AllowHostIPC {
+			errs = append(errs, errors.New("hostIPC shares the host's shared memory and message queues with the pod. To allow it for every pod on this host, set podPolicy.allowHostIPC in agent.yaml"))
+		}
+		if extra := extraCapabilities(app.Capabilities, policy); len(extra) > 0 {
+			errs = append(errs, fmt.Errorf("the pod adds capabilities %s, beyond the Kubernetes baseline set; with docker, SYS_ADMIN, SYS_MODULE or ALL are root on the host. To allow them for every pod on this host, list them in podPolicy.allowCapabilities in agent.yaml", strings.Join(extra, ", ")))
+		}
 		for _, hp := range app.HostPaths {
 			real := realPath(hp.Path)
 			if i := slices.IndexFunc(writable, func(w string) bool { return w != real && within(w, real) }); i >= 0 {
@@ -175,4 +185,25 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		}
 	}
 	return refused
+}
+
+// baselineCapabilities may be added without consent: the Kubernetes baseline Pod Security Standard,
+// which the runtimes grant by default or nearly so.
+var baselineCapabilities = []string{"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD",
+	"NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"}
+
+// extraCapabilities lists the added capabilities the policy does not allow; allowPrivileged allows them all.
+func extraCapabilities(caps []string, policy *config.PodPolicy) []string {
+	if policy.AllowPrivileged {
+		return nil
+	}
+	var extra []string
+	for _, c := range caps {
+		allowed := slices.Contains(baselineCapabilities, c) ||
+			slices.ContainsFunc(policy.AllowCapabilities, func(a string) bool { return config.NormalizeCapability(a) == c })
+		if !allowed {
+			extra = append(extra, c)
+		}
+	}
+	return extra
 }

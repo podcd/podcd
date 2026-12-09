@@ -150,6 +150,10 @@ type Application struct {
 	// namespace. Runtime-only, for the host's pod policy.
 	Privileged bool `json:"-"`
 	HostPID    bool `json:"-"`
+	// HostNetwork, HostIPC and the capabilities containers add: runtime-only, for the host's pod policy.
+	HostNetwork  bool     `json:"-"`
+	HostIPC      bool     `json:"-"`
+	Capabilities []string `json:"-"`
 	// Networks the pod joins. Those with a Network document are also in
 	// ManagedNetworks and referenced through their Quadlet unit; others must already exist.
 	Networks        []string          `json:"networks,omitempty"`

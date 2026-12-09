@@ -164,6 +164,31 @@ func TestHostPIDAndPrivilegedNeedTheHostsConsent(t *testing.T) {
 	}
 }
 
+// hostNetwork, hostIPC and capabilities beyond the baseline each need their switch; allowPrivileged covers every capability.
+func TestHostNamespacesAndCapabilitiesNeedTheHostsConsent(t *testing.T) {
+	cfg, _ := hostPathFixture(t)
+	apps := []model.Application{{Name: "net", HostNetwork: true}, {Name: "ipc", HostIPC: true},
+		{Name: "caps", Capabilities: []string{"NET_ADMIN", "SYS_MODULE"}}, {Name: "baseline", Capabilities: []string{"NET_BIND_SERVICE", "CHOWN"}}}
+	got := checkPodPolicy(cfg, apps)
+	for app, want := range map[string]string{"net": "podPolicy.allowHostNetwork", "ipc": "podPolicy.allowHostIPC", "caps": "NET_ADMIN, SYS_MODULE"} {
+		if got[app] == nil || !strings.Contains(got[app].Error(), want) {
+			t.Errorf("%s without consent: %v", app, got[app])
+		}
+	}
+	if got["baseline"] != nil {
+		t.Errorf("baseline capabilities refused: %v", got["baseline"])
+	}
+	cfg.PodPolicy = &config.PodPolicy{AllowHostNetwork: true, AllowHostIPC: true, AllowCapabilities: []string{"cap_net_admin"}}
+	got = checkPodPolicy(cfg, apps)
+	if got["net"] != nil || got["ipc"] != nil || got["caps"] == nil || !strings.Contains(got["caps"].Error(), "SYS_MODULE") || strings.Contains(got["caps"].Error(), "NET_ADMIN") {
+		t.Errorf("with consent: %v", got)
+	}
+	cfg.PodPolicy = &config.PodPolicy{AllowPrivileged: true}
+	if got := checkPodPolicy(cfg, apps); got["caps"] != nil {
+		t.Errorf("allowPrivileged does not cover capabilities: %v", got["caps"])
+	}
+}
+
 // HOME unset falls back to the user database; with no home to be found at all, host paths cannot be judged,
 // so every pod with one is refused.
 func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {

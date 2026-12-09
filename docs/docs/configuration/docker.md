@@ -24,6 +24,7 @@ Each `Pod` becomes a Compose project `podcd-<app>` emulating a podman pod:
 - Init containers run first, in order, as services the workload `depends_on` having completed successfully.
 - The pod's `restartPolicy` becomes Compose's `restart:`; Docker brings the containers back after a daemon restart or a reboot on its own.
 - `hostNetwork: true` puts the infra container, and so the pod, on the host's network; ports are then not published.
+- `hostPID: true` and `hostIPC: true` share the host's process and IPC namespaces with every container of the pod (`pid: host`, `ipc: host`).
 - `livenessProbe` becomes the container's healthcheck (exec as is; httpGet needs `curl` in the image, tcpSocket needs `nc`). `resources.limits` become memory and CPU limits, `securityContext` the user, capabilities and read-only root, `terminationGracePeriodSeconds` the stop timeout.
 
 Containers are named `<app>-<container>`; `docker logs`, `docker compose -p`
@@ -59,7 +60,6 @@ These are accepted and ignored:
 |---|---|
 | `startupProbe`, `readinessProbe` | Docker has one healthcheck per container over the `livenessProbe`. |
 | `hostAliases`, `dnsConfig` | No per-container `/etc/hosts` or resolver settings are written. |
-| `hostPID`, `hostIPC` | Host namespaces are not shared. |
 | `lifecycle` | No postStart or preStop hooks. |
 | `resources.requests` | Only limits map to Docker; requests are a scheduler's concern. |
 | `securityContext.fsGroup` (pod level) | Mounted files keep the agent user's ownership. |
