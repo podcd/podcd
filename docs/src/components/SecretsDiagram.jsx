@@ -26,8 +26,8 @@ export default function SecretsDiagram() {
         <rect x="32" y="264" width="208" height="34" rx="2" className="dg-box" />
         <text x="48" y="286" className="dg-name">secret/app/db</text>
 
-        <path d="M136 180 V264" className="dg-line dg-dash" markerEnd="url(#secrets-arrow)" />
-        <text x="144" y="214" className="dg-label">points to</text>
+        <path d="M204 180 V264" className="dg-line dg-dash" markerEnd="url(#secrets-arrow)" />
+        <text x="212" y="214" className="dg-label">points to</text>
 
         <rect x="318" y="28" width="460" height="286" rx="2" className="dg-frame" />
         <rect x="310" y="20" width="460" height="286" rx="2" className="dg-frame dg-front" />
