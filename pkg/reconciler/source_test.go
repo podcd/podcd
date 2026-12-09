@@ -91,3 +91,21 @@ func TestLoadIndexWaitsForTheCheckoutLock(t *testing.T) {
 		t.Fatalf("after release: %v", err)
 	}
 }
+
+// A lock that cannot be taken at all (not held by anyone) is reported at once, not waited for.
+func TestLoadIndexReportsALockItCannotTake(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a directory made read-only so the lock cannot be created
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restored for cleanup
+	s := &Source{LockPath: filepath.Join(dir, "repos", ".lock")}
+	started := time.Now()
+	_, _, _, _, err := s.LoadIndex(context.Background())
+	if err == nil {
+		t.Skip("the directory is writable anyway (running as root?)")
+	}
+	if strings.Contains(err.Error(), "waiting for lock") || time.Since(started) > time.Second {
+		t.Fatalf("waited for a lock nobody holds: %v", err)
+	}
+}

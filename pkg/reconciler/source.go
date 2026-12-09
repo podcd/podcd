@@ -56,7 +56,7 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 	values := config.Values{}
 	if s.LockPath != "" {
 		lock, err := Acquire(s.LockPath)
-		if err != nil {
+		if errors.Is(err, ErrLockHeld) {
 			// Another podcd is fetching or reading; wait, but not past one git timeout, and say so.
 			s.logger().Warn("waiting for another podcd to finish with the checkout", "lock", s.LockPath)
 			waitCtx, cancel := context.WithTimeout(ctx, checkoutLockWait)
@@ -65,6 +65,8 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 			if err != nil {
 				return nil, nil, revisions, offline, err
 			}
+		} else if err != nil {
+			return nil, nil, revisions, offline, err
 		}
 		defer func() { _ = lock.Release() }() // closing drops the flock even if unlocking failed
 	}
