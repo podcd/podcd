@@ -181,7 +181,7 @@ spec:
     - {name: p, projected: {sources: [{secret: {name: db}}]}}
 `
 	}
-	ix := loadIndex(t, map[string]string{
+	ix := loadIndex(t, map[string]string{ //nolint:gosec // test fixture, not a credential
 		"host.yaml":   "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [api, web]}\n",
 		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {k: x}\n",
 		"api.yaml":    pod("api"),
