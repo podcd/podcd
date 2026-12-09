@@ -1,10 +1,10 @@
-// Secrets: an ExternalSecret in Git names a value in Vault; the agent reads it and plays the Secret with the pod. Colours come from the site's CSS roles.
+// Secrets: a SecretStore points to Vault, an ExternalSecret names the key; the agent reads it and plays the Secret with the pod. Colours come from the site's CSS roles.
 export default function SecretsDiagram() {
   return (
     <figure className="diagram">
       <svg viewBox="0 0 800 330" role="img" aria-labelledby="secrets-title">
         <title id="secrets-title">
-          An ExternalSecret in Git names a value in Vault. The podcd agent fetches Git, reads the value from Vault, and podman runs the pod with the resulting Secret.
+          A SecretStore in Git points to the Vault server; an ExternalSecret names the key. The podcd agent fetches Git, reads the value from Vault, and podman runs the pod with the resulting Secret.
         </title>
         <defs>
           <marker id="secrets-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto">
@@ -14,20 +14,22 @@ export default function SecretsDiagram() {
 
         <rect x="16" y="20" width="240" height="176" rx="2" className="dg-frame" />
         <text x="32" y="44" className="dg-label">your-org/podcd-gitops.git</text>
-        <rect x="32" y="58" width="208" height="34" rx="2" className="dg-box" />
-        <text x="48" y="80" className="dg-name">kind: Pod</text>
-        <rect x="32" y="102" width="208" height="34" rx="2" className="dg-box dg-agent" />
-        <text x="48" y="124" className="dg-name">kind: ExternalSecret</text>
-        <rect x="32" y="146" width="208" height="34" rx="2" className="dg-box" />
-        <text x="48" y="168" className="dg-name">kind: SecretStore</text>
+        <rect x="44" y="58" width="196" height="34" rx="2" className="dg-box" />
+        <text x="58" y="80" className="dg-name">kind: Pod</text>
+        <rect x="44" y="102" width="196" height="34" rx="2" className="dg-box" />
+        <text x="58" y="124" className="dg-name">kind: SecretStore</text>
+        <rect x="44" y="146" width="196" height="34" rx="2" className="dg-box dg-agent" />
+        <text x="58" y="168" className="dg-name">kind: ExternalSecret</text>
 
         <rect x="16" y="226" width="240" height="88" rx="2" className="dg-frame" />
-        <text x="32" y="250" className="dg-label">vault.yourcompany.com</text>
-        <rect x="32" y="264" width="208" height="34" rx="2" className="dg-box" />
-        <text x="48" y="286" className="dg-name">secret/app/db</text>
+        <text x="44" y="250" className="dg-label">vault.yourcompany.com</text>
+        <rect x="44" y="264" width="196" height="34" rx="2" className="dg-box" />
+        <text x="58" y="286" className="dg-name">secret/app/db</text>
 
+        <path d="M44 119 H28 V226" className="dg-line dg-dash" markerEnd="url(#secrets-arrow)" />
+        <text x="36" y="214" className="dg-label">server</text>
         <path d="M204 180 V264" className="dg-line dg-dash" markerEnd="url(#secrets-arrow)" />
-        <text x="212" y="214" className="dg-label">points to</text>
+        <text x="212" y="214" className="dg-label">key</text>
 
         <rect x="318" y="28" width="460" height="286" rx="2" className="dg-frame" />
         <rect x="310" y="20" width="460" height="286" rx="2" className="dg-frame dg-front" />
