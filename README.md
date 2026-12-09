@@ -7,11 +7,23 @@
 <p align="center">A Git-driven reconciler for Linux workloads.</p>
 <p align="center"><a href="https://podcd.github.io/podcd/">Documentation</a></p>
 
-podcd reconciles a Linux host to match Git: pods, the networks they join, and the secrets they read. A local agent compiles the repository for its host; Quadlet and systemd run the containers. Hosts without podman can use [Docker](https://podcd.github.io/podcd/configuration/docker) instead.
+An agent on each host compiles the Git repository for that host and runs its pods, networks and secrets with Quadlet and systemd, or [Docker](https://podcd.github.io/podcd/configuration/docker). No control plane.
 
-## Quick Start
+## Try it
 
-Install the binary.
+Run the demo on a Linux host:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
+  --repo-url https://github.com/podcd/podcd.git --repo-path examples --host local
+podcd status
+```
+
+Details and teardown: [Demo deploy](https://podcd.github.io/podcd/installation#demo-deploy).
+
+## Install
+
+Install the binary:
 
 ```bash
 V=$(curl -fsSLI https://github.com/podcd/podcd/releases/latest \
@@ -28,7 +40,7 @@ sha256sum -c "podcd_${V}_linux_${A}.tar.gz.sha256" &&
   sudo install -m 0755 podcd /usr/local/bin/podcd
 ```
 
-Configure, install and start the agent:
+Point the agent at your repository and start it:
 
 ```bash
 podcd config create --repo-url <repo> --revision main   # --host defaults to the hostname
@@ -37,11 +49,16 @@ systemctl --user daemon-reload && systemctl --user enable --now podcd-agent.serv
 podcd logs
 ```
 
-Repository setup: [model](https://podcd.github.io/podcd/configuration/model), [templating](https://podcd.github.io/podcd/configuration/values), [secrets](https://podcd.github.io/podcd/configuration/secrets). All commands: [CLI reference](https://podcd.github.io/podcd/reference/cli).
+## Docs
+
+- [Overview](https://podcd.github.io/podcd/overview): how podcd works
+- [Installation](https://podcd.github.io/podcd/installation): binary, demo, production deploy
+- [Configuration](https://podcd.github.io/podcd/configuration/agent): `agent.yaml` and the documents in Git
+- [CLI](https://podcd.github.io/podcd/reference/cli): every command
 
 ## Security
 
-Report security issues through [GitHub's private vulnerability reporting](https://github.com/podcd/podcd/security/advisories/new).
+Report issues privately: [GitHub vulnerability reporting](https://github.com/podcd/podcd/security/advisories/new).
 
 ## Contributing
 
