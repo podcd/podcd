@@ -467,6 +467,26 @@ func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
 	}
 }
 
+// A token in the URL never reaches an error, from the clone's command line or from git's own output.
+func TestATokenInTheURLStaysOutOfErrors(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close() // nothing listens: the clone fails at once
+	for _, userinfo := range []string{"s3cret", "user:s3cret"} {
+		repo := New("infra", "http://"+userinfo+"@"+addr+"/infra.git", "main", "", t.TempDir())
+		_, err := repo.Sync(context.Background())
+		if !errors.Is(err, ErrOffline) || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "http://***@"+addr) {
+			t.Fatalf("want offline with the URL redacted, got %v", err)
+		}
+	}
+}
+
 // #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
 func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	ctx := context.Background()

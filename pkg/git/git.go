@@ -147,8 +147,17 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("%s: interrupted: %w", what, ctx.Err())
 	}
-	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrOffline, what, redacted{err})
 }
+
+// userinfoRE matches the user and token of a URL.
+var userinfoRE = regexp.MustCompile(`://[^/@\s]+@`)
+
+// redacted hides any URL's user and token in an error's text, as git's command line and output carry them.
+type redacted struct{ err error }
+
+func (e redacted) Error() string { return userinfoRE.ReplaceAllString(e.err.Error(), "://***@") }
+func (e redacted) Unwrap() error { return e.err }
 
 // recover undoes what a killed run left: a checkout moved aside mid-swap, a half clone, git lock files.
 // Callers hold the checkout lock, so no other git runs in Dir.
