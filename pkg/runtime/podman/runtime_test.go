@@ -299,7 +299,7 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	}
 
 	r, f := newRuntime(t, nil)
-	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		writeUnit(t, r, app(name), true)
 	}
 	f.respond = func(bin string, args []string) (string, error) {
@@ -309,7 +309,8 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 				"Id=podcd-f.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=7\n\n" +
 				"Id=podcd-g.service\nActiveState=activating\nSubState=start\nLoadState=loaded\nNRestarts=3\n\n" +
 				"Id=podcd-c.service\nActiveState=failed\nLoadState=loaded\n\n" +
-				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n", nil
+				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n\n" +
+				"Id=podcd-h.service\nActiveState=deactivating\nSubState=stop-sigterm\nLoadState=loaded\nNRestarts=4\n", nil
 			// e is absent from the answer entirely
 		}
 		return "[]", nil
@@ -321,7 +322,7 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	want := map[string]model.UnitState{
 		"a": model.UnitActive, "b": model.UnitActivating, "c": model.UnitFailed,
 		"d": model.UnitState("deactivating"), "e": model.UnitMissing,
-		"f": model.UnitRestarting, "g": model.UnitRestarting, // waiting to restart, and the restart's own start
+		"f": model.UnitRestarting, "g": model.UnitRestarting, "h": model.UnitRestarting, // waiting to restart, the restart's own start, its stop
 	}
 	for name, w := range want {
 		if got := st.Apps[name].UnitState; got != w {

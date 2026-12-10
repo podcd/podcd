@@ -52,8 +52,6 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool { return c.net == "subnet" }, `(api|cache) ran before the pass and is down after it \(apply network front\)`},
 	{"docker reports a crash-looping container as inactive: podcd restarts it every pass",
 		func(c mxCell) bool { return c.rt == "docker" && (c.host == "crash-loop" || c.out == "exits") }, `repeats \[restart api\]`},
-	{"podman: a crash-looping unit caught deactivating between attempts is restarted every pass",
-		func(c mxCell) bool { return c.host == "crash-loop-deactivating" }, `repeats \[restart api\]`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",
@@ -330,8 +328,7 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 	case "stopped":
 		install(v1, false)
 	case "crash-loop", "crash-loop-deactivating":
-		h.crashes[v1.SpecHash()] = true
-		h.deactivating = c.host == "crash-loop-deactivating" // caught between two attempts
+		h.crashes[v1.SpecHash()] = true // deactivating: caught between two attempts, a state the fake's Inspect maps as podman.go does
 		install(v1, true)
 	case "unit-gone":
 		a := install(v1, true)

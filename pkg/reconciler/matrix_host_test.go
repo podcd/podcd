@@ -22,11 +22,9 @@ import (
 // Requires= stops the pods of a network whose service stops, an apply stops, writes, starts and rolls back.
 type mxHost struct {
 	docker bool
-	// deactivating: podman shows a crash-looping unit as deactivating, caught between two attempts.
-	deactivating bool
-	rend         *renderer.Renderer
-	apps         map[string]*mxApp
-	nets         map[string]*mxNet
+	rend   *renderer.Renderer
+	apps   map[string]*mxApp
+	nets   map[string]*mxNet
 
 	outcome  map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
 	crashes  map[string]bool   // by spec hash: the version crash-loops once started
@@ -221,9 +219,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			case c.orphan:
 			case c.state == "running":
 				cur.UnitState = model.UnitActive
-			case c.state == "restarting" && h.deactivating:
-				cur.UnitState, cur.UnitRestarts = model.UnitState("deactivating"), 3 // as podman.go's unitStateOf passes it on
-			case c.state == "restarting":
+			case c.state == "restarting": // deactivating between two attempts too, as podman.go's unitStateOf maps it
 				cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
 			}
 		}

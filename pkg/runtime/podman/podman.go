@@ -366,8 +366,10 @@ func unitStateOf(props map[string]string) model.UnitState {
 		return model.UnitMissing
 	case props["ActiveState"] == "active":
 		return model.UnitActive
-	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)):
-		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try.
+	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)),
+		props["ActiveState"] == "deactivating" && restarted(props):
+		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try,
+		// a stop the end of the last one.
 		return model.UnitRestarting
 	case props["ActiveState"] == "activating":
 		return model.UnitActivating
