@@ -432,9 +432,15 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, degraded map[string]bool) ([]model.Action, error) {
-	var applied []model.Action
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, degraded map[string]bool) (applied []model.Action, err error) {
 	rev := desired.RevisionString()
+	// Rollbacks of degraded applications tried once more (podcd reconcile, degradedRetryInterval): each is tried.
+	var retried []error
+	defer func() {
+		if len(retried) > 0 {
+			err = errors.Join(append(retried, err)...)
+		}
+	}()
 
 	for _, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
@@ -470,6 +476,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			for _, d := range action.Details {
 				e.log.Debug("change", "app", action.App, "detail", d)
 			}
+			retry := Degraded(st.Applications[action.App], e.cfg.RetryLimit)
 			if err := e.rt.Apply(ctx, *action.Application); err != nil {
 				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt.
 				if errors.Is(err, runtime.ErrRolledBack) && ctx.Err() == nil {
@@ -478,6 +485,10 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 					e.log.Warn("update failed, previous version back", "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)
 					if n == e.cfg.RetryLimit+1 {
 						e.log.Warn(degradedMessage(action.App, hash, n))
+					}
+					if retry {
+						retried = append(retried, fmt.Errorf("applying %s: %w", action.App, err))
+						continue
 					}
 				}
 				return applied, fmt.Errorf("applying %s: %w", action.App, err)

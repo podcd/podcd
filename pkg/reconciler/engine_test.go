@@ -623,6 +623,20 @@ func TestACancelledApplyIsNoAttempt(t *testing.T) {
 	}
 }
 
+// podcd reconcile tries every degraded application once more, not only up to the first rollback.
+func TestAManualReconcileRetriesEveryDegradedApplication(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, twoApps)
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // api degraded
+	_, _ = e.Reconcile(context.Background(), Options{}) // web degraded
+	_, err := e.Reconcile(context.Background(), Options{Manual: true})
+	if rt.tried != 4 || err == nil || !strings.Contains(err.Error(), "applying api") || !strings.Contains(err.Error(), "applying web") {
+		t.Fatalf("applies tried %d, %v; want both tried once more and both failures reported", rt.tried, err)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
