@@ -371,6 +371,19 @@ func adoptionConflict(a model.ActualApp) error {
 	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
 }
 
+// heldNetworks maps the networks of Git left as they are to why.
+func heldNetworks(err error) map[string]string {
+	var failed *config.ProvisioningError
+	if !errors.As(err, &failed) {
+		return nil
+	}
+	out := map[string]string{}
+	for n, why := range failed.Networks {
+		out[n] = why.Error()
+	}
+	return out
+}
+
 func foreignUnit(path string) error {
 	return fmt.Errorf("unit %s exists but is not managed by podcd; remove it by hand or restore its podcd header before reconciling", path)
 }
@@ -403,7 +416,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		e.log.Warn("local state could not be read", "error", err)
 	}
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false), Held: heldNetworks(resolveErr)})
 	if err != nil {
 		return res, err
 	}
@@ -457,7 +470,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	for _, app := range slices.Sorted(maps.Keys(degraded)) {
 		e.logDegraded(app, *st.Applications[app].OutOfSync)
 	}
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded, Held: heldNetworks(resolveErr)})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err

@@ -685,6 +685,12 @@ func (r *mxRun) checkVisible() {
 		r.violate("inv8: api is refused in host state %s, but the error does not say %q: %s", r.c.host, mxRefusal[r.c.host], firstLine(r.lastErr))
 	}
 	res, _ := r.e.Plan(context.Background())
+	for _, n := range r.desired.Networks {
+		if regexp.MustCompile(`(?m)^network "`+n.Name+`" `).MatchString(r.lastErr) &&
+			!slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool { return x.Kind == model.KindNetwork && x.App == n.Name && strings.HasPrefix(x.Reason, "held: ") }) {
+			r.violate("inv8: network %s is held, but the plan does not say so", n.Name)
+		}
+	}
 	if r.c.host == "extraneous" {
 		old, keep := r.h.apps["old"], r.c.git == "delete-keep"
 		switch {

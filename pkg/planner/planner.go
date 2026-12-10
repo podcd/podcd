@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,9 @@ type Options struct {
 	// Degraded applications keep the version on disk: no update to Git's version, but a restart of the one on disk.
 	// The value says why, for the plan.
 	Degraded map[string]string
+	// Held networks are left as they are: a change Git asks for would stop or remove what podcd may not touch. The value
+	// says why, for the plan.
+	Held map[string]string
 }
 
 // Build computes the plan that would make actual match desired.
@@ -190,10 +194,13 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		}
 	}
 
+	for _, name := range slices.Sorted(maps.Keys(opts.Held)) {
+		plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, Kind: model.KindNetwork, App: name, Reason: "held: " + opts.Held[name]})
+	}
 	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || cur.Conflict != "" || UsedBy(name, actual, opts.Protected) || UsedBy(name, actual, opts.Degraded) {
+		if seen[name] || opts.Held[name] != "" || !cur.Managed || cur.Conflict != "" || UsedBy(name, actual, opts.Protected) || UsedBy(name, actual, opts.Degraded) {
 			continue
 		}
 		if !opts.Prune {

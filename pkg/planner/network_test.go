@@ -300,3 +300,16 @@ func TestADegradedApplicationWithoutItsFilesIsUpdated(t *testing.T) {
 		}
 	}
 }
+
+// A held network is planned as held, with why: never as one Git no longer needs.
+func TestAHeldNetworkIsPlannedAsHeld(t *testing.T) {
+	cur := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true, UnitState: model.UnitActive}
+	actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": cur}}
+	p, err := Build(model.DesiredState{}, actual, rend(), Options{Held: map[string]string{"front": "network \"front\" must be recreated, but refused or foreign application old uses it"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || !strings.HasPrefix(p.Actions[0].Reason, "held: network \"front\" must be recreated") {
+		t.Fatalf("want front held, with why, got %+v", p.Actions)
+	}
+}
