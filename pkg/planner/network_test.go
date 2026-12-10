@@ -160,6 +160,19 @@ func TestNetworkOfAProtectedApplicationIsKept(t *testing.T) {
 	}
 }
 
+// A network a degraded application's version on disk joins is kept: that version still runs on it.
+func TestNetworkOfADegradedApplicationIsKept(t *testing.T) {
+	n := network("backend", "")
+	act := withNetworks(actual(running(t, appOn("api", "backend"))), existing(t, n))
+	p, err := Build(desired(app("api", "img@sha256:b")), act, rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(summary(p), " "); got != "" {
+		t.Fatalf("want nothing removed, got %q", got)
+	}
+}
+
 func TestUnmanagedNetworkUnitIsRefused(t *testing.T) {
 	d := desired(appOn("api", "backend"))
 	d.Networks = []model.Network{network("backend", "")}

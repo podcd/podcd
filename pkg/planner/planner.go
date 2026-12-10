@@ -155,10 +155,10 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		}
 	}
 
-	// Managed networks no longer needed, unless a protected application still uses one.
+	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || cur.Conflict != "" || usedByProtected(name, actual, opts.Protected) {
+		if seen[name] || !cur.Managed || cur.Conflict != "" || usedBy(name, actual, opts.Protected) || usedBy(name, actual, opts.Degraded) {
 			continue
 		}
 		if !opts.Prune {
@@ -209,10 +209,10 @@ func onDiskNetworks(unit []byte) []string {
 	return names
 }
 
-// usedByProtected reports whether a protected application's on-disk unit names this network.
-func usedByProtected(network string, actual model.ActualState, protected map[string]bool) bool {
+// usedBy reports whether the on-disk unit of one of these applications names this network.
+func usedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
 	ref := "Network=" + renderer.NetworkFileName(network)
-	for app := range protected {
+	for app := range apps {
 		for _, line := range strings.Split(string(actual.Apps[app].UnitContent), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true
