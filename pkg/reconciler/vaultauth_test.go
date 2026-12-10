@@ -1,8 +1,10 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -83,9 +85,14 @@ func TestAnUnreachableVaultKeepsTheCommitOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.source.TokenRefs = map[string]string{"infra": "vault:secret/demo/db/password"}
+	var logs bytes.Buffer
+	e.source.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	_, _, after, offline, err := e.source.LoadIndex(ctx)
 	if err != nil || !slices.Equal(offline, []string{"infra"}) || after["infra"] != before["infra"] {
 		t.Fatalf("want the commit on disk, offline: %v %v %v", err, offline, after)
+	}
+	if !strings.Contains(logs.String(), `msg="vault unreachable for the git credentials`) || strings.Contains(logs.String(), "git remote unreachable") {
+		t.Errorf("a Vault outage must not read as an unreachable git remote:\n%s", logs.String())
 	}
 
 	_, refusing := newFakeVault(t)

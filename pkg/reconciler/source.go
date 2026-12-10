@@ -88,7 +88,7 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 			if sha, _ = repo.Head(ctx); sha == "" {
 				return nil, nil, revisions, offline, err
 			}
-			err = fmt.Errorf("%w: %w", git.ErrOffline, err)
+			err = fmt.Errorf("git credentials: %w", err)
 		default:
 			return nil, nil, revisions, offline, err
 		}
@@ -98,10 +98,13 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 				delete(s.offline, repo.Name)
 				s.logger().Info("git remote reachable again", "repo", repo.Name, "revision", sha)
 			}
-		case errors.Is(err, git.ErrOffline) && sha != "":
+		case (errors.Is(err, git.ErrOffline) || errors.Is(err, secrets.ErrUnreachable)) && sha != "":
 			offline = append(offline, repo.Name)
 			// Warn once per outage; every pass after that is debug.
-			const msg = "git remote unreachable, using the commit already on disk"
+			msg := "git remote unreachable, using the commit already on disk"
+			if errors.Is(err, secrets.ErrUnreachable) {
+				msg = "vault unreachable for the git credentials, using the commit already on disk"
+			}
 			args := []any{"repo", repo.Name, "revision", sha, "error", err}
 			if s.offline[repo.Name] {
 				s.logger().Debug(msg, args...)
