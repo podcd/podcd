@@ -239,17 +239,22 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	return data, nil
 }
 
-// tokenValid asks Vault whether the current token is still alive. The caller holds the mutex.
+// tokenValid asks Vault whether the current token is still alive. Only a refusal counts as no: without an
+// answer (a network error, a 5xx, a 429) the token is kept, since logging in again would abandon a live one.
+// The caller holds the mutex.
 func (v *VaultProvider) tokenValid(ctx context.Context) bool {
 	if v.token == "" {
 		return false
 	}
 	_, status, err := v.do(ctx, http.MethodGet, v.opts.Address+"/v1/auth/token/lookup-self", nil)
-	if err == nil && status == http.StatusOK {
+	switch {
+	case err == nil && status == http.StatusOK:
 		v.canLookup = true
 		return true
+	case err == nil && (status == http.StatusForbidden || status == http.StatusUnauthorized):
+		return false
 	}
-	return false
+	return true
 }
 
 // readOnce performs one authenticated read. The caller holds the mutex.

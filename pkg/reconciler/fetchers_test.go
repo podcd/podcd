@@ -40,6 +40,7 @@ type fakeVault struct {
 	// noDefaultPolicy: tokens may not look themselves up, as with token_no_default_policy.
 	noDefaultPolicy bool
 	revokeDelay     time.Duration // how long revoke-self takes to answer
+	lookupDown      atomic.Bool   // lookup-self answers 503
 	// revoked are AppRole tokens Vault no longer knows; granted makes secret/demo/denied readable.
 	mu      sync.Mutex
 	revoked map[string]bool
@@ -79,7 +80,10 @@ func (f *fakeVault) serve(t *testing.T) string {
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": approleToken(n), "lease_duration": 3600}})
 	})
 	mux.HandleFunc("GET /v1/auth/token/lookup-self", func(w http.ResponseWriter, r *http.Request) {
-		if f.noDefaultPolicy || !f.valid(r.Header.Get("X-Vault-Token")) {
+		switch {
+		case f.lookupDown.Load():
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case f.noDefaultPolicy || !f.valid(r.Header.Get("X-Vault-Token")):
 			w.WriteHeader(http.StatusForbidden)
 		}
 	})
@@ -570,6 +574,29 @@ func TestParseKVPairs(t *testing.T) {
 
 // A path refused once is checked again: a token revoked underneath is replaced even while the path is still
 // refused, and a path that became readable leaves the refused set, so a later refusal is checked too.
+// A lookup-self that gets no answer keeps the token: logging in again would abandon a live one.
+func TestALookupWithoutAnswerKeepsTheToken(t *testing.T) {
+	f, url := newFakeVault(t)
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	fetcher, err := newStoreCache().fetcher("by-approle", ix.SecretStores["by-approle"].Spec.Provider, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() error {
+		fetcher.(*vaultSecretFetcher).forgetReads()
+		_, err := fetcher.fetch(context.Background(), "secret/demo/denied", "p")
+		return err
+	}
+	_ = read() // refused; lookup-self answers, so the token may look itself up
+	f.lookupDown.Store(true)
+	if err := read(); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("want the refusal, got %v", err)
+	}
+	if got := f.logins.Load(); got != 1 {
+		t.Errorf("lookup-self without an answer: want the one login kept, got %d logins", got)
+	}
+}
+
 func TestARefusedPathDoesNotHideARevokedToken(t *testing.T) {
 	f, url := newFakeVault(t)
 	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
