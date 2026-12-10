@@ -297,7 +297,9 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Actual = actual
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected})
+	clearOutOfSync(&st, desired, protected)
+	degraded := e.degraded(st, opts.Manual)
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
@@ -314,8 +316,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	clearOutOfSync(&st, desired, protected)
-	applied, applyErr := e.apply(ctx, plan, desired, &st, opts.Manual)
+	applied, applyErr := e.apply(ctx, plan, desired, &st, degraded)
 	res.Applied = applied
 	if applyErr != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
@@ -431,7 +432,7 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, manual bool) ([]model.Action, error) {
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, degraded map[string]bool) ([]model.Action, error) {
 	var applied []model.Action
 	rev := desired.RevisionString()
 
@@ -461,8 +462,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 
 		case model.ActionCreate, model.ActionUpdate:
 			// Retries used up for this version: skipped, reported by status and metrics, not a failed pass.
-			if rec := st.Applications[action.App]; Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) {
-				e.log.Debug(degradedMessage(action.App, rec.OutOfSync.SpecHash, rec.OutOfSync.Attempts))
+			if degraded[action.App] {
 				continue
 			}
 			e.log.Info(string(action.Type)+" application", "app", action.App, "reason", action.Reason,
@@ -492,6 +492,19 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		applied = append(applied, action)
 	}
 	return applied, nil
+}
+
+// degraded lists the applications whose version is skipped this pass: retries used up, no retry due, not by hand.
+// The planner still restarts the version on disk.
+func (e *Engine) degraded(st state.State, manual bool) map[string]bool {
+	out := map[string]bool{}
+	for name, rec := range st.Applications {
+		if Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) {
+			e.log.Debug(degradedMessage(name, rec.OutOfSync.SpecHash, rec.OutOfSync.Attempts))
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // degradedRetryDue reports whether degradedRetryInterval has passed since the last attempt at the version.

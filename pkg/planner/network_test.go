@@ -193,3 +193,50 @@ func TestFullOrderingAcrossKinds(t *testing.T) {
 		t.Fatalf("want %q\n got %q", want, got)
 	}
 }
+
+// A degraded application keeps the version on disk: no update to Git's version, but a restart when the one on disk
+// goes down, judged by its own init containers and networks (#64).
+func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
+	old := appOn("api", "backend")
+	manifest := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: api\nspec:\n  initContainers:\n    - name: setup\n      image: img@sha256:a\n  containers:\n    - name: api\n      image: img@sha256:a\n"
+	old.SetManifest([]byte(manifest))
+	bad := app("api", "img@sha256:b") // no init container, no network
+	net := network("backend", "10.90.0.0/24")
+	cases := []struct {
+		name     string
+		change   func(*model.ActualApp)
+		newNet   string
+		degraded bool
+		want     string
+	}{
+		{"not degraded", func(*model.ActualApp) {}, "", false, ":update:api"},
+		{"running", func(*model.ActualApp) {}, "", true, ""},
+		{"its init container exited", func(c *model.ActualApp) {
+			c.Containers = []model.ContainerStatus{{Name: "api-setup", State: "exited"}, {Name: "api-api", State: "running"}}
+		}, "", true, ""},
+		{"unit failed", func(c *model.ActualApp) { c.UnitState = model.UnitFailed }, "", true, ":restart:api"},
+		{"container died", func(c *model.ActualApp) {
+			c.Containers = []model.ContainerStatus{{Name: "api-api", State: "exited"}}
+		}, "", true, ":restart:api"},
+		{"its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", true, "network:update:backend :restart:api"},
+	}
+	for _, c := range cases {
+		cur := running(t, old)
+		cur.ManifestContent = []byte(manifest)
+		c.change(&cur)
+		d := desired(bad)
+		s := withNetworks(actual(cur), existing(t, net))
+		if c.newNet != "" {
+			d.Networks = []model.Network{network("backend", c.newNet)}
+		} else {
+			d.Networks = []model.Network{net}
+		}
+		p, err := Build(d, s, rend(), Options{Prune: true, Degraded: map[string]bool{"api": c.degraded}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(summary(p), " "); got != c.want {
+			t.Errorf("%s: plan %q, want %q", c.name, got, c.want)
+		}
+	}
+}

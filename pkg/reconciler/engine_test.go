@@ -568,6 +568,28 @@ func TestADegradedApplicationIsRetriedAfterTheInterval(t *testing.T) {
 	pass(2)
 }
 
+// A degraded application's version on disk is still restarted when it goes down; Git's version is not tried.
+func TestADegradedApplicationIsRestartedWhenItGoesDown(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repo := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	cur := rt.apps["api"]
+	cur.UnitState = model.UnitFailed
+	rt.apps["api"] = cur
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if rt.tried != 2 || !slices.Equal(rt.restarts, []string{"api"}) {
+		t.Fatalf("applies tried %d, restarts %v; want 2 and the version on disk restarted", rt.tried, rt.restarts)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)

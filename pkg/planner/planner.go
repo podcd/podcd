@@ -2,6 +2,7 @@
 package planner
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"gopkg.in/yaml.v3"
 )
 
 // Options tunes planning decisions that are policy rather than fact.
@@ -18,6 +20,8 @@ type Options struct {
 	Prune bool
 	// Protected applications failed to compile transiently (e.g. ExternalSecret); never pruned.
 	Protected map[string]bool
+	// Degraded applications keep the version on disk: no update to Git's version, but a restart of the one on disk.
+	Degraded map[string]bool
 }
 
 // Build computes the plan that would make actual match desired.
@@ -47,6 +51,11 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		}
 
 		cur, exists := actual.Apps[app.Name]
+		stale := cur.UnitFileHash != model.HashBytes(unit.Content)
+		running := *app // the version whose containers and networks run: Git's, or the one on disk when degraded
+		if stale && opts.Degraded[app.Name] {
+			running = model.Application{InitContainers: onDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
+		}
 		switch {
 		case !exists:
 			act(model.ActionCreate, "not present on this host", imageDetails(*app)...)
@@ -54,17 +63,19 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			// Somebody else owns this unit, guessing would be how you delete someone's database.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
-		case cur.UnitFileHash != model.HashBytes(unit.Content):
+		case stale && !opts.Degraded[app.Name]:
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
 		case cur.UnitState == model.UnitActivating:
 			act(model.ActionNoOp, "unit is starting")
 		case cur.UnitState != model.UnitActive:
 			act(model.ActionRestart, fmt.Sprintf("unit is %s, should be running", cmp.Or(cur.UnitState, model.UnitUnknown)))
-		case len(deadContainers(cur, *app)) > 0:
+		case len(deadContainers(cur, running)) > 0:
 			// systemd only watches the service container; a dead workload container leaves the unit active.
-			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, *app), ", ")+", should be running")
-		case len(changedNetworks(*app, recreated)) > 0:
-			act(model.ActionRestart, "network "+strings.Join(changedNetworks(*app, recreated), ", ")+" is recreated")
+			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, running), ", ")+", should be running")
+		case len(changedNetworks(running, recreated)) > 0:
+			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
+		case stale:
+			act(model.ActionNoOp, "degraded: the previous version runs until a new commit or `podcd reconcile`")
 		default:
 			act(model.ActionNoOp, "up to date")
 		}
@@ -154,6 +165,38 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		})
 	}
 	return recreated, nil
+}
+
+// onDiskInitContainers names the init containers of a pod manifest on disk.
+func onDiskInitContainers(manifest []byte) []string {
+	var names []string
+	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var doc struct {
+			Spec struct {
+				InitContainers []struct{ Name string } `yaml:"initContainers"`
+			}
+		}
+		if dec.Decode(&doc) != nil {
+			return names
+		}
+		for _, c := range doc.Spec.InitContainers {
+			names = append(names, c.Name)
+		}
+	}
+}
+
+// onDiskNetworks names the managed networks a unit on disk joins.
+func onDiskNetworks(unit []byte) []string {
+	var names []string
+	for _, line := range strings.Split(string(unit), "\n") {
+		if file, ok := strings.CutPrefix(strings.TrimSpace(line), "Network="); ok {
+			if name, ok := renderer.NetworkFromFileName(file); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // usedByProtected reports whether a protected application's on-disk unit names this network.
