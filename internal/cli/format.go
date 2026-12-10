@@ -64,6 +64,9 @@ func printStatus(env *environment, st reconciler.Status) {
 			if !a.Managed {
 				owner = " (not managed by podcd)"
 			}
+			if a.Conflict != "" {
+				owner += " (" + a.Conflict + ")"
+			}
 			fmt.Fprintf(w, "  %s\t%s%s\t%s\t%s\t%s\t%s\t%s\n",
 				name, string(a.UnitState), owner, containerSummary(a),
 				restartSummary(a),
@@ -86,6 +89,9 @@ func printStatus(env *environment, st reconciler.Status) {
 		owner := ""
 		if !n.Managed {
 			owner = " (not managed by podcd)"
+		}
+		if n.Conflict != "" {
+			owner += " (" + n.Conflict + ")"
 		}
 		exists := "missing"
 		if n.Exists {
@@ -129,6 +135,11 @@ func printPlan(w io.Writer, res reconciler.Result) {
 	fmt.Fprintf(w, "plan for %s at %s\n", res.Desired.Host, res.Desired.RevisionString())
 	for _, r := range res.Offline {
 		fmt.Fprintf(w, "  warning: repository %q could not be refreshed; using the commit already on disk\n", r)
+	}
+	for _, a := range res.Plan.Actions {
+		if a.Type == model.ActionNoOp && a.Kind == model.KindApplication && res.Actual.Apps[a.App].UnitState == model.UnitRestarting {
+			fmt.Fprintf(w, "  warning: %s %s\n", a.App, a.Reason)
+		}
 	}
 	changes := res.Plan.Changes()
 	degraded := 0
@@ -322,12 +333,16 @@ func containerSummary(a model.ActualApp) string {
 
 // restartSummary is the total restart count across the workload's containers.
 func restartSummary(a model.ActualApp) string {
-	if len(a.Containers) == 0 {
-		return "-"
+	out := "-"
+	if len(a.Containers) > 0 {
+		n := 0
+		for _, c := range a.Containers {
+			n += c.Restarts
+		}
+		out = strconv.Itoa(n)
 	}
-	n := 0
-	for _, c := range a.Containers {
-		n += c.Restarts
+	if a.UnitRestarts > 0 {
+		out += fmt.Sprintf(" (unit %d)", a.UnitRestarts)
 	}
-	return strconv.Itoa(n)
+	return out
 }

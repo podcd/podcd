@@ -6,7 +6,7 @@ title: The agent configuration
 `podcd` requires a config file to run (default: `~/.config/podcd/agent.yaml`).
 The config tells `podcd` which Git repository to reconcile and which `Host` document this machine is. 
 
-Lookup order: `$PODCD_CONFIG`, `~/.config/podcd/agent.yaml`, `/etc/podcd/agent.yaml`.
+Lookup order: `~/.config/podcd/agent.yaml`, `/etc/podcd/agent.yaml`. A set `$PODCD_CONFIG` replaces both: a missing file there is an error, no fallback.
 
 To create a config elsewhere: 
 ```sh

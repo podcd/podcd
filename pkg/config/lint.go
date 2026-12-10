@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,6 +72,14 @@ func Lint(ctx context.Context, ix *Index, values Values, hosts ...string) []Find
 			findings = append(findings, Finding{Host: h, Err: w, Warning: true})
 		}
 		if err == nil {
+			continue
+		}
+		// One finding per refused application.
+		var refused *ProvisioningError
+		if errors.As(err, &refused) {
+			for _, app := range slices.Sorted(maps.Keys(refused.Applications)) {
+				findings = append(findings, Finding{Host: h, Err: fmt.Sprintf("application %q: %v", app, refused.Applications[app])})
+			}
 			continue
 		}
 		// errors.Join produces one error per line; report them separately.

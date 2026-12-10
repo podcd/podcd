@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/podcd/podcd/pkg/model"
 )
 
 const twoAppsOnANetwork = `apiVersion: gitops.podcd.io/v1
@@ -201,5 +203,20 @@ func TestRemoveResultEmptyCountsNetworks(t *testing.T) {
 	}
 	if (RemoveResult{Failed: map[string]error{"network backend": context.Canceled}}).Err() == nil {
 		t.Fatal("a failed network removal is a failure")
+	}
+}
+
+// Two unit files for one network refuse the applications on it only; the network is left alone.
+func TestAConflictingNetworkRefusesItsApplicationsOnly(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.networks["backend"] = model.ActualNetwork{Name: "backend", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	e, _ := newTestEngine(t, rt, strings.Replace(twoAppsOnANetwork, "  name: web\n  annotations: {io.podcd.networks: backend}\n", "  name: web\n", 1))
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	if err == nil || !strings.Contains(err.Error(), `application "api": network "backend": two unit files: a and b`) {
+		t.Fatalf("want api refused for its network, got %v", err)
+	}
+	if strings.Join(rt.applied, ",") != "web" || len(rt.networksApplied)+len(rt.networksRemoved) != 0 {
+		t.Fatalf("applied %v, networks applied %v removed %v: want web only", rt.applied, rt.networksApplied, rt.networksRemoved)
 	}
 }

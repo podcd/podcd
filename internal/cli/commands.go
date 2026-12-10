@@ -20,14 +20,15 @@ func newStatusCommand(f *configFlags) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			st, err := env.engine.Status(ctx)
-			if err != nil {
+			// Conflicting unit files still leave a status; show it, then fail.
+			if err != nil && !errors.As(err, new(*reconciler.ConflictError)) {
 				return err
 			}
 			if out != "" {
-				return out.write(env.out, st)
+				return errors.Join(out.write(env.out, st), err)
 			}
 			printStatus(env, st)
-			return nil
+			return err
 		}),
 	}
 	out.addFlag(cmd)

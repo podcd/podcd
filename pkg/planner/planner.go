@@ -9,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+	sigyaml "sigs.k8s.io/yaml"
+
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
-	"gopkg.in/yaml.v3"
 )
 
 // Options tunes planning decisions that are policy rather than fact.
@@ -70,6 +72,9 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case stale && degraded == "":
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
+		case cur.UnitState == model.UnitRestarting:
+			// Report only: systemd restarts it already; a restart from here would reset its count and nothing more.
+			act(model.ActionNoOp, model.CrashLooping(cur.UnitRestarts)+", should be running")
 		case cur.UnitState == model.UnitActivating:
 			act(model.ActionNoOp, "unit is starting")
 		case cur.UnitState != model.UnitActive:
@@ -153,7 +158,7 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	// Managed networks no longer needed, unless a protected application still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || usedByProtected(name, actual, opts.Protected) {
+		if seen[name] || !cur.Managed || cur.Conflict != "" || usedByProtected(name, actual, opts.Protected) {
 			continue
 		}
 		if !opts.Prune {
@@ -278,13 +283,52 @@ func deadContainers(cur model.ActualApp, app model.Application) []string {
 }
 
 func updateReason(cur model.ActualApp, unit renderer.Unit) string {
-	if strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
+	switch {
+	case strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate):
 		return "an update was cut short; the previous version goes back first"
-	}
-	if cur.SpecHash != unit.SpecHash {
+	case cur.SpecHash != unit.SpecHash && onlySecretsChanged(cur, unit):
+		return "a secret's value changed (in Git or in its store)"
+	case cur.SpecHash != unit.SpecHash:
 		return "configuration in Git changed"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:") && len(cur.ManifestContent) == 0:
+		return "manifest is missing or empty"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:"):
+		return "manifest changed on disk"
 	}
 	return "unit file differs from the rendered unit (edited by hand, or written by an older podcd)"
+}
+
+// onlySecretsChanged reports whether the unit and the manifest differ in Secret documents alone:
+// the spec hash covers resolved secrets, so a rotated value moves it without any change in Git.
+func onlySecretsChanged(cur model.ActualApp, unit renderer.Unit) bool {
+	if len(cur.ManifestContent) == 0 || !slices.Equal(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content))) {
+		return false
+	}
+	oldSecrets, oldRest := splitSecretLines(manifestLines(cur.ManifestContent))
+	newSecrets, newRest := splitSecretLines(manifestLines(unit.Manifest))
+	// Same Secrets by name: an added or removed one is a change in Git.
+	return slices.Equal(oldRest, newRest) && !slices.Equal(oldSecrets, newSecrets) &&
+		slices.Equal(secretNames(oldSecrets), secretNames(newSecrets))
+}
+
+func secretNames(lines []string) []string {
+	var names []string
+	for _, l := range lines {
+		name, _, _ := strings.Cut(l, ": (values redacted; hash ")
+		names = append(names, name)
+	}
+	return names
+}
+
+func splitSecretLines(lines []string) (secrets, rest []string) {
+	for _, l := range lines {
+		if strings.HasPrefix(l, "Secret ") && strings.Contains(l, ": (values redacted; hash ") {
+			secrets = append(secrets, l)
+		} else {
+			rest = append(rest, l)
+		}
+	}
+	return secrets, rest
 }
 
 // changeDetails lists the unit and manifest lines an update changes.
@@ -301,12 +345,13 @@ func manifestLines(manifest []byte) []string {
 	var out []string
 	for _, doc := range strings.Split(string(manifest), "\n---\n") {
 		if strings.Contains(doc, "\nkind: Secret\n") || strings.HasPrefix(doc, "kind: Secret\n") {
+			// Parsed, not scanned: a data key called "name" sorts before metadata and holds a value.
+			var meta struct {
+				Metadata struct{ Name string } `json:"metadata"`
+			}
 			name := "?"
-			for _, l := range strings.Split(doc, "\n") {
-				if v, ok := strings.CutPrefix(l, "  name: "); ok {
-					name = v
-					break
-				}
+			if sigyaml.Unmarshal([]byte(doc), &meta) == nil && meta.Metadata.Name != "" {
+				name = meta.Metadata.Name
 			}
 			out = append(out, "Secret "+name+": (values redacted; hash "+model.HashBytes([]byte(doc))[:12]+")")
 			continue

@@ -65,7 +65,7 @@ metadata:
 
 A `--userns` value applies to every container in the pod.
 
-Referenced ConfigMaps and Secrets must exist (or marked optional), and host ports must not conflict across the host's workloads. `0.0.0.0` and an IPv6 address on the same port is only a warning: rootless podman cannot start both, other runtimes can. A reference to an optional Secret that does not exist is removed before the pod is played, and a secret volume for it becomes an empty directory, as in Kubernetes.
+Referenced ConfigMaps and Secrets must exist (or marked optional), and host ports must not conflict across the host's workloads: both applications of a clash are refused, the others reconcile. Two unit files for one application (or network) on the host refuse that application (or the applications on that network) the same way. `0.0.0.0` and an IPv6 address on the same port is only a warning: rootless podman cannot start both, other runtimes can. A reference to an optional Secret that does not exist is removed before the pod is played, and a secret volume for it becomes an empty directory, as in Kubernetes.
 
 ## Network
 

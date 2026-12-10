@@ -399,6 +399,36 @@ func TestReconcileAppliesIndependentAppsWhenSecretProvisioningFails(t *testing.T
 	}
 }
 
+// Two unit files for one application refuse that application only: the others reconcile, and neither it nor
+// a conflicting application Git no longer declares is touched.
+func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	e, _ := newTestEngine(t, rt, twoApps)
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	var refused *config.ProvisioningError
+	if !errors.As(err, &refused) || len(refused.Applications) != 2 || !strings.Contains(err.Error(), `application "api": two unit files: a and b`) {
+		t.Fatalf("want api and gone refused on their own, got %v", err)
+	}
+	if strings.Join(rt.applied, ",") != "web" || len(rt.removed) != 0 {
+		t.Fatalf("applied %v removed %v, want web applied and nothing removed", rt.applied, rt.removed)
+	}
+}
+
+// An application refused already (its secret) that also has conflicting unit files keeps both reasons.
+func TestAConflictKeepsAnEarlierRefusal(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	e, _ := newTestEngine(t, rt, appWithUnavailableExternalSecret)
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	if err == nil || !strings.Contains(err.Error(), "two unit files") || !strings.Contains(err.Error(), `Secret "unavailable"`) {
+		t.Fatalf("want both reasons for needs-secret, got %v", err)
+	}
+}
+
 func TestReconcilePrunesWhatGitDropped(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, twoApps)

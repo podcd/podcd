@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,10 +310,20 @@ spec:
         - containerPort: 80
           hostPort: 8080
 `
+	files["apps/worker.yaml"] = "apiVersion: v1\nkind: Pod\nmetadata: {name: worker}\nspec: {containers: [{name: worker, image: example.com/worker" + digest + "}]}\n"
+	files["groups/web.yaml"] = strings.Replace(files["groups/web.yaml"], "[api, frontend]", "[api, frontend, worker]", 1)
 	ix := loadIndex(t, files)
-	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
+	desired, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
 	if err == nil || !strings.Contains(err.Error(), "both publish host port 8080") {
 		t.Fatalf("want a port conflict error, got: %v", err)
+	}
+	// Both applications are refused on their own; the others still compile.
+	var refused *ProvisioningError
+	if !errors.As(err, &refused) || len(refused.Applications) != 2 || refused.Applications["api"] == nil || refused.Applications["frontend"] == nil {
+		t.Fatalf("want api and frontend refused on their own, got %#v", err)
+	}
+	if len(desired.Applications) != 1 || desired.Applications[0].Name != "worker" {
+		t.Fatalf("want worker alone in the desired state, got %+v", desired.Applications)
 	}
 }
 
@@ -604,5 +615,34 @@ func TestRetryLimitAndDegradedRetryInterval(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q: got %q, want %q", doc, got, want)
 		}
+	}
+}
+
+// A set PODCD_CONFIG is the only place looked at: a typo in it must fail,
+// never fall back to the live config in the user's home.
+func TestPodcdConfigNamingAMissingFileFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	live := filepath.Join(home, ".config", "podcd", "agent.yaml")
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte("envFile: /e\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "typo.yaml")
+	t.Setenv("PODCD_CONFIG", missing)
+
+	got, err := FindAgentConfig()
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("FindAgentConfig() = %q, %v; want an error naming %s", got, err, missing)
+	}
+	if DefaultConfigPath() != missing {
+		t.Fatalf("DefaultConfigPath() = %q, want %q", DefaultConfigPath(), missing)
+	}
+
+	t.Setenv("PODCD_CONFIG", "")
+	if got, err := FindAgentConfig(); err != nil || got != live {
+		t.Fatalf("without PODCD_CONFIG, FindAgentConfig() = %q, %v; want %s", got, err, live)
 	}
 }

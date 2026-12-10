@@ -25,8 +25,8 @@ type SecretProvisioner interface {
 	AddExternalSecrets(docs map[string]Doc[ExternalSecretSpec])
 }
 
-// ProvisioningError: an application's ExternalSecret could not be fetched, or the host's pod policy
-// refused it. The other applications can still reconcile.
+// ProvisioningError: an application's ExternalSecret could not be fetched, its host port is another's, its
+// unit files on the host conflict, or the host's pod policy refused it. The other applications can still reconcile.
 type ProvisioningError struct {
 	Applications map[string]error
 }
@@ -185,8 +185,18 @@ func (ix *Index) resolve(ctx context.Context, opts ResolveOptions, plan hostPlan
 			}
 		}
 	}
-	portProblems, warnings := checkHostPortConflicts(apps)
-	p.errs = append(p.errs, portProblems...)
+	// Both applications of a port clash are refused on their own; beside a host-wide problem, it is one more.
+	clashes, warnings := checkHostPortConflicts(apps)
+	for _, c := range clashes {
+		if len(p.errs) > 0 {
+			p.errs = append(p.errs, c.err)
+			continue
+		}
+		for _, name := range c.apps {
+			provisioningFailures[name] = errors.Join(provisioningFailures[name], c.err)
+		}
+	}
+	apps = slices.DeleteFunc(apps, func(a model.Application) bool { return provisioningFailures[a.Name] != nil })
 	if err := p.err(); err != nil {
 		return zero, err
 	}
@@ -575,7 +585,7 @@ func overlay(layers []layer, pick func(layer) map[string]Override, name, kind st
 // binds every address of both families, so it clashes with any address on that port, and 0.0.0.0 with any
 // IPv4 address. 0.0.0.0 beside an IPv6 address is a warning: rootless podman's port forwarder binds 0.0.0.0
 // for IPv6 too, so that pair fails at start there, while other runtimes run both.
-func checkHostPortConflicts(apps []model.Application) (problems []error, warnings []string) {
+func checkHostPortConflicts(apps []model.Application) (problems []portClash, warnings []string) {
 	type key struct {
 		port  int
 		proto string
@@ -587,7 +597,8 @@ func checkHostPortConflicts(apps []model.Application) (problems []error, warning
 			k := key{p.Host, p.Protocol}
 			i := slices.IndexFunc(seen[k], func(b binding) bool { return addressesOverlap(b.ip, p.HostIP) })
 			if i >= 0 {
-				problems = append(problems, fmt.Errorf("applications %q and %q both publish host port %d/%s", seen[k][i].app, a.Name, p.Host, p.Protocol))
+				problems = append(problems, portClash{[2]string{seen[k][i].app, a.Name},
+					fmt.Errorf("applications %q and %q both publish host port %d/%s", seen[k][i].app, a.Name, p.Host, p.Protocol)})
 				continue
 			}
 			if i := slices.IndexFunc(seen[k], func(b binding) bool { return ipv4AnyBesideIPv6(b.ip, p.HostIP) }); i >= 0 {
@@ -597,6 +608,12 @@ func checkHostPortConflicts(apps []model.Application) (problems []error, warning
 		}
 	}
 	return problems, warnings
+}
+
+// portClash is two applications on one host port.
+type portClash struct {
+	apps [2]string
+	err  error
 }
 
 // ipv4AnyBesideIPv6 reports whether one host IP is 0.0.0.0 and the other an IPv6 address other than ::.

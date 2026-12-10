@@ -45,7 +45,9 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 			name = m.Network
 		}
 		if prev, ok := state.Networks[name]; ok {
-			return fmt.Errorf("network %q has two unit files: %s and %s; remove one", name, prev.UnitFile, path)
+			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			state.Networks[name] = prev
+			continue
 		}
 		state.Networks[name] = model.ActualNetwork{
 			Name:         name,

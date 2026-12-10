@@ -160,6 +160,19 @@ func TestActivatingUnitIsLeftToFinishStarting(t *testing.T) {
 	}
 }
 
+func TestRestartingUnitIsReportedNotStartingNorRestarted(t *testing.T) {
+	a := app("api", "img@sha256:a")
+	cur := running(t, a)
+	cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
+	p, err := Build(desired(a), actual(cur), rend(), Options{Prune: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || p.Actions[0].Reason != "unit is crash-looping (restarted 3 times), should be running" {
+		t.Fatalf("systemd restarts a crash-looping unit already; report it, got %+v", p.Actions)
+	}
+}
+
 func TestDeleteWhenNoLongerInGit(t *testing.T) {
 	old := app("old", "img@sha256:a")
 	p, err := Build(desired(), actual(running(t, old)), rend(), Options{Prune: true})
@@ -304,5 +317,63 @@ func TestAnInterruptedUpdateSaysSo(t *testing.T) {
 	got := updateReason(model.ActualApp{SpecHash: "h", UnitFileHash: model.InterruptedUpdate + "x"}, unit)
 	if got != "an update was cut short; the previous version goes back first" {
 		t.Errorf("reason %q", got)
+	}
+}
+
+// The update reason names what moved: a missing or edited manifest on disk,
+// or a secret value alone, is not a change in Git.
+func TestUpdateReasonNamesWhatChanged(t *testing.T) {
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: api\n"
+	secret := func(v string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  password: " + v + "\n"
+	}
+	withManifest := func(m string) model.Application {
+		a := model.Application{Name: "api", RestartPolicy: "always"}
+		a.SetManifest([]byte(m))
+		return a
+	}
+	onDisk := func(a model.Application, manifest []byte, drift bool) model.ActualApp {
+		cur := running(t, a)
+		cur.ManifestContent = manifest
+		if drift {
+			cur.UnitFileHash = "manifest-drift:" + cur.UnitFileHash
+		}
+		return cur
+	}
+	before := withManifest(pod + "\n---\n" + secret("YQ=="))
+	rotated := withManifest(pod + "\n---\n" + secret("Yg=="))
+	edited := withManifest(pod + "  labels: {tier: web}\n\n---\n" + secret("Yg=="))
+
+	for _, tc := range []struct {
+		name string
+		want model.Application
+		cur  model.ActualApp
+		says string
+	}{
+		{"manifest deleted", before, onDisk(before, nil, true), "manifest is missing or empty"},
+		{"secret added in Git", withManifest(pod + "\n---\n" + secret("YQ==") + "\n---\n" + strings.Replace(secret("Yg=="), "name: db", "name: cache", 1)), onDisk(before, before.Manifest, false), "configuration in Git changed"},
+		{"manifest edited", before, onDisk(before, []byte(pod+"# edited\n"), true), "manifest changed on disk"},
+		{"secret rotated", rotated, onDisk(before, before.Manifest, false), "a secret's value changed (in Git or in its store)"},
+		{"pod and secret changed", edited, onDisk(before, before.Manifest, false), "configuration in Git changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Build(desired(tc.want), actual(tc.cur), rend(), Options{Prune: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionUpdate || p.Actions[0].Reason != tc.says {
+				t.Fatalf("want update %q, got %+v", tc.says, p.Actions)
+			}
+		})
+	}
+}
+
+// A Secret's name comes from metadata only: a data key called "name" holds a value.
+func TestSecretNameNeverComesFromItsData(t *testing.T) {
+	// Sorted keys, as the renderer writes them: data before metadata.
+	doc := "apiVersion: v1\ndata:\n  name: c3VwZXJzZWNyZXQ=\nkind: Secret\nmetadata:\n  name: db\n"
+	got := strings.Join(manifestLines([]byte(doc)), "\n")
+	if strings.Contains(got, "c3VwZXJzZWNyZXQ") || !strings.HasPrefix(got, "Secret db: ") {
+		t.Fatalf("manifestLines = %q", got)
 	}
 }
