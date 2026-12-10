@@ -404,8 +404,14 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			}
 			// shortcut: a unit under an older file name, retired below, is not put back; such an
 			// application stays stopped until an apply succeeds.
-			if restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); restoreErr != nil {
-				err = fmt.Errorf("%w; putting the previous version back: %w", err, restoreErr)
+			// On a line of its own: the error may end with the journal's tail.
+			switch restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
+			case restoreErr != nil:
+				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			case old.wasRunning:
+				err = fmt.Errorf("%w\nthe previous version runs again", err)
+			default:
+				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)
 			}
 		}()
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {

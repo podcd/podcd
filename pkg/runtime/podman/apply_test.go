@@ -187,6 +187,13 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 					t.Errorf("running %v: want only %q, got %v", running, step.want, err)
 				}
 				requirePrevious(t, old, m, running)
+				restored := "\nthe previous version runs again"
+				if !running {
+					restored = "\nthe previous version is back, stopped as it was"
+				}
+				if staged := strings.HasPrefix(step.name, "staging"); staged == strings.HasSuffix(err.Error(), restored) {
+					t.Errorf("running %v: the error should end with %q exactly when a rollback ran: %v", running, restored, err)
+				}
 				if strings.HasPrefix(step.name, "staging") && m.calls["stop"] != 0 {
 					t.Error("the application was stopped although nothing could be staged")
 				}
