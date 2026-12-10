@@ -891,7 +891,7 @@ func TestInspectReadsAMarkerUnderAForeignUnit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")), []byte("[Kube]\nYaml=/srv/api.yaml\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(r.markerPath("api")), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(r.markerPath("api")), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
