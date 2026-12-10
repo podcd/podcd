@@ -198,8 +198,9 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				}
 				cur.ManifestContent = a.manifest
 			}
-			if a.unit2 != nil { // the first file's content is kept, the second only named
+			if a.unit2 != nil { // the first file's content is kept, the second's appended
 				cur.Conflict = fmt.Sprintf("two unit files: %s and /units/podcd-%s2.kube; remove one", cur.UnitFile, name)
+				cur.UnitContent = slices.Concat(a.unit, []byte("\n"), a.unit2)
 			}
 		}
 		if a.marker != nil && !h.docker {

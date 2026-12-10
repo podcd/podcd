@@ -144,8 +144,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			if m.App != "" {
 				name = m.App
 			}
-			if prev, ok := state.Apps[name]; ok {
+			if prev, ok := state.Apps[name]; ok { // the networks of both count
 				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 				state.Apps[name] = prev
 				continue
 			}

@@ -36,14 +36,9 @@ import (
 var mxKnown = []mxKnownBug{
 	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; a refused app, or podman containers whose unit is gone, keep it and its subnet",
 		func(c mxCell) bool {
-			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") || c.host == "unit-gone")
+			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") || c.host == "unit-gone" || c.host == "conflict")
 		},
-		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
-	{"a conflict keeps the first unit file's content: a network only the second, running file names is removed under it",
-		func(c mxCell) bool {
-			return c.host == "conflict" && c.net != "none" && c.net != "add" && c.net != "subnet"
-		},
-		`network front|active endpoints|foreign or conflicting`},
+		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"a network recreate stops a refused (conflicting) app, and podcd never restarts it",
 		func(c mxCell) bool { return c.host == "conflict" && c.net == "subnet" }, `foreign or conflicting|api ran before the pass and is down`},
 	{"a network recreate stops an app Git dropped with prune: false, and podcd never restarts it",

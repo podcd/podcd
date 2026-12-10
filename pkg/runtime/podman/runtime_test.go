@@ -280,15 +280,18 @@ func TestInspectMarksTwoUnitFilesForOneApp(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true)
 	// A second file whose header claims the same app.
-	other := filepath.Join(r.unitDir, "podcd-api-copy.kube")
+	other := filepath.Join(r.unitDir, "podcd-api2.kube") // read second
 	content, _ := os.ReadFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")))
-	if err := os.WriteFile(other, content, 0o644); err != nil {
+	if err := os.WriteFile(other, append(content, "Network=podcd-extra.network\n"...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The application is refused on its own, not guessed at; the rest of the host still reads.
 	state, err := r.Inspect(context.Background())
 	if err != nil || !strings.Contains(state.Apps["api"].Conflict, "two unit files") {
 		t.Fatalf("two files claiming one service must mark it: %v %+v", err, state.Apps["api"])
+	}
+	if !strings.Contains(string(state.Apps["api"].UnitContent), "Network=podcd-extra.network") {
+		t.Fatal("the networks either file names must count")
 	}
 }
 

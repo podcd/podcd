@@ -152,8 +152,10 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			name = m.App
 		}
 		if prev, ok := state.Apps[name]; ok {
-			// One file's header names an app another file is named after; don't guess which systemd picked.
+			// One file's header names an app another file is named after; don't guess which systemd picked. The
+			// networks of both count.
 			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 			state.Apps[name] = prev
 			continue
 		}
