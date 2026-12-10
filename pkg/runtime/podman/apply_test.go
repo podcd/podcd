@@ -732,23 +732,34 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 
 // An empty manifest is no version that can run: the failed update puts the files back and says the
 // application is down, with no rollback to count.
+// Running or not, nothing is started again, and no marker is kept as a version to put back.
 func TestAnEmptyManifestIsNoRollback(t *testing.T) {
-	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}}
-	r, _ := newRuntime(t, m.run)
-	old := writeUnit(t, r, app("api"), true)
-	if err := os.WriteFile(old.ManifestPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.unit = old
-	next := app("api")
-	next.UserNS = "keep-id"
-	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
-		errors.Is(err, runtime.ErrRolledBack) {
-		t.Errorf("want the failed start and api down, no rollback, got %v", err)
-	}
-	if got, _ := os.ReadFile(old.ManifestPath); len(got) != 0 {
-		t.Errorf("the manifest is not the previous, empty one:\n%s", got)
+	for _, active := range []bool{false, true} {
+		m := &systemdModel{fail: map[string][]int{"start-fails": {1, 2}}, calls: map[string]int{}, active: active}
+		r, _ := newRuntime(t, m.run)
+		old := writeUnit(t, r, app("api"), true)
+		if err := os.WriteFile(old.ManifestPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.unit, m.loaded = old, old.Content
+		next := app("api")
+		next.UserNS = "keep-id"
+		err := r.Apply(context.Background(), next)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+			errors.Is(err, runtime.ErrRolledBack) {
+			t.Errorf("active %v: want the failed start and api down, no rollback, got %v", active, err)
+		}
+		if got, _ := os.ReadFile(old.ManifestPath); len(got) != 0 {
+			t.Errorf("active %v: the manifest is not the previous, empty one:\n%s", active, got)
+		}
+		if m.calls["start"] != 1 {
+			t.Errorf("active %v: %d starts, want the new version's only", active, m.calls["start"])
+		}
+		for _, path := range []string{r.markerPath("api"), r.markerPath("api") + ".bad"} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("active %v: %s is there: %v", active, path, err)
+			}
+		}
 	}
 }
 
@@ -870,7 +881,8 @@ func TestOnlyAWholeMarkerIsRead(t *testing.T) {
 		ok      bool
 	}{
 		{`{"version":1,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, true},
-		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, true}, // a first apply: no unit before
+		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, false}, // no unit before: no runnable version
+		{`{"version":1,"manifest":"","unit":"Yg==","hadUnit":true}`, false},
 		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false},
 		{`{"version":1,"unit":"Yg==","hadUnit":true}`, false},
 		{`{"version":1,"manifest":"YQ==","hadUnit":true}`, false},

@@ -513,17 +513,22 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// application is a smaller harm than leaving a running one down. A service that runs counts even with its
 		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
 		// state is read with an uncancelled context.
+		// No unit, or an empty manifest: no version on disk can run again. Its files go back, nothing is started, and
+		// no marker keeps it as a version to put back.
+		runnable := unitErr == nil && len(oldManifest) > 0
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
 		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
-			WasRunning: wasRunning || slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
-		data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
-		if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
-			return fmt.Errorf("writing %s: %w", marker, err)
+			WasRunning: runnable && (wasRunning || slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil)}
+		if runnable {
+			data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
+			if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
+				return fmt.Errorf("writing %s: %w", marker, err)
+			}
 		}
 		// Runs after the rollback below. Kept until a version runs, or the old one is back as it was.
 		restored := false
 		defer func() {
-			if err == nil || restored {
+			if runnable && (err == nil || restored) {
 				if rmErr := atomicfile.Remove(marker); rmErr != nil {
 					err = errors.Join(err, rmErr)
 				}
@@ -538,7 +543,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced)
 			restored = restoreErr == nil
 			switch {
-			case restoreErr != nil:
+			case restoreErr != nil && runnable:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
 			case old.WasRunning:
 				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again%s", err, note)}
@@ -548,9 +553,9 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 				err = fmt.Errorf("%w\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds", err)
 			case retiring:
 				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
-			case !old.HadUnit || len(old.Manifest) == 0:
-				// kube play --replace took down whatever ran; no version on disk can run again. No rollback: nothing to protect.
-				err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", err, app.Name)
+			case !runnable:
+				// kube play --replace took down whatever ran. No rollback: nothing to protect.
+				err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", errors.Join(err, restoreErr), app.Name)
 			default:
 				err = rolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)} // a note comes only with a restart
 			}
@@ -635,8 +640,12 @@ func readMarker(path string) (*previousVersion, error) {
 	if err == nil {
 		err = json.Unmarshal(data, &old)
 	}
-	if err == nil && (old.Version != markerVersion || len(old.Manifest) == 0 || old.HadUnit && len(old.Unit) == 0) {
+	switch {
+	case err != nil:
+	case old.Version != markerVersion || old.HadUnit && len(old.Unit) == 0:
 		err = errors.New("not a marker this podcd wrote")
+	case !old.HadUnit || len(old.Manifest) == 0:
+		err = errors.New("no runnable version to put back")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update marker %s: %w", path, err)

@@ -324,7 +324,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if h.docker {
 		hasOld = hasOld && a.unit != nil
 	} else if hasOld {
-		wasRunning = carried || a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited"
+		wasRunning = a.unit != nil && len(a.manifest) > 0 && (carried || a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited") // podman: only a runnable version starts again
 		h.stop(app.Name)
 	}
 	a.unit, a.manifest = u.Content, u.Manifest
