@@ -467,11 +467,16 @@ type previousVersion struct {
 // replacedFiles are the files an apply has put in place so far.
 type replacedFiles struct{ manifest, unit bool }
 
-// restore puts back the files an apply replaced, in reverse order (removing the unit when there was none),
-// reloads systemd when the unit changed, and starts the old version again when it was running, then checks
-// that it runs. It does not start anything when a file could not be put back: the pair on disk would be
-// neither version. A start runs even when the reload fails, because the unit systemd then has loaded is
-// either the old one or the new one with the old manifest, which a failed reload cannot fix.
+// restore puts back the files an apply replaced and the old version's state.
+//
+// Once the unit was replaced, the apply's restart may have run, and its start job may still be pending, running
+// or waiting to restart (Restart=always). So restore first stops the service with the new files still on disk:
+// the job ends, and kube down takes down what the new version played. Then it puts the unit back (or removes
+// it), then the manifest, reloads, and restarts the old version if it was running; a restart, unlike a start,
+// is never folded into a start job the stop could not end. It requires the old version active afterwards.
+// Before the unit was replaced nothing new ran, so a start suffices. It does not start anything when a file
+// could not be put back: the pair on disk would be neither version. When the reload fails, the restart plays
+// whatever unit systemd still has loaded with the old manifest, as systemd's own restart would.
 func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousVersion, replaced replacedFiles) error {
 	put := func(path string, data []byte, mode os.FileMode) error {
 		s, err := r.stage(path, data, mode)
@@ -481,7 +486,11 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		defer s.Discard()
 		return r.commit(s)
 	}
+	var errs []error
 	if replaced.unit {
+		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
+			errs = append(errs, fmt.Errorf("stopping the new version: %w", err))
+		}
 		var err error
 		if old.hadUnit {
 			err = put(unit.Path, old.unit, 0o644)
@@ -489,25 +498,29 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			err = removeIfExists(unit.Path)
 		}
 		if err != nil {
-			return fmt.Errorf("unit: %w", err)
+			return errors.Join(append(errs, fmt.Errorf("unit: %w", err))...)
 		}
 	}
 	if replaced.manifest {
 		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
-			return fmt.Errorf("manifest: %w", err)
+			return errors.Join(append(errs, fmt.Errorf("manifest: %w", err))...)
 		}
 	}
-	var errs []error
 	if replaced.unit {
 		if err := r.daemonReload(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if old.wasRunning {
-		if _, err := r.systemctlRun(ctx, "start", unit.ServiceName); err != nil {
+		verb := "start"
+		if replaced.unit {
+			verb = "restart"
+		}
+		if _, err := r.systemctlRun(ctx, verb, unit.ServiceName); err != nil {
 			errs = append(errs, fmt.Errorf("starting %s: %w", unit.ServiceName, err))
 		} else if out, err := r.systemctlRun(ctx, "show", "--property=ActiveState", "--value", unit.ServiceName); err == nil &&
-			!slices.Contains([]string{"active", "activating", "reloading"}, strings.TrimSpace(out)) {
+			!slices.Contains([]string{"active", "reloading"}, strings.TrimSpace(out)) {
+			// activating, after the start returned, is a version that exited and waits to restart.
 			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, strings.TrimSpace(out)))
 		}
 	}

@@ -16,7 +16,10 @@ import (
 )
 
 // systemdModel stands in for systemd and podman in the apply tests. It keeps what a rollback must get right:
-// the unit systemd has loaded, whether the service runs, and which unit and manifest its last start played.
+// the unit systemd has loaded, whether the service runs, which unit and manifest its last start played, and
+// the systemd behaviour a rollback can trip over: a start job left pending by a client that was killed (a
+// later start joins it, a restart or stop replaces it) and Restart=always after a failed start (a later start
+// waits RestartSec for it).
 type systemdModel struct {
 	unit                       renderer.Unit
 	loaded, playedUnit, played []byte
@@ -24,6 +27,12 @@ type systemdModel struct {
 	showFails                  bool
 	fail                       map[string][]int // step: the calls to it, counted from 1, that fail
 	calls                      map[string]int
+
+	pending                      bool   // a start job in flight
+	pendingOutcome               string // "fails" or "starts": how the pending job ends
+	pendingUnit, pendingManifest []byte // what the pending job plays
+	autoRestart                  bool   // failed, waiting RestartSec to start again
+	restartSecWaits              int    // starts that waited out RestartSec
 }
 
 // failing counts a call to step and reports whether this one fails.
@@ -36,17 +45,22 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 	if bin != "systemctl" || len(args) < 2 {
 		return "", nil
 	}
-	switch args[1] {
+	switch verb := args[1]; verb {
 	case "show":
-		if m.showFails {
+		switch {
+		case m.showFails:
 			return "", errors.New("Failed to connect to bus")
-		}
-		if m.active {
+		case m.active:
 			return "active\n", nil
+		case m.pending || m.autoRestart:
+			return "activating\n", nil
 		}
 		return "inactive\n", nil
 	case "stop":
-		m.active = false // a stop cut short has stopped the service all the same
+		if m.failing("stop-refused") { // never queued: nothing changes
+			return "", errors.New("Failed to connect to bus")
+		}
+		m.active, m.pending, m.autoRestart = false, false, false // a stop cut short has stopped the service all the same
 		if m.failing("stop") {
 			return "", errors.New("signal: killed")
 		}
@@ -56,13 +70,35 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 		}
 		m.loaded, _ = os.ReadFile(m.unit.Path)
 	case "start", "restart":
-		m.active = false
-		if m.failing("start") {
+		m.calls["start"]++
+		if verb == "start" && m.active {
+			return "", nil
+		}
+		if verb == "start" && m.pending { // joins the job in flight and shares its fate
+			m.pending = false
+			if m.pendingOutcome == "starts" {
+				m.active, m.playedUnit, m.played = true, m.pendingUnit, m.pendingManifest
+				return "", nil
+			}
+			m.autoRestart = true
 			return "", errors.New("Job for podcd-api.service failed")
 		}
-		m.playedUnit = m.loaded
-		m.played, _ = os.ReadFile(m.unit.ManifestPath)
+		if verb == "start" && m.autoRestart {
+			m.restartSecWaits++
+		}
+		m.active, m.pending, m.autoRestart = false, false, false
+		manifest, _ := os.ReadFile(m.unit.ManifestPath)
+		if m.failing("start-cut") { // the client was killed; systemd's job goes on
+			m.pending, m.pendingUnit, m.pendingManifest = true, m.loaded, manifest
+			return "", errors.New("signal: killed")
+		}
+		if m.failing("start-fails") {
+			m.autoRestart = true
+			return "", errors.New("Job for podcd-api.service failed")
+		}
+		m.playedUnit, m.played = m.loaded, manifest
 		m.active = !m.failing("dies") // started, then exited at once
+		m.autoRestart = !m.active
 	}
 	return "", nil
 }
@@ -70,7 +106,12 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 // applyFailing applies a changed version of a running or stopped application with the given steps failing.
 func applyFailing(t *testing.T, running bool, fail map[string][]int) (renderer.Unit, *systemdModel, error) {
 	t.Helper()
-	m := &systemdModel{fail: fail, calls: map[string]int{}}
+	return applyFailingWith(t, running, &systemdModel{fail: fail, calls: map[string]int{}})
+}
+
+// applyFailingWith is applyFailing with a model set up by the caller.
+func applyFailingWith(t *testing.T, running bool, m *systemdModel) (renderer.Unit, *systemdModel, error) {
+	t.Helper()
 	r, _ := newRuntime(t, m.run)
 	r.stage = func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error) {
 		if m.failing("stage") {
@@ -112,6 +153,12 @@ func requirePrevious(t *testing.T, old renderer.Unit, m *systemdModel, running b
 	if m.active != running {
 		t.Errorf("the application runs: %v, want %v", m.active, running)
 	}
+	if m.pending || !running && m.autoRestart {
+		t.Errorf("systemd would still start a version on its own: pending job %v, waiting to restart %v", m.pending, m.autoRestart)
+	}
+	if m.restartSecWaits > 0 {
+		t.Errorf("a start waited out RestartSec %d times", m.restartSecWaits)
+	}
 	if running && (!bytes.Equal(m.playedUnit, old.Content) || !bytes.Equal(m.played, old.Manifest)) {
 		t.Errorf("the running version is not the previous one: unit\n%s\nmanifest\n%s", m.playedUnit, m.played)
 	}
@@ -131,7 +178,7 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 		{"putting the manifest in place", map[string][]int{"commit": {1}}, "writing manifest"},
 		{"putting the unit in place", map[string][]int{"commit": {2}}, "writing unit"},
 		{"the reload", map[string][]int{"daemon-reload": {1}}, "daemon-reload failed"},
-		{"the new version's start", map[string][]int{"start": {1}}, "starting podcd-api.service"},
+		{"the new version's start", map[string][]int{"start-fails": {1}}, "starting podcd-api.service"},
 	} {
 		for _, running := range []bool{true, false} {
 			t.Run(strings.ReplaceAll(step.name, " ", "_"), func(t *testing.T) {
@@ -185,7 +232,7 @@ func TestTwoFailedReloadsStillStartThePreviousVersion(t *testing.T) {
 
 // When the old files cannot be put back, nothing is started: the pair on disk would be neither version.
 func TestAFailedRestoreStartsNothing(t *testing.T) {
-	_, m, err := applyFailing(t, true, map[string][]int{"start": {1}, "commit": {3}})
+	_, m, err := applyFailing(t, true, map[string][]int{"start-fails": {1}, "commit": {3}})
 	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: unit:") {
 		t.Errorf("want the restore failure reported, got %v", err)
 	}
@@ -196,8 +243,8 @@ func TestAFailedRestoreStartsNothing(t *testing.T) {
 
 func TestAPreviousVersionThatDoesNotComeBackIsReported(t *testing.T) {
 	for name, fail := range map[string]map[string][]int{
-		"its start fails":   {"start": {1, 2}},
-		"it exits at start": {"start": {1}, "dies": {1}},
+		"its start fails":   {"start-fails": {1, 2}},
+		"it exits at start": {"start-fails": {1}, "dies": {1}},
 	} {
 		_, m, err := applyFailing(t, true, fail)
 		if err == nil || !strings.Contains(err.Error(), "putting the previous version back") {
@@ -233,4 +280,31 @@ func TestACancelledApplyLeavesAStoppedApplicationStopped(t *testing.T) {
 	if m.calls["start"] != 0 {
 		t.Error("a stopped application was started")
 	}
+}
+
+// The new version's start was cut short (the agent stopping) while systemd's job for it goes on: the rollback
+// does not join that job, whether it would fail or start the new version over the old files.
+func TestARollbackDoesNotJoinThePendingStart(t *testing.T) {
+	for _, outcome := range []string{"fails", "starts"} {
+		for _, running := range []bool{true, false} {
+			t.Run(outcome, func(t *testing.T) {
+				m := &systemdModel{fail: map[string][]int{"start-cut": {1}}, calls: map[string]int{}, pendingOutcome: outcome}
+				old, m, err := applyFailingWith(t, running, m)
+				if err == nil || strings.Contains(err.Error(), "putting the previous version back") {
+					t.Errorf("running %v: want only the cut start reported, got %v", running, err)
+				}
+				requirePrevious(t, old, m, running)
+			})
+		}
+	}
+}
+
+// When the rollback's stop is refused, the old version's restart still replaces the pending start of the new one.
+func TestARollbackRestartReplacesThePendingStart(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
+	old, m, err := applyFailingWith(t, true, m)
+	if err == nil || !strings.Contains(err.Error(), "stopping the new version") {
+		t.Errorf("want the refused stop reported, got %v", err)
+	}
+	requirePrevious(t, old, m, true)
 }
