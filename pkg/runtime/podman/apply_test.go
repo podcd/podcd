@@ -339,6 +339,31 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 	}
 }
 
+// A restart after an update cut short (the application left Git, pruning off) puts the previous version back as
+// Apply does, running or stopped as it was, and the marker goes; one that cannot run it keeps the marker.
+func TestARestartUndoesAKilledApply(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"restart": 1}}
+		r, old, _ := killedApply(t, running, m)
+		if err := r.Restart(context.Background(), "api"); err != nil {
+			t.Fatalf("running %v: %v", running, err)
+		}
+		requirePrevious(t, old, m, running)
+		if _, err := os.Stat(r.markerPath("api")); !os.IsNotExist(err) {
+			t.Errorf("running %v: the marker is still there: %v", running, err)
+		}
+	}
+	m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"restart": 1}}
+	r, _, _ := killedApply(t, true, m)
+	m.fail = map[string][]int{"commit": {3}}
+	if err := r.Restart(context.Background(), "api"); err == nil {
+		t.Error("want the failed restore reported")
+	}
+	if _, err := os.Stat(r.markerPath("api")); err != nil {
+		t.Errorf("the marker is gone after a failed restore: %v", err)
+	}
+}
+
 // killedApply sets up an update and runs it until the model kills it, leaving what the kill left.
 func killedApply(t *testing.T, running bool, m *systemdModel) (*Runtime, renderer.Unit, model.Application) {
 	t.Helper()

@@ -358,6 +358,17 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 		return err
 	}
 	a := h.apps[name]
+	if m := a.marker; m != nil { // podman: an update cut short; its version goes back as it was
+		h.stop(name)
+		a.unit, a.manifest = m.unit, m.manifest
+		if m.wasRunning {
+			if err := h.start(name, a.unit, a.manifest); err != nil {
+				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", name, err)
+			}
+		}
+		a.marker = nil
+		return nil
+	}
 	switch {
 	case a == nil || a.unit == nil && !h.docker:
 		return fmt.Errorf("Unit %s not found", renderer.ServiceName(name))

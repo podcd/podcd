@@ -835,8 +835,21 @@ func yamlPathOf(content []byte) string {
 }
 
 // Restart restarts an application whose unit is already correct.
+//
+// After an update cut short it puts the marker's version back instead, as Apply does, running or stopped as it was.
+// The marker goes only once that succeeds.
 func (r *Runtime) Restart(ctx context.Context, app string) error {
 	service := renderer.ServiceName(app)
+	marker := r.markerPath(app)
+	if old, err := readMarker(marker); err != nil {
+		return err
+	} else if old != nil {
+		unit := renderer.Unit{ServiceName: service, Path: filepath.Join(r.unitDir, renderer.KubeFileName(app)), ManifestPath: r.rend.ManifestPath(app)}
+		if _, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); err != nil {
+			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)
+		}
+		return atomicfile.Remove(marker)
+	}
 	if _, err := r.systemctlRun(ctx, "restart", service); err != nil {
 		return fmt.Errorf("restarting %s: %w%s", service, err, r.diagnose(ctx, app))
 	}

@@ -44,8 +44,6 @@ var mxKnown = []mxKnownBug{
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
-	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",
-		func(c mxCell) bool { return c.host == "interrupted" && c.git == "delete-keep" }, `interrupted update never put`},
 }
 
 type mxKnownBug struct {
