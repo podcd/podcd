@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -579,5 +580,29 @@ func TestHostIPMustBeAnAddress(t *testing.T) {
 	_, err := loadIndex(t, files).Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
 	if err == nil || !strings.Contains(err.Error(), `hostIP "[::]" is not an IP address`) {
 		t.Fatalf("want the hostIP refused, got %v", err)
+	}
+}
+
+// retryLimit defaults to 5 and degradedRetryInterval to 1h; both keep an explicit 0 and refuse a negative value (#64).
+func TestRetryLimitAndDegradedRetryInterval(t *testing.T) {
+	for doc, want := range map[string]string{
+		"":                             "5 1h0m0s",
+		"retryLimit: 0\n":              "0 1h0m0s",
+		"degradedRetryInterval: 0s\n":  "5 0s",
+		"retryLimit: -1\n":             "retryLimit -1 must not be negative",
+		"degradedRetryInterval: -1s\n": "degradedRetryInterval -1s must not be negative",
+	} {
+		path := filepath.Join(t.TempDir(), "agent.yaml")
+		if err := os.WriteFile(path, []byte(doc+"envFile: /etc/podcd/agent.env\nrepository:\n  name: infra\n  url: https://example.com/infra.git\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadAgentConfig(path)
+		got := fmt.Sprintf("%d %s", cfg.RetryLimit, cfg.DegradedRetryInterval)
+		if err != nil {
+			got = err.Error()
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%q: got %q, want %q", doc, got, want)
+		}
 	}
 }

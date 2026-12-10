@@ -85,11 +85,13 @@ type RegistryAuth struct {
 type AgentConfig struct {
 	Host string `yaml:"host,omitempty" doc:"Which Host document this machine is. Empty means the system hostname (with any domain stripped). PODCD_HOST in the environment overrides both."`
 
-	Interval         time.Duration `yaml:"interval,omitempty" doc:"How often to pull and reconcile."`
-	Jitter           time.Duration `yaml:"jitter,omitempty" doc:"Random extra delay on top of interval, so a fleet does not hit Git in lockstep."`
-	RetryInterval    time.Duration `yaml:"retryInterval,omitempty" doc:"Wait after a failed reconcile; doubles on each further failure."`
-	MaxRetryInterval time.Duration `yaml:"maxRetryInterval,omitempty" doc:"Cap for the retry backoff."`
-	ImagePrune       time.Duration `yaml:"imagePrune,omitempty" doc:"How often to remove images no container uses, after a successful reconcile. 0s (the default) disables it. It covers every unused image of the agent user (podman) or the whole daemon (docker), not only podcd's."`
+	Interval              time.Duration `yaml:"interval,omitempty" doc:"How often to pull and reconcile."`
+	Jitter                time.Duration `yaml:"jitter,omitempty" doc:"Random extra delay on top of interval, so a fleet does not hit Git in lockstep."`
+	RetryInterval         time.Duration `yaml:"retryInterval,omitempty" doc:"Wait after a failed reconcile; doubles on each further failure."`
+	MaxRetryInterval      time.Duration `yaml:"maxRetryInterval,omitempty" doc:"Cap for the retry backoff."`
+	RetryLimit            int           `yaml:"retryLimit" doc:"How often a version of an application is tried again after its update failed and was rolled back. Then the application is degraded: tried only every degradedRetryInterval until Git changes it; podcd reconcile always tries it. 0: no retry."`
+	DegradedRetryInterval time.Duration `yaml:"degradedRetryInterval" doc:"How often a degraded application is tried once more. 0s: never, it waits for Git or podcd reconcile."`
+	ImagePrune            time.Duration `yaml:"imagePrune,omitempty" doc:"How often to remove images no container uses, after a successful reconcile. 0s (the default) disables it. It covers every unused image of the agent user (podman) or the whole daemon (docker), not only podcd's."`
 
 	Runtime string `yaml:"runtime,omitempty" doc:"Container runtime: podman (rootless, via Quadlet) or docker (via Compose)."`
 
@@ -121,17 +123,19 @@ type AgentConfig struct {
 func DefaultAgentConfig() AgentConfig {
 	prune := true
 	return AgentConfig{
-		Interval:         60 * time.Second,
-		Jitter:           10 * time.Second,
-		RetryInterval:    15 * time.Second,
-		MaxRetryInterval: 10 * time.Minute,
-		Runtime:          "podman",
-		StateDir:         defaultStateDir(),
-		UnitDir:          defaultUnitDir(),
-		SecretsDir:       "",
-		Prune:            &prune,
-		LogFormat:        "text",
-		MetricsAddress:   "127.0.0.1:9464",
+		Interval:              60 * time.Second,
+		Jitter:                10 * time.Second,
+		RetryInterval:         15 * time.Second,
+		MaxRetryInterval:      10 * time.Minute,
+		RetryLimit:            5,
+		DegradedRetryInterval: time.Hour,
+		Runtime:               "podman",
+		StateDir:              defaultStateDir(),
+		UnitDir:               defaultUnitDir(),
+		SecretsDir:            "",
+		Prune:                 &prune,
+		LogFormat:             "text",
+		MetricsAddress:        "127.0.0.1:9464",
 	}
 }
 
@@ -364,6 +368,12 @@ func (c AgentConfig) Validate() error {
 		case !secrets.IsReference(reg.Password):
 			p.add("registries[%d]: password must be a secret reference such as env:REGISTRY_PASSWORD, not a literal (agent.yaml is not a secret store)", i)
 		}
+	}
+	if c.DegradedRetryInterval < 0 {
+		p.add("degradedRetryInterval %s must not be negative (0s: never)", c.DegradedRetryInterval)
+	}
+	if c.RetryLimit < 0 {
+		p.add("retryLimit %d must not be negative (0: no retry)", c.RetryLimit)
 	}
 	if c.ImagePrune < 0 {
 		p.add("imagePrune %s must not be negative (0s disables it)", c.ImagePrune)

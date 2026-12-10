@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/podcd/podcd/pkg/reconciler"
+	"github.com/podcd/podcd/pkg/state"
 )
 
 func TestValidateCompilesTheHostFromGit(t *testing.T) {
@@ -435,5 +438,24 @@ func TestInitScaffoldsARepositoryThatValidates(t *testing.T) {
 	}
 	if out, code := run(t, "lint", dir); code != 0 {
 		t.Fatalf("the scaffold should lint clean: %s", out)
+	}
+}
+
+// status names an out-of-sync application, its attempts against the limit, and why the update failed (#64).
+func TestStatusShowsOutOfSyncAndDegraded(t *testing.T) {
+	var b strings.Builder
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, State: state.State{Applications: map[string]state.AppRecord{
+		"api": {OutOfSync: &state.OutOfSync{SpecHash: "abcdef0123456789", Attempts: 2, Error: "applying api: starting failed\nthe previous version runs again"}},
+		"web": {OutOfSync: &state.OutOfSync{SpecHash: "0123", Attempts: 1, Error: "x"}},
+		"ok":  {},
+	}}})
+	out := b.String()
+	for _, want := range []string{"out of sync (previous version back)", "api", "DEGRADED", "2 failed of 1+1", "abcdef012345", "applying api: starting failed (the previous version runs again)", "web", "retrying"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ok") {
+		t.Errorf("an application in sync is listed:\n%s", out)
 	}
 }

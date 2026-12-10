@@ -66,7 +66,7 @@ func newReconcileCommand(f *configFlags) *cobra.Command {
 		Short:   "make this host match Git",
 		Args:    cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
-			opts := reconciler.Options{DryRun: dryRun}
+			opts := reconciler.Options{DryRun: dryRun, Manual: true}
 			if noPrune {
 				off := false
 				opts.Prune = &off

@@ -64,6 +64,15 @@ func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 		}
 	}
 
+	gauge("podcd_application_out_of_sync", "1 if the last update failed and the previous version runs again.")
+	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
+		fmt.Fprintf(&b, "podcd_application_out_of_sync{application=%s} %d\n", label(name), bit(st.Applications[name].OutOfSync != nil))
+	}
+	gauge("podcd_application_degraded", "1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.")
+	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
+		fmt.Fprintf(&b, "podcd_application_degraded{application=%s} %d\n", label(name), bit(Degraded(st.Applications[name], e.cfg.RetryLimit)))
+	}
+
 	_, err = io.WriteString(w, b.String())
 	return err
 }

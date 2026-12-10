@@ -53,6 +53,37 @@ type AppRecord struct {
 	PreviousImage    string `json:"previousImage,omitempty"`
 	PreviousSpecHash string `json:"previousSpecHash,omitempty"`
 	PreviousRevision string `json:"previousRevision,omitempty"`
+
+	// OutOfSync is set while updates to a version failed and the previous version is back.
+	OutOfSync *OutOfSync `json:"outOfSync,omitempty"`
+}
+
+// OutOfSync is a desired version whose updates were rolled back.
+type OutOfSync struct {
+	SpecHash string `json:"specHash"`
+	Revision string `json:"revision,omitempty"`
+	Attempts int    `json:"attempts"`
+	Error    string `json:"error"`
+	At       string `json:"at"`
+}
+
+// RecordRolledBack counts a failed update to app's version and returns the attempts at it so far.
+func (s *State) RecordRolledBack(app model.Application, revision string, cause error, at time.Time) int {
+	if s.Applications == nil {
+		s.Applications = map[string]AppRecord{}
+	}
+	rec := s.Applications[app.Name]
+	rec.Name = app.Name
+	hash := app.SpecHash()
+	if rec.OutOfSync == nil || rec.OutOfSync.SpecHash != hash {
+		rec.OutOfSync = &OutOfSync{SpecHash: hash}
+	}
+	rec.OutOfSync.Revision = revision
+	rec.OutOfSync.Attempts++
+	rec.OutOfSync.Error = cause.Error()
+	rec.OutOfSync.At = at.UTC().Format(time.RFC3339)
+	s.Applications[app.Name] = rec
+	return rec.OutOfSync.Attempts
 }
 
 // State is the whole local metadata document.
@@ -87,6 +118,7 @@ func (s *State) RecordApplied(app model.Application, revision string, at time.Ti
 	rec.SpecHash = hash
 	rec.Revision = revision
 	rec.AppliedAt = at.UTC().Format(time.RFC3339)
+	rec.OutOfSync = nil
 	s.Applications[app.Name] = rec
 }
 

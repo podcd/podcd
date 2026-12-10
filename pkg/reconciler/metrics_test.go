@@ -18,14 +18,15 @@ func TestMetricsRenderTheState(t *testing.T) {
 	e := &Engine{store: store, log: slog.New(slog.DiscardHandler)}
 	e.ident.Host = "vm-1"
 	e.cfg.Repository = config.RepositorySpec{Name: "infra", Revision: "main"}
+	e.cfg.RetryLimit = 1
 	at := time.Unix(1700000000, 0)
 	if err := store.Save(state.State{
 		LastAttempt:  &state.Attempt{At: at.Add(time.Minute), Revisions: map[string]string{"infra": "a", "apps": "b"}, Offline: []string{"apps"}},
 		LastSuccess:  &state.Attempt{At: at, Revisions: map[string]string{"infra": "z"}},
 		FailureCount: 2,
 		Applications: map[string]state.AppRecord{
-			"web":   {Name: "web", Health: "unhealthy"},
-			"api":   {Name: "api", Health: "healthy"},
+			"web":   {Name: "web", Health: "unhealthy", OutOfSync: &state.OutOfSync{Attempts: 2}},
+			"api":   {Name: "api", Health: "healthy", OutOfSync: &state.OutOfSync{Attempts: 1}},
 			"fresh": {Name: "fresh"}, // never probed: no sample
 		},
 	}); err != nil {
@@ -62,6 +63,16 @@ podcd_repository_offline{repository="infra"} 0
 # TYPE podcd_application_healthy gauge
 podcd_application_healthy{application="api"} 1
 podcd_application_healthy{application="web"} 0
+# HELP podcd_application_out_of_sync 1 if the last update failed and the previous version runs again.
+# TYPE podcd_application_out_of_sync gauge
+podcd_application_out_of_sync{application="api"} 1
+podcd_application_out_of_sync{application="fresh"} 0
+podcd_application_out_of_sync{application="web"} 1
+# HELP podcd_application_degraded 1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.
+# TYPE podcd_application_degraded gauge
+podcd_application_degraded{application="api"} 0
+podcd_application_degraded{application="fresh"} 0
+podcd_application_degraded{application="web"} 1
 `
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)

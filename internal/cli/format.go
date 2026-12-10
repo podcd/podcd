@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,6 +73,8 @@ func printStatus(env *environment, st reconciler.Status) {
 		w.Flush()
 	}
 
+	printOutOfSync(env.out, st)
+
 	if len(st.Actual.Networks) == 0 {
 		return
 	}
@@ -91,6 +94,32 @@ func printStatus(env *environment, st reconciler.Status) {
 		fmt.Fprintf(w, "  %s\t%s%s\t%s\n", name, string(n.UnitState), owner, exists)
 	}
 	w.Flush()
+}
+
+// printOutOfSync lists applications whose update to the version in Git failed and was rolled back.
+func printOutOfSync(out io.Writer, st reconciler.Status) {
+	var w *tabwriter.Writer
+	for _, name := range slices.Sorted(maps.Keys(st.State.Applications)) {
+		rec := st.State.Applications[name]
+		o := rec.OutOfSync
+		if o == nil {
+			continue
+		}
+		if w == nil {
+			fmt.Fprintln(out, "\nout of sync (previous version back)")
+			w = table(out)
+		}
+		verdict := "retrying"
+		if reconciler.Degraded(rec, st.RetryLimit) {
+			verdict = "DEGRADED"
+		}
+		lines := strings.Split(o.Error, "\n")
+		fmt.Fprintf(w, "  %s\t%s\t%d failed of 1+%d\t%s\t%s (%s)\n", name, verdict, o.Attempts, st.RetryLimit,
+			model.ShortRev(o.SpecHash), lines[0], lines[len(lines)-1])
+	}
+	if w != nil {
+		_ = w.Flush()
+	}
 }
 
 func printPlan(w io.Writer, res reconciler.Result) {

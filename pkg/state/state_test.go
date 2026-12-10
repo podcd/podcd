@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -98,5 +99,25 @@ func TestHealthIsRecorded(t *testing.T) {
 	st.RecordHealth(model.Health{App: "api", Status: model.HealthHealthy, Message: "GET /health: 200", CheckedAt: time.Now()})
 	if st.Applications["api"].Health != "healthy" {
 		t.Fatalf("health was not recorded: %+v", st.Applications["api"])
+	}
+}
+
+// Rolled-back updates count per desired version; a success clears the record (#64).
+func TestRolledBackAttemptsCountPerVersion(t *testing.T) {
+	var s State
+	a := model.Application{Name: "api", Image: "a"}
+	b := model.Application{Name: "api", Image: "b"}
+	cause := errors.New("failed")
+	for i, step := range []struct {
+		app  model.Application
+		want int
+	}{{a, 1}, {a, 2}, {b, 1}} {
+		if got := s.RecordRolledBack(step.app, "rev", cause, time.Now()); got != step.want {
+			t.Errorf("step %d: %d attempts, want %d", i, got, step.want)
+		}
+	}
+	s.RecordApplied(b, "rev", time.Now())
+	if s.Applications["api"].OutOfSync != nil {
+		t.Error("a successful apply left the record")
 	}
 }

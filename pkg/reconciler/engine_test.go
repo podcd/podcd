@@ -9,13 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/secrets"
 	"github.com/podcd/podcd/pkg/state"
 )
@@ -30,6 +33,7 @@ type fakeRuntime struct {
 	networks map[string]model.ActualNetwork
 
 	applied  []string
+	tried    int // Apply calls, failed ones included
 	removed  []string
 	restarts []string
 	// networksApplied and networksRemoved record network actions in order.
@@ -75,6 +79,7 @@ func (f *fakeRuntime) Inspect(context.Context) (model.ActualState, error) {
 func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.tried++
 	if f.applyErr != nil {
 		return f.applyErr
 	}
@@ -473,6 +478,94 @@ func TestApplyFailureIsRecordedAndStopsTheRun(t *testing.T) {
 	if st.LastFailure == nil || !strings.Contains(st.LastFailure.Error, "image pull failed") {
 		t.Fatalf("the failure was not recorded: %+v", st.LastFailure)
 	}
+}
+
+// A version whose updates are rolled back is retried retryLimit times, then degraded: skipped without failing the
+// pass, until Git changes it, it succeeds, or `podcd reconcile` tries it once more (#64).
+func TestARolledBackVersionIsRetriedThenDegraded(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("starting podcd-api.service: failed\nthe previous version runs again: %w", runtime.ErrRolledBack)
+	e, repo := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 1
+	pass := func(opts Options, wantTried, wantAttempts int, wantErr, wantMetrics string) {
+		t.Helper()
+		_, err := e.Reconcile(context.Background(), opts)
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+			t.Errorf("want error %q, got %v", wantErr, err)
+		}
+		if rt.tried != wantTried {
+			t.Errorf("applies tried: %d, want %d", rt.tried, wantTried)
+		}
+		st, _ := e.store.Load()
+		if o := st.Applications["api"].OutOfSync; o == nil && wantAttempts > 0 || o != nil && o.Attempts != wantAttempts {
+			t.Errorf("out-of-sync record %+v, want %d attempts", o, wantAttempts)
+		}
+		var b strings.Builder
+		if err := e.WriteMetrics(&b, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), wantMetrics) {
+			t.Errorf("metrics lack %q:\n%s", wantMetrics, b.String())
+		}
+	}
+	const outOfSync, degraded, inSync = "out_of_sync{application=\"api\"} 1\n", "degraded{application=\"api\"} 1\n", "out_of_sync{application=\"api\"} 0\n"
+	pass(Options{}, 1, 1, "applying api", outOfSync)
+	pass(Options{}, 2, 2, "applying api", degraded) // the retry
+	pass(Options{}, 2, 2, "", degraded)             // skipped, the pass does not fail
+	if s, err := e.Status(context.Background()); err != nil || !slices.Equal(s.Degraded, []string{"api"}) || s.RetryLimit != 1 {
+		t.Errorf("status: degraded %v, retryLimit %d, %v", s.Degraded, s.RetryLimit, err)
+	}
+	pass(Options{Manual: true}, 3, 3, "applying api", degraded)
+
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	pass(Options{}, 4, 1, "applying api", outOfSync) // a new version starts over
+
+	rt.applyErr = errors.New("pulling example.com/api@sha256:cccc: manifest unknown")
+	pass(Options{}, 5, 1, "manifest unknown", outOfSync) // nothing stopped: no attempt
+	rt.applyErr = nil
+	pass(Options{}, 6, 0, "", inSync)
+
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	writeRepo(t, repo, oneApp)
+	pass(Options{}, 7, 1, "applying api", outOfSync)
+	writeRepo(t, repo, strings.Replace(oneApp, "applications: [api]", "applications: []", 1))
+	off := false
+	pass(Options{Prune: &off}, 7, 0, "", inSync) // left Git, kept by prune: false
+}
+
+// A degraded application is tried once more when degradedRetryInterval has passed since its last attempt, as
+// state.json records it (a restart keeps the timer); 0s never tries it.
+func TestADegradedApplicationIsRetriedAfterTheInterval(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit, e.cfg.DegradedRetryInterval = 0, time.Hour
+	pass := func(wantTried int) {
+		t.Helper()
+		_, _ = e.Reconcile(context.Background(), Options{})
+		if rt.tried != wantTried {
+			t.Errorf("applies tried: %d, want %d", rt.tried, wantTried)
+		}
+	}
+	age := func(d time.Duration) { // the last attempt, d ago
+		t.Helper()
+		st, _ := e.store.Load()
+		rec := st.Applications["api"]
+		rec.OutOfSync.At = time.Now().Add(-d).UTC().Format(time.RFC3339)
+		st.Applications["api"] = rec
+		if err := e.store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(1) // degraded at once: retryLimit 0
+	age(59 * time.Minute)
+	pass(1)
+	age(61 * time.Minute)
+	pass(2)
+	pass(2) // the failed try restarted the interval
+	e.cfg.DegradedRetryInterval = 0
+	age(48 * time.Hour)
+	pass(2)
 }
 
 func TestDryRunChangesNothing(t *testing.T) {
