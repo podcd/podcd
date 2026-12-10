@@ -420,14 +420,24 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
-		t.Errorf("want the bad marker reported, got %v", err)
+	if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+		t.Errorf("want the bad marker reported as a warning, got %v", err)
 	}
 	if got, _ := os.ReadFile(r.markerPath("api") + ".bad"); string(got) != "{}" {
 		t.Errorf("the bad marker was not kept aside: %q", got)
 	}
 	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
 		t.Errorf("the apply did not go on: active %v, manifest\n%s", m.active, m.played)
+	}
+
+	// A failed apply stays a failure, the note joined.
+	m = &systemdModel{fail: map[string][]int{"stage": {1}}, calls: map[string]int{}}
+	r, _, next = setUpUpdate(t, true, m)
+	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Apply(context.Background(), next); err == nil || errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), ".bad") {
+		t.Errorf("want a failure with the bad marker noted, got %v", err)
 	}
 }
 

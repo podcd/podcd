@@ -413,7 +413,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			return fmt.Errorf("%w; moving it aside: %w", readErr, mvErr)
 		}
 		defer func() {
-			err = errors.Join(err, fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker))
+			note := fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker)
+			if err == nil {
+				err = warning{note}
+			} else {
+				err = errors.Join(err, note)
+			}
 		}()
 	case old != nil:
 		_, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true})
@@ -609,6 +614,11 @@ type rolledBack struct{ error }
 
 func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
 func (e rolledBack) Unwrap() error        { return e.error }
+
+// warning is a successful apply's note.
+type warning struct{ error }
+
+func (e warning) Is(target error) bool { return target == runtime.ErrWarning }
 
 // replacedFiles are the files an apply has put in place so far.
 type replacedFiles struct{ manifest, unit bool }

@@ -84,7 +84,7 @@ func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	if f.onApply != nil {
 		f.onApply()
 	}
-	if f.applyErr != nil {
+	if f.applyErr != nil && !errors.Is(f.applyErr, runtime.ErrWarning) {
 		return f.applyErr
 	}
 	f.applied = append(f.applied, app.Name)
@@ -98,7 +98,7 @@ func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 		UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content,
 		SpecHash: u.SpecHash, UnitState: model.UnitActive,
 	}
-	return nil
+	return f.applyErr // nil or a warning
 }
 
 func (f *fakeRuntime) Remove(_ context.Context, app string) error {
@@ -634,6 +634,54 @@ func TestAManualReconcileRetriesEveryDegradedApplication(t *testing.T) {
 	_, err := e.Reconcile(context.Background(), Options{Manual: true})
 	if rt.tried != 4 || err == nil || !strings.Contains(err.Error(), "applying api") || !strings.Contains(err.Error(), "applying web") {
 		t.Fatalf("applies tried %d, %v; want both tried once more and both failures reported", rt.tried, err)
+	}
+}
+
+// An out-of-sync record clears once its version is on disk: an apply that succeeded with a warning, or one whose
+// record was not saved (agent killed after the apply).
+func TestAnOutOfSyncRecordClearsOnceItsVersionIsOnDisk(t *testing.T) {
+	degraded := func() (*Engine, *fakeRuntime) {
+		rt := newFakeRuntime()
+		rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+		e, _ := newTestEngine(t, rt, oneApp)
+		e.cfg.RetryLimit = 0
+		_, _ = e.Reconcile(context.Background(), Options{})
+		return e, rt
+	}
+	cleared := func(e *Engine, opts Options, what string) {
+		t.Helper()
+		_, err := e.Reconcile(context.Background(), opts)
+		if st, _ := e.store.Load(); err != nil || st.Applications["api"].OutOfSync != nil {
+			t.Errorf("%s: %v, record %+v; want a pass that succeeds and no record", what, err, st.Applications["api"].OutOfSync)
+		}
+	}
+
+	e, rt := degraded()
+	rt.applyErr = fmt.Errorf("bad marker: %w", runtime.ErrWarning)
+	cleared(e, Options{Manual: true}, "applied with a warning")
+
+	e, rt = degraded()
+	res, err := e.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.applyErr = nil
+	if err := rt.Apply(context.Background(), res.Desired.Applications[0]); err != nil { // on disk, record not saved
+		t.Fatal(err)
+	}
+	cleared(e, Options{}, "on disk, record not saved")
+	if rt.tried != 2 {
+		t.Errorf("applies tried %d, want 2: an application up to date is not applied", rt.tried)
+	}
+
+	// Git's version on disk with a marker: an update cut short, not done.
+	e, rt = degraded()
+	st, _ := e.store.Load()
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, SpecHash: st.Applications["api"].OutOfSync.SpecHash,
+		UnitFileHash: model.InterruptedUpdate + "x", UnitState: model.UnitInactive}
+	_, _ = e.Reconcile(context.Background(), Options{})
+	if st, _ = e.store.Load(); st.Applications["api"].OutOfSync == nil || st.Applications["api"].OutOfSync.Attempts != 2 {
+		t.Errorf("an update cut short cleared the record: %+v", st.Applications["api"].OutOfSync)
 	}
 }
 

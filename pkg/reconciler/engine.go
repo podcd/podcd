@@ -297,7 +297,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Actual = actual
 
-	clearOutOfSync(&st, desired, protected)
+	clearOutOfSync(&st, desired, actual, protected)
 	degraded := e.degraded(st, actual, opts.Manual)
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
@@ -477,7 +477,12 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				e.log.Debug("change", "app", action.App, "detail", d)
 			}
 			retry := Degraded(st.Applications[action.App], e.cfg.RetryLimit)
-			if err := e.rt.Apply(ctx, *action.Application); err != nil {
+			err := e.rt.Apply(ctx, *action.Application)
+			if errors.Is(err, runtime.ErrWarning) { // applied: the note alone fails nothing
+				e.log.Warn("applied with a warning", "app", action.App, "warning", err)
+				err = nil
+			}
+			if err != nil {
 				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt.
 				if errors.Is(err, runtime.ErrRolledBack) && ctx.Err() == nil {
 					hash := action.Application.SpecHash()
@@ -532,15 +537,21 @@ func degradedMessage(app, hash string, attempts int) string {
 	return fmt.Sprintf("application %s degraded: version %s failed %d times, previous version runs; waiting for a new commit or `podcd reconcile`", app, model.ShortRev(hash), attempts)
 }
 
-// clearOutOfSync drops records whose application Git no longer wants at that version. A protected application
-// (its own resolution failed) keeps its record: Git may still want that version.
-func clearOutOfSync(st *state.State, desired model.DesiredState, protected map[string]bool) {
+// clearOutOfSync drops records whose application Git no longer wants at that version, or whose version is on disk
+// (an apply that succeeded without its record saved). A protected application (its own resolution failed) keeps its
+// record: Git may still want that version.
+func clearOutOfSync(st *state.State, desired model.DesiredState, actual model.ActualState, protected map[string]bool) {
 	want := map[string]string{}
 	for _, a := range desired.Applications {
 		want[a.Name] = a.SpecHash()
 	}
 	for name, rec := range st.Applications {
-		if o := rec.OutOfSync; o != nil && !protected[name] && want[name] != o.SpecHash {
+		o, cur := rec.OutOfSync, actual.Apps[name]
+		if o == nil {
+			continue
+		}
+		onDisk := cur.SpecHash == o.SpecHash && !strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate)
+		if !protected[name] && want[name] != o.SpecHash || onDisk {
 			rec.OutOfSync = nil
 			st.Applications[name] = rec
 		}
