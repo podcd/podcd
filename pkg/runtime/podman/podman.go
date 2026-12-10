@@ -239,9 +239,13 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			if strings.HasSuffix(path, ".bad") {
 				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("set-aside update marker %s, which holds the manifest's secrets (delete it)", path))
 			} else {
+				// Inspect only reads: podcd plan and status run it too, without the reconcile lock. A marker that cannot
+				// be read stays where it is, and the message names it.
 				cur.UnitFileHash = model.InterruptedUpdate
 				if old, err := readMarker(path); err == nil && old != nil {
 					cur.Managed, cur.PreviousUnit = true, old.Unit
+				} else {
+					cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("update marker %s, which cannot be read and may hold the manifest's secrets (delete it)", path))
 				}
 			}
 			state.Apps[app] = cur

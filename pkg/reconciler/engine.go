@@ -332,10 +332,11 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			hold(m, fmt.Sprintf("Git dropped it, but container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
 		}
 	}
-	// Untouched, its marker kept: the interrupted update's previous version goes back once the conflict clears.
+	// Untouched, its marker kept: the version the marker holds goes back once the refusal is cleared. A marker that
+	// cannot be read holds none.
 	for name, why := range refused {
-		if strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate) {
-			refused[name] = errors.Join(why, errors.New("recovery pending: ownership conflict; the interrupted update's previous version goes back once it clears"))
+		if a := actual.Apps[name]; strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate) && len(a.PreviousUnit) > 0 {
+			refused[name] = errors.Join(why, errors.New("recovery pending: the interrupted update's previous version goes back once this is cleared"))
 		}
 	}
 	for name, a := range actual.Apps {

@@ -242,6 +242,9 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.UnitContent = slices.Concat(a.unit, []byte("\n"), a.unit2)
 			}
 		}
+		if a.bad {
+			cur.Leftovers = []string{"set-aside update marker /kube/." + name + ".update.bad, which holds the manifest's secrets (delete it)"}
+		}
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
 			if a.recoveryConflict() && cur.Conflict == "" {

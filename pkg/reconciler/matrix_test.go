@@ -684,7 +684,7 @@ func (r *mxRun) checkEnd() {
 			r.violate("inv1: stuck on podcd's own ordering: the host refuses it (%q) on every pass", refusal)
 		}
 	}
-	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ownership conflict") &&
+	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ") &&
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}

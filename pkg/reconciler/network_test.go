@@ -266,7 +266,7 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
 	actual := model.ActualState{
 		Apps: map[string]model.ActualApp{
-			"api":    {Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", UnitContent: on},
+			"api":    {Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", UnitContent: on, PreviousUnit: on},
 			"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}, // not podcd's, not in Git
 		},
 		Networks: map[string]model.ActualNetwork{"front": {Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
@@ -278,8 +278,18 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	}
 	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
-		!strings.Contains(err.Error(), "recovery pending: ownership conflict") {
+		!strings.Contains(err.Error(), "recovery pending: the interrupted update's previous version goes back once this is cleared") {
 		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)
+	}
+
+	// A marker that cannot be read, and no unit: nothing goes back, and the refusal does not promise it.
+	actual.Apps["api"] = model.ActualApp{Name: "api", UnitFileHash: model.InterruptedUpdate,
+		Leftovers: []string{"update marker /kube/.api.update, which cannot be read and may hold the manifest's secrets (delete it)"}}
+	desired.Applications = []model.Application{{Name: "api", Networks: []string{"front"}}}
+	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
+	if err == nil || strings.Contains(err.Error(), "recovery pending") ||
+		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file names it, only update marker /kube/.api.update, which cannot be read`) {
+		t.Errorf("want api refused with the marker to delete and no recovery promised, got %v", err)
 	}
 }
 
