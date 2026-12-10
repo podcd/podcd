@@ -578,6 +578,11 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 		h.violations = append(h.violations, "inv2: remove network touched "+name+", whose unit is foreign")
 		return fmt.Errorf("network %s: refused by the fake host", name)
 	}
+	for _, app := range h.runningOn(name) {
+		if h.apps[app].unowned() {
+			h.violations = append(h.violations, fmt.Sprintf("inv2: remove network touched %s, which %s, whose ownership is not established, uses", name, app))
+		}
+	}
 	stopped := h.stopDependents(name)
 	if h.docker && n.exists {
 		stopped = h.stopLabelled(name)

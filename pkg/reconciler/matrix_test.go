@@ -62,7 +62,7 @@ func (c mxCell) String() string {
 
 var (
 	mxRuntimes = []string{"podman", "docker"}
-	mxOps      = []string{"reconcile", "prune"}
+	mxOps      = []string{"reconcile", "prune", "remove-all"}
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
@@ -261,6 +261,8 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.host == "marker-v1-old" && (c.op != "reconcile" || c.net != "none" || c.git != "none" && c.git != "update" || c.out != "ok"):
 	case c.host == "invisible-on-net" && (c.op != "reconcile" || c.net != "subnet" && c.net != "none" || c.git != "none" && c.git != "update"):
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
+	case c.op == "remove-all" && (c.net != "none" || c.git != "none" || c.out != "ok" ||
+		!slices.Contains([]string{"running", "unit-gone", "conflict", "foreign-on-net", "foreign-labelled"}, c.host)):
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" && (c.git != "delete-prune" || !slices.Contains([]string{"conflict", "foreign-on-net"}, c.host)) || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
 		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict", "foreign-on-net"}, c.host)):
 	default:
@@ -466,7 +468,7 @@ func (r *mxRun) snapshot() string {
 	return r.h.snapshot() + b.String() + "err=" + r.lastErr
 }
 
-// pass runs one reconcile (or podcd prune) and checks the per-pass invariants.
+// pass runs one reconcile (or podcd prune, or podcd remove --all) and checks the per-pass invariants.
 func (r *mxRun) pass(op string) {
 	before := r.records()
 	ranBefore := map[string]string{}
@@ -480,11 +482,15 @@ func (r *mxRun) pass(op string) {
 	defer cancel()
 	r.h.cancel, r.h.calls, r.h.applies, r.h.probed, r.h.netStops = cancel, nil, nil, nil, nil
 	var err error
-	if op == "prune" {
+	if op != "reconcile" {
 		var res RemoveResult
-		res, err = r.e.Prune(ctx)
+		if op == "prune" {
+			res, err = r.e.Prune(ctx)
+		} else {
+			res, err = r.e.Remove(ctx, nil, true)
+		}
 		if err == nil && len(res.Failed) > 0 {
-			err = fmt.Errorf("prune failed: %v", res.Failed)
+			err = fmt.Errorf("%s failed: %v", op, res.Failed)
 		}
 	} else {
 		var res Result
@@ -876,8 +882,8 @@ func runMxCell(t *testing.T, fx *mxFixture, c mxCell, sum *mxSummary) {
 		prev := ""
 		for i := range max {
 			r.pass("reconcile")
-			if phase == 0 && i == 0 && c.op == "prune" {
-				r.pass("prune")
+			if phase == 0 && i == 0 && c.op != "reconcile" {
+				r.pass(c.op)
 			}
 			// The same host after a pass that stopped apps is a stop and restart every pass, not a fixed point.
 			if s := r.snapshot(); s == prev && len(r.h.netStops) == 0 {

@@ -21,6 +21,8 @@ type RemoveResult struct {
 	Skipped []string
 	// Unverified are named only by container labels or a set-aside update marker; never touched.
 	Unverified []string
+	// InUse are the networks left because something that stays on the host uses them.
+	InUse []string
 	// NotFound were asked for by name but are not on this host at all.
 	NotFound []string
 	// Failed maps name (networks as "network <name>") to its error; removal continues past failures.
@@ -41,7 +43,9 @@ func (e *Engine) RemoveCandidates(ctx context.Context, names []string, all bool)
 		return nil, nil, actual, err
 	}
 	if all {
-		return managedNames(actual), managedNetworkNames(actual), actual, nil
+		apps = managedNames(actual)
+		networks, _ = removableNetworks(actual, apps, nil)
+		return apps, networks, actual, nil
 	}
 	return names, nil, actual, nil
 }
@@ -61,6 +65,7 @@ func (e *Engine) Remove(ctx context.Context, names []string, all bool) (RemoveRe
 	res := e.removeApps(ctx, apps, networks, actual)
 	if all {
 		res.Unverified = Unverified(actual)
+		_, res.InUse = removableNetworks(actual, apps, nil)
 	}
 	return res, nil
 }
@@ -84,23 +89,11 @@ func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, 
 			apps = append(apps, n)
 		}
 	}
-	wantedNet, staying := map[string]bool{}, map[string]bool{}
+	wantedNet := map[string]bool{}
 	for _, n := range desired.Networks {
 		wantedNet[n.Name] = true
 	}
-	// Prune updates nothing: a network an application staying on the host joins stays too. So does one a foreign
-	// application or a conflicting one, whose removal is refused, joins, and one a container that is not podcd's is
-	// attached to: as in a reconcile, they are its users.
-	for name, a := range actual.Apps {
-		if !slices.Contains(apps, name) || a.Conflict != "" {
-			staying[name] = true
-		}
-	}
-	for _, n := range managedNetworkNames(actual) {
-		if !wantedNet[n] && !planner.UsedBy(n, actual, staying) && len(actual.Networks[n].Attached) == 0 {
-			networks = append(networks, n)
-		}
-	}
+	networks, _ = removableNetworks(actual, apps, wantedNet)
 	return apps, networks, actual, nil
 }
 
@@ -119,6 +112,29 @@ func (e *Engine) Prune(ctx context.Context) (RemoveResult, error) {
 	res := e.removeApps(ctx, apps, networks, actual)
 	res.Unverified = Unverified(actual)
 	return res, nil
+}
+
+// removableNetworks splits the managed networks, but those of keep, into the ones to remove once the leaving
+// applications are gone and the ones still in use. Nothing is updated, so a network an application staying on the
+// host joins stays too. So does one a foreign application or a conflicting one, whose removal is refused, joins, and
+// one a container that is not podcd's is attached to: as in a reconcile, they are its users.
+func removableNetworks(actual model.ActualState, leaving []string, keep map[string]bool) (remove, inUse []string) {
+	staying := map[string]bool{}
+	for name, a := range actual.Apps {
+		if !slices.Contains(leaving, name) || a.Conflict != "" {
+			staying[name] = true
+		}
+	}
+	for _, n := range managedNetworkNames(actual) {
+		switch {
+		case keep[n]:
+		case planner.UsedBy(n, actual, staying) || len(actual.Networks[n].Attached) > 0:
+			inUse = append(inUse, n)
+		default:
+			remove = append(remove, n)
+		}
+	}
+	return remove, inUse
 }
 
 // removeApps removes the named managed applications, then networks; caller holds the lock.

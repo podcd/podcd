@@ -125,6 +125,9 @@ func printRemoveResult(w io.Writer, res reconciler.RemoveResult) {
 	if len(res.Unverified) > 0 {
 		fmt.Fprintln(w, "ownership not verified, left alone: "+strings.Join(res.Unverified, ", "))
 	}
+	if len(res.InUse) > 0 {
+		fmt.Fprintln(w, "networks in use, left alone: "+strings.Join(res.InUse, ", "))
+	}
 	if len(res.NotFound) > 0 {
 		fmt.Fprintln(w, "not found: "+strings.Join(res.NotFound, ", "))
 	}

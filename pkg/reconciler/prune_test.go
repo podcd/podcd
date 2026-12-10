@@ -90,11 +90,12 @@ func TestRemoveNeverTouchesAnUnmanagedUnit(t *testing.T) {
 }
 
 // Labels name no podcd instance: remove, remove --all and prune report an application only they name, and never
-// remove it.
+// remove it, nor a network: which ones its containers are on is unknown.
 func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
 	rt.apps["old"] = model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
+	rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true}
 
 	named, err := e.Remove(context.Background(), []string{"old"}, false)
 	if err != nil {
@@ -115,6 +116,38 @@ func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
 	}
 	if slices.Contains(rt.removed, "old") {
 		t.Fatalf("runtime.Remove was called for an application only labels name: %v", rt.removed)
+	}
+	if len(rt.networksRemoved) > 0 || strings.Join(all.InUse, ",") != "front" {
+		t.Fatalf("want front left and reported as in use, got removed %v, in use %v", rt.networksRemoved, all.InUse)
+	}
+}
+
+// remove --all leaves a network something that stays on the host uses: a hand-made unit, an application whose removal
+// is refused, a container that is not podcd's. It removes the others.
+func TestRemoveAllLeavesTheNetworksOfWhatStays(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api")
+	for _, n := range []string{"byhand", "refused", "attached", "free"} {
+		rt.networks[n] = model.ActualNetwork{Name: n, Managed: true, UnitFile: "/units/" + renderer.NetworkFileName(n), Exists: true}
+	}
+	rt.apps["legacy"] = model.ActualApp{Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: []byte("[Kube]\nNetwork=" + renderer.NetworkFileName("byhand") + "\n")}
+	rt.apps["twice"] = model.ActualApp{Name: "twice", Managed: true, UnitFile: "/units/podcd-twice.kube", Conflict: "two unit files",
+		UnitContent: []byte("[Kube]\nNetwork=" + renderer.NetworkFileName("refused") + "\n")}
+	n := rt.networks["attached"]
+	n.Attached = []string{"stray"}
+	rt.networks["attached"] = n
+
+	_, candidates, _, err := e.RemoveCandidates(context.Background(), nil, true)
+	if err != nil || strings.Join(candidates, ",") != "free" {
+		t.Fatalf("want only free offered for removal, got %v, %v", candidates, err)
+	}
+	res, err := e.Remove(context.Background(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rt.networksRemoved, ",") != "free" || strings.Join(res.Networks, ",") != "free" || strings.Join(res.InUse, ",") != "attached,byhand,refused" {
+		t.Fatalf("want free removed and the others reported as in use, got removed %v, result %+v", rt.networksRemoved, res)
 	}
 }
 
