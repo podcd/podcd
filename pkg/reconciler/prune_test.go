@@ -3,10 +3,12 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 )
 
 func TestRemoveRemovesTheGivenNames(t *testing.T) {
@@ -286,6 +288,26 @@ func TestRemovePathsRefuseConflictingUnitFiles(t *testing.T) {
 		}
 		if name != "remove gone" && res.Failed["network oldnet"] == nil {
 			t.Fatalf("%s: oldnet not refused: %+v", name, res)
+		}
+	}
+}
+
+// A prune keeps a network Git dropped by what the units on the host reference, never by name.
+func TestPruneKeepsANetworkByReferenceNotByName(t *testing.T) {
+	for _, c := range []struct {
+		name, unit string
+		kept       bool
+	}{
+		{"front", "[Kube]\nYaml=/srv/front.yaml\n# podcd-front.network\n", false},                              // looks like front, not on it
+		{"legacy", "[Kube]\nYaml=/srv/legacy.yaml\nNetwork=" + renderer.NetworkFileName("front") + "\n", true}, // on front
+	} {
+		rt := newFakeRuntime()
+		e, _ := newTestEngine(t, rt, oneApp)
+		rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true}
+		rt.apps[c.name] = model.ActualApp{Name: c.name, UnitFile: "/units/" + renderer.KubeFileName(c.name), UnitContent: []byte(c.unit), UnitState: model.UnitActive}
+		apps, networks, _, err := e.PruneCandidates(context.Background())
+		if err != nil || len(apps) != 0 || slices.Contains(networks, "front") == c.kept {
+			t.Errorf("foreign %s: want front kept %v, got apps %v, networks %v, %v", c.name, c.kept, apps, networks, err)
 		}
 	}
 }
