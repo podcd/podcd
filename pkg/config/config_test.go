@@ -581,3 +581,32 @@ func TestHostIPMustBeAnAddress(t *testing.T) {
 		t.Fatalf("want the hostIP refused, got %v", err)
 	}
 }
+
+// A set PODCD_CONFIG is the only place looked at: a typo in it must fail,
+// never fall back to the live config in the user's home.
+func TestPodcdConfigNamingAMissingFileFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	live := filepath.Join(home, ".config", "podcd", "agent.yaml")
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte("envFile: /e\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "typo.yaml")
+	t.Setenv("PODCD_CONFIG", missing)
+
+	got, err := FindAgentConfig()
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("FindAgentConfig() = %q, %v; want an error naming %s", got, err, missing)
+	}
+	if DefaultConfigPath() != missing {
+		t.Fatalf("DefaultConfigPath() = %q, want %q", DefaultConfigPath(), missing)
+	}
+
+	t.Setenv("PODCD_CONFIG", "")
+	if got, err := FindAgentConfig(); err != nil || got != live {
+		t.Fatalf("without PODCD_CONFIG, FindAgentConfig() = %q, %v; want %s", got, err, live)
+	}
+}
