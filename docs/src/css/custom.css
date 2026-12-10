@@ -481,12 +481,13 @@ h3 code {
   }
 }
 
-/* draw.io diagrams are light artwork: white frame in both themes */
-.markdown img {
-  background: #ffffff;
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  padding: 1rem;
+/* welcome page mark: the 24 grid's middle band, as in the navbar */
+.welcome-mark {
+  display: block;
+  width: 7rem;
+  height: 3rem;
+  object-fit: cover;
+  margin-bottom: 1rem;
 }
 
 /* line under the welcome page h1 */
