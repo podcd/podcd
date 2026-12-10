@@ -472,8 +472,8 @@ func TestTheMarkerStaysUntilAVersionRuns(t *testing.T) {
 		{"start-fails": {1, 2}},             // the old version's start
 	} {
 		_, m, _ := applyFailing(t, true, fail)
-		if _, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); err != nil {
-			t.Errorf("%v failing in the rollback: want the marker kept, got %v", fail, err)
+		if info, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%v failing in the rollback: want the marker kept, mode 0600 (it holds the manifest's secrets), got %v, %v", fail, info, err)
 		}
 	}
 }
@@ -491,6 +491,9 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(r.markerPath("api") + ".bad"); string(got) != "{}" {
 		t.Errorf("the bad marker was not kept aside: %q", got)
+	}
+	if info, err := os.Stat(r.markerPath("api") + ".bad"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("want the marker moved aside to keep mode 0600, got %v, %v", info, err)
 	}
 	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
 		t.Errorf("the apply did not go on: active %v, manifest\n%s", m.active, m.played)
@@ -541,6 +544,10 @@ func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 		if a, ok := state.Apps[app]; !ok || a.Managed || !a.Unverified() {
 			t.Fatalf("%s: a marker set aside or unreadable establishes no ownership: %+v", app, a)
 		}
+	}
+	// The message names the file and says what to do with it.
+	if want := "ownership not verified: no podcd unit file names it, only set-aside update marker " + r.markerPath("bad") + ".bad, which holds the manifest's secrets (delete it)"; state.Apps["bad"].WhyNotVerified() != want {
+		t.Fatalf("want %q, got %q", want, state.Apps["bad"].WhyNotVerified())
 	}
 	if err := r.Remove(context.Background(), "gone"); err != nil {
 		t.Fatal(err)

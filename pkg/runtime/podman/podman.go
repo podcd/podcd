@@ -230,13 +230,15 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		for _, path := range append(markers, bad...) {
 			app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
 			cur, ok := state.Apps[app]
-			if ok && (cur.UnitFile != "" || strings.HasSuffix(path, ".bad")) {
+			if cur.UnitFile != "" {
 				continue
 			}
 			if !ok {
 				cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 			}
-			if !strings.HasSuffix(path, ".bad") {
+			if strings.HasSuffix(path, ".bad") {
+				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("set-aside update marker %s, which holds the manifest's secrets (delete it)", path))
+			} else {
 				cur.UnitFileHash = model.InterruptedUpdate
 				if old, err := readMarker(path); err == nil && old != nil {
 					cur.Managed, cur.PreviousUnit = true, old.Unit
