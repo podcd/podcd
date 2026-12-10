@@ -110,14 +110,19 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 
 	// A network an update moves an application off goes after that update: the old version runs on it until then.
-	updated := map[string]bool{}
+	// One whose subnet a network of this plan takes goes first all the same: that network cannot start before.
+	updated, subnets := map[string]bool{}, map[string]bool{}
 	for _, a := range plan.Actions {
 		if a.Kind == model.KindApplication && a.Type == model.ActionUpdate {
 			updated[a.App] = true
 		}
+		if a.Kind == model.KindNetwork && a.Type != model.ActionDelete && a.Type != model.ActionNoOp && a.Network.Subnet != "" {
+			subnets[a.Network.Subnet] = true
+		}
 	}
 	order := func(a model.Action) int {
-		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && usedBy(a.App, actual, updated) {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && usedBy(a.App, actual, updated) &&
+			!subnets[onDiskSubnet(actual.Networks[a.App].UnitContent)] {
 			return 6
 		}
 		return rank(a)
@@ -221,6 +226,16 @@ func onDiskNetworks(unit []byte) []string {
 		}
 	}
 	return names
+}
+
+// onDiskSubnet is the subnet a network unit on disk sets, or "".
+func onDiskSubnet(unit []byte) string {
+	for _, line := range strings.Split(string(unit), "\n") {
+		if subnet, ok := strings.CutPrefix(strings.TrimSpace(line), "Subnet="); ok {
+			return subnet
+		}
+	}
+	return ""
 }
 
 // usedBy reports whether the on-disk unit of one of these applications names this network.

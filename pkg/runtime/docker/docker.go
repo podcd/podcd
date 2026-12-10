@@ -936,17 +936,8 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 		if !recreate {
 			return nil
 		}
-		// Only podcd's containers: the planner restarts those; others would stay down. A
-		// foreign container still on the network makes the rm below fail instead.
-		out, err := r.dockerRun(ctx, "ps", "--quiet", "--filter", "network="+net.Name,
-			"--filter", "label="+config.LabelManaged+"=true")
-		if err != nil {
-			return fmt.Errorf("listing containers on network %s: %w", net.Name, err)
-		}
-		if ids := strings.Fields(out); len(ids) > 0 {
-			if _, err := r.dockerRun(ctx, append([]string{"stop"}, ids...)...); err != nil {
-				return fmt.Errorf("stopping containers on network %s: %w", net.Name, err)
-			}
+		if err := r.stopOn(ctx, net.Name); err != nil {
+			return err
 		}
 		if _, err := r.dockerRun(ctx, "network", "rm", net.Name); err != nil {
 			return fmt.Errorf("removing network %s so it can be recreated: %w", net.Name, err)
@@ -982,7 +973,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 }
 
 // RemoveNetwork deletes a network's record, and the network if podcd created
-// it (an adopted one is left alone), never forcing.
+// it (an adopted one is left alone), stopping podcd's containers on it, never forcing.
 func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
 		return fmt.Errorf("removing unit for network %s: %w", network, err)
@@ -994,8 +985,26 @@ func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	if !existing[network] {
 		return nil
 	}
+	if err := r.stopOn(ctx, network); err != nil {
+		return err
+	}
 	if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
 		return fmt.Errorf("removing network %s: %w", network, err)
+	}
+	return nil
+}
+
+// stopOn stops podcd's containers on a network, as podman's Requires= stops its pods. A foreign
+// container still on it makes the network rm fail instead.
+func (r *Runtime) stopOn(ctx context.Context, network string) error {
+	out, err := r.dockerRun(ctx, "ps", "--quiet", "--filter", "network="+network, "--filter", "label="+config.LabelManaged+"=true")
+	if err != nil {
+		return fmt.Errorf("listing containers on network %s: %w", network, err)
+	}
+	if ids := strings.Fields(out); len(ids) > 0 {
+		if _, err := r.dockerRun(ctx, append([]string{"stop"}, ids...)...); err != nil {
+			return fmt.Errorf("stopping containers on network %s: %w", network, err)
+		}
 	}
 	return nil
 }

@@ -33,9 +33,10 @@ type mxHost struct {
 	canceled map[string]bool   // a cancelled outcome fires once per version
 	cancel   func()            // cancels the running pass
 
-	calls      []string     // this pass's runtime calls, for the pass log
-	applies    []mxApplyRec // this pass's applies
-	violations []string     // what the host saw that breaks an invariant
+	subnets    map[string]bool // the subnets of Git's networks
+	calls      []string        // this pass's runtime calls, for the pass log
+	applies    []mxApplyRec    // this pass's applies
+	violations []string        // what the host saw that breaks an invariant
 }
 
 type mxApp struct {
@@ -393,6 +394,18 @@ func (h *mxHost) stopDependents(net string) []string {
 	return stopped
 }
 
+// stopLabelled is docker stop of podcd's labelled containers on a network, orphans too.
+func (h *mxHost) stopLabelled(net string) []string {
+	var stopped []string
+	for _, name := range h.runningOn(net) {
+		if a := h.apps[name]; !a.foreign {
+			a.ctr.state = "exited"
+			stopped = append(stopped, name)
+		}
+	}
+	return stopped
+}
+
 func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 	h.calls = append(h.calls, "apply network "+net.Name)
 	u, err := h.rend.RenderNetwork(net)
@@ -415,11 +428,7 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 			if !recreate {
 				return nil
 			}
-			for _, name := range h.runningOn(net.Name) { // docker stop of podcd's labelled containers, orphans too
-				if a := h.apps[name]; !a.foreign {
-					a.ctr.state = "exited"
-				}
-			}
+			h.stopLabelled(net.Name)
 			if users := h.runningOn(net.Name); len(users) > 0 {
 				return fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name)
 			}
@@ -453,7 +462,14 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 		h.violations = append(h.violations, "inv2: remove network touched "+name+", whose unit is foreign")
 		return fmt.Errorf("network %s: refused by the fake host", name)
 	}
-	for _, app := range h.stopDependents(name) {
+	stopped := h.stopDependents(name)
+	if h.docker && n.exists {
+		stopped = h.stopLabelled(name)
+	}
+	for _, app := range stopped {
+		if h.subnets[n.subnet] { // accepted: a network handing its subnet to another of Git's goes before that one starts
+			continue
+		}
 		h.violations = append(h.violations, fmt.Sprintf("inv4: removing network %s stopped %s's running version, which uses it", name, app))
 	}
 	n.unit = nil

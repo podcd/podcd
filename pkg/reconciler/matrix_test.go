@@ -34,11 +34,12 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"rename with the same subnet: the new network is created while the old one holds the subnet, every pass",
-		func(c mxCell) bool { return c.net == "rename-same" }, `already used|Pool overlaps|interrupted update never put`},
+	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again",
+		func(c mxCell) bool { return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted")) },
+		`ran before the pass and is down after it \(remove network front\)|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"unit file gone, containers running: a network they use is removed or recreated first and fails every pass",
 		func(c mxCell) bool { return c.host == "unit-gone" && c.net != "none" && c.net != "add" },
-		`is being used|active endpoints|ran before the pass and is down after it \(apply network front\)`},
+		`is being used|active endpoints|stopped api.s running version|ran before the pass and is down after it \(apply network front\)`},
 	{"podcd prune removes a network the running version of a degraded app still uses",
 		func(c mxCell) bool { return c.op == "prune" && c.host == "degraded" }, `network front`},
 	{"a due retry of a degraded app that fails without a rollback leaves its At: it is retried every pass",
@@ -734,6 +735,10 @@ func runMxCell(t *testing.T, fx *mxFixture, c mxCell, sum *mxSummary) {
 	prune := c.git != "delete-keep"
 	e.cfg.Prune = &prune
 	r := &mxRun{c: c, e: e, h: h, store: e.store.(*mxStore), desired: fx.after[branch], retriedAt: map[string]time.Duration{}}
+	h.subnets = map[string]bool{}
+	for _, n := range r.desired.Networks {
+		h.subnets[n.Subnet] = true
+	}
 	fx.seed(t, c, h, r.store)
 	r.log = append(r.log, "seed: "+h.snapshot())
 
