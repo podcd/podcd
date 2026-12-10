@@ -433,8 +433,8 @@ func TestACorruptLooseObjectIsClonedAgain(t *testing.T) {
 // the remote still answers.
 func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
 	for name, uploadPack := range map[string]string{
-		"the remote hangs up": `GIT_PROTOCOL= exec git upload-pack --advertise-refs "$@"`, // lists refs, sends no pack
-		"timeout":             `sleep 5; exec git upload-pack "$@"`,
+		"the remote hangs up": `GIT_PROTOCOL= exec git upload-pack --advertise-refs`, // lists refs, sends no pack
+		"timeout":             `sleep 5; exec git upload-pack`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := exec.LookPath("sh"); err != nil {
@@ -447,12 +447,8 @@ func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			script := filepath.Join(t.TempDir(), "upload-pack")
-			writeFile(t, script, "#!/bin/sh\n"+uploadPack+"\n")
-			if err := os.Chmod(script, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			run(t, repo.Dir, "config", "remote.origin.uploadpack", script) // a clone would not keep it
+			// git runs it through sh with the repository's path appended; a clone would not keep it.
+			run(t, repo.Dir, "config", "remote.origin.uploadpack", uploadPack)
 			repo.Timeout = 2 * time.Second
 			writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
 			run(t, upstream, "commit", "--quiet", "-am", "second")
@@ -460,7 +456,7 @@ func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
 			if got, err := repo.Sync(ctx); !errors.Is(err, ErrOffline) || got != sha {
 				t.Fatalf("Sync() = %s, %v; want offline on %s", got, err, sha)
 			}
-			if out := run(t, repo.Dir, "config", "remote.origin.uploadpack"); strings.TrimSpace(out) != script {
+			if out := run(t, repo.Dir, "config", "remote.origin.uploadpack"); strings.TrimSpace(out) != uploadPack {
 				t.Fatalf("the checkout was cloned again")
 			}
 		})
