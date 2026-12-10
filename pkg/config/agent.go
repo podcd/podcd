@@ -20,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/secrets"
 )
 
@@ -156,6 +157,15 @@ func (c AgentConfig) KubeDir() string { return filepath.Join(c.StateDir, "kube")
 
 // DockerDir holds the docker runtime's records and Compose projects.
 func (c AgentConfig) DockerDir() string { return filepath.Join(c.StateDir, "docker") }
+
+// Warnings lists what is allowed but unsafe in the configuration.
+func (c AgentConfig) Warnings() []string {
+	var w []string
+	if subprocess.RedactURLs(c.Repository.URL) != c.Repository.URL {
+		w = append(w, fmt.Sprintf("repository %q: url carries a user name or token, which errors and status hide but agent.yaml and the checkout's .git/config keep; put a token in repository.auth.token as a secret reference", c.Repository.Name))
+	}
+	return w
+}
 
 // LoadAgentConfig reads the agent configuration from path, applying defaults.
 func LoadAgentConfig(path string) (AgentConfig, error) {

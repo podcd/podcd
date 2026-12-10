@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -59,5 +60,12 @@ func Run(ctx context.Context, c Command) (string, error) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		msg += " (timed out)"
 	}
-	return stdout.String(), fmt.Errorf("%s %s: %s", filepath.Base(c.Bin), strings.Join(c.Args, " "), msg)
+	return stdout.String(), errors.New(RedactURLs(fmt.Sprintf("%s %s: %s", filepath.Base(c.Bin), strings.Join(c.Args, " "), msg)))
 }
+
+// httpUserInfo matches the user info of an http(s) URL, up to its last @: a token may be the password or the user name.
+var httpUserInfo = regexp.MustCompile(`(?i)(https?://)[^/\s]*@`)
+
+// RedactURLs hides the user info of every http(s) URL in s: errors and status end up in logs and state files.
+// ssh user names (git@host) carry no secret and stay.
+func RedactURLs(s string) string { return httpUserInfo.ReplaceAllString(s, "${1}***@") }

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/identity"
 	"github.com/podcd/podcd/pkg/model"
@@ -768,7 +769,7 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		Available:  available,
 		Why:        why,
 		State:      st,
-		Repo:       e.cfg.Repository,
+		Repo:       redactedRepo(e.cfg.Repository),
 		RetryLimit: e.cfg.RetryLimit,
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
@@ -878,4 +879,10 @@ func gitSecrets(cfg config.AgentConfig, tokenRefs map[string]string) *secrets.Re
 		private = append(private, v.AppRole.RoleID, v.AppRole.SecretID)
 	}
 	return secrets.ForGit(cfg.SecretsDir, cfg.EnvFile, private, files...)
+}
+
+// redactedRepo is the repository as status shows it: a token in its URL hidden.
+func redactedRepo(r config.RepositorySpec) config.RepositorySpec {
+	r.URL = subprocess.RedactURLs(r.URL)
+	return r
 }

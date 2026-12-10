@@ -646,3 +646,23 @@ func TestPodcdConfigNamingAMissingFileFails(t *testing.T) {
 		t.Fatalf("without PODCD_CONFIG, FindAgentConfig() = %q, %v; want %s", got, err, live)
 	}
 }
+
+func TestARepositoryURLWithAPasswordIsAWarning(t *testing.T) {
+	for url, warned := range map[string]bool{
+		"https://user:token@example.com/infra.git": true,
+		"https://:token@example.com/infra.git":     true,
+		"https://ghp_token@github.com/infra.git":   true,
+		"ssh://git@example.com/infra.git":          false,
+		"git@example.com:infra.git":                false,
+	} {
+		cfg := minimal()
+		cfg.Repository.URL = url
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("%s: want valid, got %v", url, err)
+		}
+		w := cfg.Warnings()
+		if got := len(w) == 1 && strings.Contains(w[0], "repository.auth.token") && !strings.Contains(w[0], "token@"); got != warned {
+			t.Errorf("%s: warned=%v, want %v (%v)", url, got, warned, w)
+		}
+	}
+}
