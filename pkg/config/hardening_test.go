@@ -97,7 +97,7 @@ spec:
 	if strings.Contains(manifest, "absent") {
 		t.Errorf("an undefined optional Secret is still referenced:\n%s", manifest)
 	}
-	if strings.Count(manifest, "name: present") < 3 || !strings.Contains(manifest, "emptyDir") {
+	if strings.Count(manifest, "name: web.present") < 3 || !strings.Contains(manifest, "emptyDir") {
 		t.Errorf("want the defined Secret kept and the secret volume emptied:\n%s", manifest)
 	}
 }
@@ -160,5 +160,57 @@ spec:
 		if want := host == "vm-2"; has != want {
 			t.Errorf("%s: secretRef in manifest = %v, want %v:\n%s", host, has, want, got.Applications[0].Manifest)
 		}
+	}
+}
+
+// Podman keeps played Secrets in one store per user and removes them when any pod naming them stops, so each
+// application plays its own copy, <app>.<name>, with every reference pointed at it.
+func TestEachApplicationPlaysItsOwnCopyOfASharedSecret(t *testing.T) {
+	pod := func(name string) string {
+		return `apiVersion: v1
+kind: Pod
+metadata: {name: ` + name + `}
+spec:
+  containers:
+    - name: c
+      image: nginx
+      envFrom: [{secretRef: {name: db}}]
+      env: [{name: P, valueFrom: {secretKeyRef: {name: db, key: k}}}]
+  volumes:
+    - {name: v, secret: {secretName: db}}
+    - {name: p, projected: {sources: [{secret: {name: db}}]}}
+`
+	}
+	ix := loadIndex(t, map[string]string{ //nolint:gosec // test fixture, not a credential
+		"host.yaml":   "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [api, web]}\n",
+		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {k: x}\n",
+		"api.yaml":    pod("api"),
+		"web.yaml":    pod("web"),
+	})
+	got, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range got.Applications {
+		manifest := string(app.Manifest)
+		if n := strings.Count(manifest, app.Name+".db"); n != 5 || strings.Contains(manifest, "name: db\n") || strings.Contains(manifest, "secretName: db\n") {
+			t.Errorf("%s: want the Secret and its four references named %s.db, found %d:\n%s", app.Name, app.Name, n, manifest)
+		}
+	}
+	if ix.Secrets["db"].Spec.Name != "db" || ix.Pods["api"].Spec.Spec.Volumes[0].Secret.SecretName != "db" {
+		t.Error("scoping changed the documents loaded from Git")
+	}
+}
+
+// The played name <app>.<secret> must fit podman's 253 characters.
+func TestAScopedSecretNameMustFitPodman(t *testing.T) {
+	long := strings.Repeat("s", 250)
+	ix := loadIndex(t, map[string]string{ //nolint:gosec // test fixture, not a credential
+		"host.yaml":   "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [api]}\n",
+		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: " + long + "}\nstringData: {k: x}\n",
+		"api.yaml":    "apiVersion: v1\nkind: Pod\nmetadata: {name: api}\nspec:\n  containers: [{name: c, image: nginx, envFrom: [{secretRef: {name: " + long + "}}]}]\n",
+	})
+	if _, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"}); err == nil || !strings.Contains(err.Error(), "over the 253 podman takes") {
+		t.Fatalf("want the long name refused, got %v", err)
 	}
 }

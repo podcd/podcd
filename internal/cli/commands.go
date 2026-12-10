@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/reconciler"
 )
 
@@ -40,14 +42,15 @@ func newPlanCommand(f *configFlags) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			res, err := env.engine.Plan(ctx)
-			if err != nil {
+			// Applications refused on their own still leave a plan for the others; show it, then fail.
+			if err != nil && !errors.As(err, new(*config.ProvisioningError)) {
 				return err
 			}
 			if out != "" {
-				return out.write(env.out, res.Plan)
+				return errors.Join(out.write(env.out, res.Plan), err)
 			}
 			printPlan(env.out, res)
-			return nil
+			return err
 		}),
 	}
 	out.addFlag(cmd)

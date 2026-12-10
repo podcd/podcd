@@ -1,9 +1,14 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,11 +23,108 @@ type Provisioner struct {
 	agent   *secrets.Resolver
 	targets map[string]config.Doc[config.ExternalSecretSpec] // target Secret name -> ExternalSecret
 	cache   map[string]corev1.Secret
+	// stores keeps each SecretStore's fetcher, and with it a Vault login, beyond one reconcile when the engine shares it.
+	stores *storeCache
+	// fetchers are the stores this reconcile has used; their reads are cached for this reconcile only.
+	fetchers map[string]secretFetcher
+}
+
+// storeCache holds one fetcher per SecretStore, replaced when the store's provider changes.
+type storeCache struct {
+	mu      sync.Mutex
+	entries map[string]storeEntry
+	log     *slog.Logger // where a failed revoke is reported; nil drops it
+}
+
+type storeEntry struct {
+	provider []byte // the provider as JSON, to tell a changed store
+	fetcher  secretFetcher
+}
+
+func newStoreCache() *storeCache { return &storeCache{entries: map[string]storeEntry{}} }
+
+// retain drops the stores Git no longer defines, with their logins and cached reads.
+func (c *storeCache) retain(stores map[string]config.Doc[config.SecretStoreSpec]) {
+	var dropped []secretFetcher
+	c.mu.Lock()
+	for name, e := range c.entries {
+		if _, ok := stores[name]; !ok {
+			dropped = append(dropped, e.fetcher)
+			delete(c.entries, name)
+		}
+	}
+	c.mu.Unlock()
+	c.revoke(dropped...)
+}
+
+// close drops every store, ending their logins.
+func (c *storeCache) close() {
+	c.mu.Lock()
+	dropped := make([]secretFetcher, 0, len(c.entries))
+	for _, e := range c.entries {
+		dropped = append(dropped, e.fetcher)
+	}
+	clear(c.entries)
+	c.mu.Unlock()
+	c.revoke(dropped...)
+}
+
+// revokeTimeout bounds how long dropping logins may take, all of them together.
+var revokeTimeout = 5 * time.Second
+
+// revoke ends the logins of fetchers being dropped, in parallel and outside the cache's lock, best effort:
+// a token left behind expires with its TTL, and the failure is logged.
+func (c *storeCache) revoke(fetchers ...secretFetcher) {
+	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, f := range fetchers {
+		if v, ok := f.(*vaultSecretFetcher); ok {
+			wg.Go(func() { logRevokeFailure(c.log, "a SecretStore", v.p.Revoke(ctx)) })
+		}
+	}
+	wg.Wait()
+}
+
+// logRevokeFailure reports a Vault login that could not be revoked; log may be nil.
+func logRevokeFailure(log *slog.Logger, whose string, err error) {
+	if err != nil && log != nil {
+		log.Warn("could not revoke the Vault login of "+whose+"; it expires with its TTL", "error", err)
+	}
+}
+
+// fetcher returns the store's fetcher, made anew only when there is none or the provider changed.
+func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, agent *secrets.Resolver) (secretFetcher, error) {
+	spec, err := json.Marshal(provider)
+	if err != nil {
+		return nil, err
+	}
+	// The bundle is read when the client is built: a changed file needs a new client.
+	if provider.Vault != nil {
+		spec = append(spec, secrets.CACertFingerprint(provider.Vault.CACert)...)
+	}
+	c.mu.Lock()
+	e, ok := c.entries[name]
+	if ok && bytes.Equal(e.provider, spec) {
+		c.mu.Unlock()
+		return e.fetcher, nil
+	}
+	f, err := newSecretFetcher(provider, agent)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	c.entries[name] = storeEntry{provider: spec, fetcher: f}
+	c.mu.Unlock()
+	if ok {
+		c.revoke(e.fetcher)
+	}
+	return f, nil
 }
 
 // NewProvisioner indexes ExternalSecrets by target name; agent resolves store credentials.
 func NewProvisioner(index *config.Index, agent *secrets.Resolver) *Provisioner {
-	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}}
+	p := &Provisioner{index: index, agent: agent, targets: map[string]config.Doc[config.ExternalSecretSpec]{}, cache: map[string]corev1.Secret{}, stores: newStoreCache(), fetchers: map[string]secretFetcher{}}
 	p.AddExternalSecrets(index.ExternalSecrets)
 	return p
 }
@@ -53,9 +155,16 @@ func (p *Provisioner) ProvisionSecret(ctx context.Context, name string) (corev1.
 	if !ok {
 		return corev1.Secret{}, false, fmt.Errorf("references unknown SecretStore %q", es.SecretStoreRef.Name)
 	}
-	fetcher, err := newSecretFetcher(storeDoc.Spec.Provider, p.agent)
-	if err != nil {
-		return corev1.Secret{}, false, err
+	fetcher, ok := p.fetchers[es.SecretStoreRef.Name]
+	if !ok {
+		var err error
+		if fetcher, err = p.stores.fetcher(es.SecretStoreRef.Name, storeDoc.Spec.Provider, p.agent); err != nil {
+			return corev1.Secret{}, false, err
+		}
+		if f, ok := fetcher.(interface{ forgetReads() }); ok {
+			f.forgetReads()
+		}
+		p.fetchers[es.SecretStoreRef.Name] = fetcher
 	}
 
 	data := make(map[string][]byte)
@@ -142,6 +251,9 @@ func newVaultSecretFetcher(spec *config.VaultStoreProvider, resolver *secrets.Re
 	}
 	return &vaultSecretFetcher{p: vp}, nil
 }
+
+// forgetReads starts a reconcile with fresh values: a secret rotated in Vault is seen by the next reconcile.
+func (v *vaultSecretFetcher) forgetReads() { v.p.ForgetReads() }
 
 // fetch returns one field (property) of the KV secret at key ("secret/prod/db").
 func (v *vaultSecretFetcher) fetch(ctx context.Context, key, property string) (string, error) {

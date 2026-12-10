@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/git"
@@ -27,12 +29,21 @@ type Source struct {
 	TokenRefs map[string]string
 	// SSHKeyRefs holds each repository's auth.sshKey reference by repo name.
 	SSHKeyRefs map[string]string
+	// KeyDir holds an SSH key for the length of a fetch when there is no XDG_RUNTIME_DIR; a folder pods cannot mount.
+	KeyDir string
 	// ValuesFiles are agent.yaml values files, by repo name.
 	ValuesFiles map[string][]string
+	// LockPath, when set, is held while checkouts are fetched and read, so two processes (the agent and
+	// `podcd plan`) never check out a tree the other is reading.
+	LockPath string
 
 	// offline holds the repositories whose outage was already warned about.
 	offline map[string]bool
 }
+
+// checkoutLockWait bounds the wait for the checkout lock: a holder stuck longer (a suspended `podcd plan`)
+// fails the reconcile, which is retried, instead of stalling the agent unseen.
+var checkoutLockWait = 6 * time.Minute
 
 // LoadIndex fetches and loads every repository, returning the index, the
 // agent.yaml values, the commits, and the repositories that were offline.
@@ -43,6 +54,22 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 	revisions := map[string]string{}
 	var offline []string
 	values := config.Values{}
+	if s.LockPath != "" {
+		lock, err := Acquire(s.LockPath)
+		if errors.Is(err, ErrLockHeld) {
+			// Another podcd is fetching or reading; wait, but not past one git timeout, and say so.
+			s.logger().Warn("waiting for another podcd to finish with the checkout", "lock", s.LockPath)
+			waitCtx, cancel := context.WithTimeout(ctx, checkoutLockWait)
+			lock, err = AcquireWait(waitCtx, s.LockPath)
+			cancel()
+			if err != nil {
+				return nil, nil, revisions, offline, err
+			}
+		} else if err != nil {
+			return nil, nil, revisions, offline, err
+		}
+		defer func() { _ = lock.Release() }() // closing drops the flock even if unlocking failed
+	}
 
 	for _, repo := range s.Repos {
 		if len(only) > 0 && !slices.Contains(only, repo.Name) {
@@ -61,7 +88,7 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 			if sha, _ = repo.Head(ctx); sha == "" {
 				return nil, nil, revisions, offline, err
 			}
-			err = fmt.Errorf("%w: %w", git.ErrOffline, err)
+			err = fmt.Errorf("git credentials: %w", err)
 		default:
 			return nil, nil, revisions, offline, err
 		}
@@ -71,10 +98,13 @@ func (s *Source) LoadIndex(ctx context.Context, only ...string) (*config.Index, 
 				delete(s.offline, repo.Name)
 				s.logger().Info("git remote reachable again", "repo", repo.Name, "revision", sha)
 			}
-		case errors.Is(err, git.ErrOffline) && sha != "":
+		case (errors.Is(err, git.ErrOffline) || errors.Is(err, secrets.ErrUnreachable)) && sha != "":
 			offline = append(offline, repo.Name)
 			// Warn once per outage; every pass after that is debug.
-			const msg = "git remote unreachable, using the commit already on disk"
+			msg := "git remote unreachable, using the commit already on disk"
+			if errors.Is(err, secrets.ErrUnreachable) {
+				msg = "vault unreachable for the git credentials, using the commit already on disk"
+			}
 			args := []any{"repo", repo.Name, "revision", sha, "error", err}
 			if s.offline[repo.Name] {
 				s.logger().Debug(msg, args...)
@@ -129,7 +159,7 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 	if err != nil {
 		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
 	}
-	path, remove, err := writeKey(key)
+	path, remove, err := writeKey(s.KeyDir, key)
 	if err != nil {
 		return noop, fmt.Errorf("repository %s: auth.sshKey: %w", repo.Name, err)
 	}
@@ -139,8 +169,14 @@ func (s *Source) resolveAuth(ctx context.Context, repo *git.Repository) (func(),
 
 // writeKey writes an SSH private key as a 0600 file in a new 0700 directory, under $XDG_RUNTIME_DIR
 // (memory, private to the user) when it is set, else the system temporary directory.
-func writeKey(key string) (string, func(), error) {
-	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "podcd-ssh-") //nolint:gosec // the agent user's own runtime directory
+func writeKey(fallbackDir, key string) (string, func(), error) {
+	parent := cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), fallbackDir)
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o700); err != nil { //nolint:gosec // XDG_RUNTIME_DIR or the agent's stateDir, never a path from Git
+			return "", nil, err
+		}
+	}
+	dir, err := os.MkdirTemp(parent, "podcd-ssh-") //nolint:gosec // the agent user's own runtime directory
 	if err != nil {
 		return "", nil, err
 	}

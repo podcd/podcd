@@ -7,11 +7,9 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -73,7 +71,7 @@ func newGetCommand(f *configFlags) *cobra.Command {
 				name = args[1]
 			}
 
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := interruptContext()
 			defer stop()
 			src, err := loadIndex(ctx, f, repo, revision)
 			if err != nil {
@@ -189,6 +187,9 @@ func loadIndex(ctx context.Context, f *configFlags, repo, revision string) (sour
 	env, setupErr := setup(*f)
 	if repo == "" && setupErr != nil {
 		return source{}, setupErr
+	}
+	if setupErr == nil {
+		defer closeEngine(env.engine)
 	}
 	if repo == "" || setupErr == nil && env.cfg.Repository.Name == repo {
 		var only []string

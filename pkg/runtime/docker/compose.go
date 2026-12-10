@@ -119,6 +119,8 @@ type service struct {
 	Restart         string                `json:"restart,omitempty"`
 	PullPolicy      string                `json:"pull_policy,omitempty"`
 	NetworkMode     string                `json:"network_mode,omitempty"`
+	Pid             string                `json:"pid,omitempty"`
+	Ipc             string                `json:"ipc,omitempty"`
 	Networks        map[string]attachment `json:"networks,omitempty"`
 	Ports           []port                `json:"ports,omitempty"`
 	Entrypoint      []string              `json:"entrypoint,omitempty"`
@@ -248,6 +250,12 @@ func compose(app string, m manifest, dir, pauseImage string) (composeFile, []fil
 			PullPolicy:    pullPolicy(c.ImagePullPolicy),
 			DependsOn:     map[string]dependency{infraService: {Condition: "service_started"}},
 			Restart:       restart,
+		}
+		if pod.Spec.HostPID {
+			s.Pid = "host"
+		}
+		if pod.Spec.HostIPC {
+			s.Ipc = "host"
 		}
 		if init {
 			s.Restart = "no"

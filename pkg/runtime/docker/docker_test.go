@@ -435,3 +435,45 @@ func TestPruneImagesRemovesUnusedAndCountsThem(t *testing.T) {
 		t.Fatalf("removed = %d, want 2", n)
 	}
 }
+
+// Files an apply killed before its rename staged (the manifest's and compose file's with resolved secrets) go
+// with the next apply or the removal of the application.
+func TestLeftoverStagedFilesAreSwept(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	a := app("web")
+	u, err := r.rend.Render(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plant := func() []string {
+		var paths []string
+		for _, target := range []string{u.Path, u.ManifestPath, r.composePath(a.Name)} {
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".tmp12345")
+			if err := os.WriteFile(p, []byte("SECRET=1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, p)
+		}
+		return paths
+	}
+	gone := func(when string, paths []string) {
+		for _, p := range paths {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("%s: %s was left behind", when, p)
+			}
+		}
+	}
+	paths := plant()
+	if err := r.Apply(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	gone("after an apply", paths)
+	paths = plant()
+	if err := r.Remove(context.Background(), a.Name); err != nil {
+		t.Fatal(err)
+	}
+	gone("after a removal", paths)
+}

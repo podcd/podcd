@@ -507,6 +507,48 @@ func TestReconcileRefusesToRunTwiceAtOnce(t *testing.T) {
 	}
 }
 
+// The reconcile lock and the checkout lock are released however a plan or reconcile ends.
+func TestLocksAreReleasedWhateverTheOutcome(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repoDir := newTestEngine(t, rt, twoApps)
+	e.source.LockPath = filepath.Join(e.cfg.ReposDir(), ".lock")
+	ctx := context.Background()
+	requireFree := func(outcome string) {
+		t.Helper()
+		for _, path := range []string{e.cfg.LockPath(), e.source.LockPath} {
+			lock, err := Acquire(path)
+			if err != nil {
+				t.Fatalf("after %s: %s is still held: %v", outcome, path, err)
+			}
+			_ = lock.Release()
+		}
+	}
+	if _, err := e.Plan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireFree("a plan")
+	if _, err := e.Reconcile(ctx, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	requireFree("a reconcile")
+	rt.applyErr = errors.New("apply failed")
+	writeRepo(t, repoDir, strings.Replace(twoApps, "sha256:aaaa", "sha256:bbbb", 1))
+	if _, err := e.Reconcile(ctx, Options{}); err == nil {
+		t.Fatal("the apply should fail")
+	}
+	requireFree("a failed apply")
+	rt.applyErr = nil
+	writeRepo(t, repoDir, strings.Replace(twoApps, "image:", "imagee:", 1))
+	if _, err := e.Reconcile(ctx, Options{}); err == nil {
+		t.Fatal("a bad commit should fail")
+	}
+	requireFree("a bad commit")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, _ = e.Reconcile(cancelled, Options{})
+	requireFree("a cancelled reconcile")
+}
+
 func TestBrokenConfigDoesNotTouchTheHost(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, twoApps)

@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/git"
 	"github.com/podcd/podcd/pkg/secrets"
@@ -59,5 +61,51 @@ func TestLoadIndexFollowsLinksFromPathToTheRestOfTheCheckout(t *testing.T) {
 	}
 	if values["linked"] != true {
 		t.Fatalf("the shared values file was not loaded: %v", values)
+	}
+}
+
+// Loading waits for whoever holds the checkout lock (the agent, or `podcd plan` in another process) and gives
+// up when its context ends, rather than checking out a tree the other is reading.
+func TestLoadIndexWaitsForTheCheckoutLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos", ".lock")
+	held, err := AcquireWait(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Source{LockPath: path}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, _, _, _, err := s.LoadIndex(ctx); err == nil || !strings.Contains(err.Error(), "waiting for lock") {
+		t.Fatalf("loaded while the lock was held: %v", err)
+	}
+	// The agent's context never ends; the wait still does.
+	saved := checkoutLockWait
+	checkoutLockWait = 100 * time.Millisecond
+	_, _, _, _, err = s.LoadIndex(context.Background())
+	checkoutLockWait = saved
+	if err == nil || !strings.Contains(err.Error(), "waiting for lock") {
+		t.Fatalf("waited past checkoutLockWait: %v", err)
+	}
+	go func() { time.Sleep(100 * time.Millisecond); _ = held.Release() }()
+	if _, _, _, _, err := s.LoadIndex(context.Background()); err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+}
+
+// A lock that cannot be taken at all (not held by anyone) is reported at once, not waited for.
+func TestLoadIndexReportsALockItCannotTake(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a directory made read-only so the lock cannot be created
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restored for cleanup
+	s := &Source{LockPath: filepath.Join(dir, "repos", ".lock")}
+	started := time.Now()
+	_, _, _, _, err := s.LoadIndex(context.Background())
+	if err == nil {
+		t.Skip("the directory is writable anyway (running as root?)")
+	}
+	if strings.Contains(err.Error(), "waiting for lock") || time.Since(started) > time.Second {
+		t.Fatalf("waited for a lock nobody holds: %v", err)
 	}
 }

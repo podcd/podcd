@@ -24,7 +24,7 @@ func newLintCommand() *cobra.Command {
 			"*.tpl files are rendered per host against that host's Environment/Group/Host values;\n" +
 			"--values adds the lowest-precedence layer beneath them, the same way a host's own\n" +
 			"agent.yaml repository.values would.\n" +
-			"Exits non-zero on any finding.",
+			"Exits non-zero on any finding other than a warning.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths := args
@@ -56,10 +56,19 @@ func newLintCommand() *cobra.Command {
 				fmt.Fprintf(w, "ok: %d host(s) compile cleanly\n", n)
 				return nil
 			}
+			failed := 0
 			for _, f := range findings {
+				if f.Warning {
+					fmt.Fprintf(w, "host %s: warning: %s\n", f.Host, f.Err)
+					continue
+				}
+				failed++
 				fmt.Fprintf(w, "host %s: %s\n", f.Host, f.Err)
 			}
-			return fmt.Errorf("%d finding(s)", len(findings))
+			if failed > 0 {
+				return fmt.Errorf("%d finding(s)", failed)
+			}
+			return nil
 		},
 	}
 	out.addFlag(cmd)

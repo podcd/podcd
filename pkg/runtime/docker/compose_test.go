@@ -236,6 +236,24 @@ func TestHostNetworkPodHasNoPortsOrHostname(t *testing.T) {
 	}
 }
 
+// hostPID and hostIPC reach every container, init containers too; docker would otherwise drop them unseen.
+func TestHostPIDAndHostIPCReachEveryContainer(t *testing.T) {
+	spec := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  hostPID: true\n  hostIPC: true\n  initContainers:\n  - name: i\n    image: i\n  containers:\n  - name: c\n    image: i\n"
+	m, err := parseManifest([]byte(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf, _, err := compose("p", m, "/d", "pause")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"i", "c"} {
+		if s := cf.Services[name]; s.Pid != "host" || s.Ipc != "host" {
+			t.Errorf("%s: pid %q ipc %q", name, s.Pid, s.Ipc)
+		}
+	}
+}
+
 func TestSecretVolumeFilesTakeTheVolumeMode(t *testing.T) {
 	spec := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\nstringData:\n  key: v\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - name: c\n    image: i\n    volumeMounts:\n    - name: sec\n      mountPath: /run/secrets/key\n      subPath: key\n  volumes:\n  - name: sec\n    secret:\n      secretName: s\n      defaultMode: 0400\n"
 	m, err := parseManifest([]byte(spec))

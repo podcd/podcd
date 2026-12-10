@@ -127,3 +127,29 @@ func TestVaultBlockAndSSHKey(t *testing.T) {
 		})
 	}
 }
+
+// podPolicy paths expand ~ like the other paths in agent.yaml, and a relative one is refused.
+func TestPodPolicyPaths(t *testing.T) {
+	t.Setenv("HOME", "/home/podcd")
+	head := "host: h\nenvFile: /etc/podcd/agent.env\nrepository: {url: https://git.example.com/infra.git}\n"
+	cfg, err := loadAgent(t, head+"podPolicy:\n  allowHostPaths: [~/data]\n  allowAgentPaths: [~/.ssh]\n")
+	if err != nil || cfg.PodPolicy.AllowHostPaths[0] != "/home/podcd/data" || cfg.PodPolicy.AllowAgentPaths[0] != "/home/podcd/.ssh" {
+		t.Errorf("~ in podPolicy: %+v, %v", cfg.PodPolicy, err)
+	}
+	for key := range map[string]bool{"allowHostPaths": true, "allowAgentPaths": true} {
+		if _, err := loadAgent(t, head+"podPolicy:\n  "+key+": [data]\n"); err == nil || !strings.Contains(err.Error(), "podPolicy."+key+": \"data\" must be an absolute path") {
+			t.Errorf("relative %s: %v", key, err)
+		}
+	}
+}
+
+// allowCapabilities takes names with or without CAP_, any case; anything else is refused.
+func TestPodPolicyCapabilities(t *testing.T) {
+	head := "host: h\nenvFile: /etc/podcd/agent.env\nrepository: {url: https://git.example.com/infra.git}\n"
+	if _, err := loadAgent(t, head+"podPolicy:\n  allowCapabilities: [NET_ADMIN, cap_sys_time]\n"); err != nil {
+		t.Errorf("valid capabilities: %v", err)
+	}
+	if _, err := loadAgent(t, head+"podPolicy:\n  allowCapabilities: [\"NET ADMIN\"]\n"); err == nil || !strings.Contains(err.Error(), "not a capability name") {
+		t.Errorf("invalid capability: %v", err)
+	}
+}

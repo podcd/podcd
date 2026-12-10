@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/podcd/podcd/pkg/config"
@@ -42,6 +44,25 @@ type Engine struct {
 
 	// logins maps a registry to the credentials last logged in with.
 	logins map[string]model.RegistryLogin
+	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
+	stores *storeCache
+}
+
+// Close ends the Vault logins the engine holds, its SecretStores' and agent.yaml's own, together and within
+// revokeTimeout. Call it once the engine is no longer used.
+func (e *Engine) Close() {
+	var wg sync.WaitGroup
+	if e.stores != nil {
+		wg.Go(e.stores.close)
+	}
+	if e.source != nil && e.source.Secrets != nil {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+			defer cancel()
+			logRevokeFailure(e.log, "agent.yaml", e.source.Secrets.Revoke(ctx)) // best effort: a token left behind expires with its TTL
+		})
+	}
+	wg.Wait()
 }
 
 // NewEngine builds an engine from the agent configuration.
@@ -77,13 +98,15 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 	}
 
 	e := &Engine{
-		cfg:   cfg,
-		ident: ident,
-		rt:    rt,
-		rend:  rend,
-		store: state.NewFileStore(cfg.StatePath()),
-		log:   log,
+		cfg:    cfg,
+		ident:  ident,
+		rt:     rt,
+		rend:   rend,
+		store:  state.NewFileStore(cfg.StatePath()),
+		log:    log,
+		stores: newStoreCache(),
 	}
+	e.stores.log = log
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
 	agentSecrets, err := agentSecrets(cfg)
 	if err != nil {
@@ -93,7 +116,9 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		Repos:       repos,
 		TokenRefs:   tokenRefs,
 		SSHKeyRefs:  map[string]string{},
+		KeyDir:      cfg.StateDir,
 		ValuesFiles: valuesFiles,
+		LockPath:    filepath.Join(cfg.ReposDir(), ".lock"),
 		Host:        ident.Host,
 		Secrets:     agentSecrets,
 		GitSecrets:  gitSecrets(cfg, tokenRefs),
@@ -168,31 +193,44 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
 	prov := NewProvisioner(index, e.source.GitSecrets)
+	if e.stores != nil { // nil in an engine built without NewEngine
+		e.stores.retain(index.SecretStores)
+		prov.stores = e.stores
+	}
 	desired, err := index.Resolve(ctx, config.ResolveOptions{
 		Host:      e.source.Host,
 		Secrets:   prov,
 		Revisions: revisions,
 		Values:    values,
 	})
-	if err == nil || errors.As(err, new(*config.ProvisioningError)) {
-		logins, loginErr := e.registryLogins(ctx, index, prov)
-		if loginErr != nil {
-			return model.DesiredState{}, offline, revisions, nil, loginErr
-		}
-		desired.Logins = logins
-	}
-	if err == nil {
-		return desired, offline, revisions, nil, nil
-	}
-	var provisioningErr *config.ProvisioningError
-	if !errors.As(err, &provisioningErr) {
+	var failed *config.ProvisioningError
+	if err != nil && !errors.As(err, &failed) {
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
-	protected := make(map[string]bool, len(provisioningErr.Applications))
-	for app := range provisioningErr.Applications {
+	for _, w := range desired.Warnings {
+		e.log.Warn(w)
+	}
+	// A pod the host's policy refuses is left as it is on the host; the others reconcile.
+	if refused := checkPodPolicy(e.cfg, desired.Applications); len(refused) > 0 {
+		if failed == nil {
+			failed = &config.ProvisioningError{Applications: map[string]error{}}
+		}
+		maps.Copy(failed.Applications, refused)
+		desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
+	}
+	logins, loginErr := e.registryLogins(ctx, index, prov)
+	if loginErr != nil {
+		return model.DesiredState{}, offline, revisions, nil, loginErr
+	}
+	desired.Logins = logins
+	if failed == nil {
+		return desired, offline, revisions, nil, nil
+	}
+	protected := make(map[string]bool, len(failed.Applications))
+	for app := range failed.Applications {
 		protected[app] = true
 	}
-	return desired, offline, revisions, protected, provisioningErr
+	return desired, offline, revisions, protected, failed
 }
 
 // Plan returns what would change, changing nothing.
@@ -200,9 +238,11 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	var res Result
 	res.Started = time.Now()
 
-	desired, offline, _, _, err := e.desiredState(ctx)
-	if err != nil {
-		return res, err
+	// As in Reconcile: applications that failed on their own are left out and not pruned, and the plan for
+	// the others is returned with the error.
+	desired, offline, _, protected, resolveErr := e.desiredState(ctx)
+	if resolveErr != nil && len(protected) == 0 {
+		return res, resolveErr
 	}
 	res.Offline = offline
 	res.Desired = desired
@@ -213,13 +253,13 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	}
 	res.Actual = actual
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil)})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected})
 	if err != nil {
 		return res, err
 	}
 	res.Plan = plan
 	res.Elapsed = time.Since(res.Started)
-	return res, nil
+	return res, resolveErr
 }
 
 // Reconcile makes the host match Git and checks health, under the reconcile lock.

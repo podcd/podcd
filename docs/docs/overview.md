@@ -28,9 +28,23 @@ Per application of the `Host`, desired against actual:
 
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.
 - Destructive actions are logged before they run. The first failure stops the run and is recorded.
+- An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running. Each retry of the same commit repeats the update, and its downtime, until it succeeds or Git changes.
 - A failed reconcile is retried after `retryInterval`, doubling up to `maxRetryInterval`. After a success, `interval` resumes.
 - `jitter` adds a random delay to `interval`, so a fleet does not hit Git in lockstep.
 - `imagePrune` (off by default, e.g. `24h`): after a successful reconcile, remove images no container uses (`podman image prune --all`).
+
+## Agents per host
+
+| Setup | Support |
+|---|---|
+| One agent per host | Supported |
+| Several agents on one host | Possible, but experimental and not encouraged |
+
+Every agent of a user labels its containers and networks the same way, and treats any labelled one as its own. With `prune` on, one agent removes the applications of the others. To run more than one agent anyway:
+
+- Give each its own `unitDir` and `stateDir`.
+- Declare each application name in one agent only.
+- Set `prune: false` on every agent but one.
 
 ## State
 
@@ -67,7 +81,7 @@ The endpoint has no authentication and names the host, the version and every app
 :::
 
 - Containerized agent (`examples/quadlet`): it has its own loopback. Set `metricsAddress: 0.0.0.0:9464` and publish it with `PublishPort=127.0.0.1:9464:9464`.
-- Scraper in a container (e.g. Grafana Alloy deployed by podcd): give its pod `hostNetwork: true` to reach the loopback address. The pod then shares the host's network namespace: it reaches every host port and its own ports open on the host. Use it only for a scraper you trust.
+- Scraper in a container (e.g. Grafana Alloy deployed by podcd): give its pod `hostNetwork: true` to reach the loopback address. The pod then shares the host's network namespace: it reaches every host port and its own ports open on the host. Use it only for a scraper you trust. The host's `podPolicy` must allow it: set `allowHostNetwork: true` in `agent.yaml`.
 
 ```hcl
 prometheus.scrape "podcd" {

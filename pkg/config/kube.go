@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -145,6 +146,9 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 			if cp.HostPort == 0 {
 				continue
 			}
+			if cp.HostIP != "" && net.ParseIP(cp.HostIP) == nil {
+				p.add("container %q: hostIP %q is not an IP address", c.Name, cp.HostIP)
+			}
 			app.Ports = append(app.Ports, model.Port{
 				Host:      int(cp.HostPort),
 				Container: int(cp.ContainerPort),
@@ -187,6 +191,23 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 		}
 	}
 
+	app.HostPaths = hostPaths(pod, &p)
+	app.HostPID = pod.Spec.HostPID
+	app.HostNetwork = pod.Spec.HostNetwork
+	app.HostIPC = pod.Spec.HostIPC
+	for _, c := range allContainers(pod) {
+		if sc := c.SecurityContext; sc != nil && sc.Capabilities != nil {
+			for _, cap := range sc.Capabilities.Add {
+				if n := NormalizeCapability(string(cap)); !slices.Contains(app.Capabilities, n) {
+					app.Capabilities = append(app.Capabilities, n)
+				}
+			}
+		}
+	}
+	slices.Sort(app.Capabilities)
+	app.Privileged = slices.ContainsFunc(allContainers(pod), func(c corev1.Container) bool {
+		return c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged
+	})
 	// Referenced ConfigMaps and Secrets must exist unless optional.
 	refs := collectRefs(pod)
 	var configMaps []corev1.ConfigMap
@@ -248,6 +269,12 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	pod.Spec.ImagePullSecrets = nil
 
 	checkFiles(&p, pod, configMaps, secretDocs)
+	for _, s := range secretDocs {
+		// podman refuses longer secret names; see scopeSecrets.
+		if n := len(name) + 1 + len(s.Name); n > validation.DNS1123SubdomainMaxLength {
+			p.add("Secret %q: played as %s.%s, %d characters, over the %d podman takes; shorten the Secret's name", s.Name, name, s.Name, n, validation.DNS1123SubdomainMaxLength)
+		}
+	}
 
 	if err := p.err(); err != nil {
 		return model.Application{}, err
@@ -260,6 +287,8 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	pod.Labels[LabelManaged] = "true"
 	pod.Labels[LabelApp] = name
 
+	pod, secretDocs = scopeSecrets(name, pod, secretDocs)
+	pod = readOnlyProjections(pod)
 	manifest, err := renderManifest(pod, configMaps, secretDocs)
 	if err != nil {
 		return model.Application{}, fmt.Errorf("pod %q: %w", name, err)
@@ -377,6 +406,52 @@ func dropSecretRefs(pod corev1.Pod, names map[string]bool) corev1.Pod {
 	return pod
 }
 
+// scopeSecrets names each played Secret <app>.<name> and points the pod's references at it. Podman keeps
+// played Secrets in the agent user's one secret store and removes them when any pod naming them stops, so
+// two applications sharing a Secret would take it from each other; application names hold no dot, so the
+// scoped names cannot collide. It edits a deep copy, as dropSecretRefs does.
+func scopeSecrets(app string, pod corev1.Pod, secretDocs []corev1.Secret) (corev1.Pod, []corev1.Secret) {
+	if len(secretDocs) == 0 {
+		return pod, secretDocs
+	}
+	scoped := func(name string) string { return app + "." + name }
+	out := make([]corev1.Secret, len(secretDocs))
+	for i, s := range secretDocs {
+		s.ObjectMeta = *s.ObjectMeta.DeepCopy()
+		s.Name = scoped(s.Name)
+		out[i] = s
+	}
+	pod = *pod.DeepCopy()
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range cs {
+			for j := range cs[i].EnvFrom {
+				if r := cs[i].EnvFrom[j].SecretRef; r != nil {
+					r.Name = scoped(r.Name)
+				}
+			}
+			for j := range cs[i].Env {
+				if v := cs[i].Env[j].ValueFrom; v != nil && v.SecretKeyRef != nil {
+					v.SecretKeyRef.Name = scoped(v.SecretKeyRef.Name)
+				}
+			}
+		}
+	}
+	for i := range pod.Spec.Volumes {
+		v := &pod.Spec.Volumes[i]
+		if v.Secret != nil {
+			v.Secret.SecretName = scoped(v.Secret.SecretName)
+		}
+		if v.Projected != nil {
+			for j := range v.Projected.Sources {
+				if s := v.Projected.Sources[j].Secret; s != nil {
+					s.Name = scoped(s.Name)
+				}
+			}
+		}
+	}
+	return pod, out
+}
+
 // renderManifest writes the played documents in a fixed order.
 func renderManifest(pod corev1.Pod, configMaps []corev1.ConfigMap, secretDocs []corev1.Secret) ([]byte, error) {
 	var b bytes.Buffer
@@ -480,4 +555,94 @@ func kubeRestartPolicy(p corev1.RestartPolicy) string {
 	default:
 		return "always"
 	}
+}
+
+// hostPaths lists every host path the pod reaches: each hostPath volume, mounted or not, and each
+// subPath beneath one. The host's pod policy judges them, so a path the agent cannot judge is refused here.
+func hostPaths(pod corev1.Pod, p *problems) []model.HostPath {
+	for _, key := range slices.Sorted(maps.Keys(pod.Annotations)) {
+		switch {
+		case strings.HasPrefix(key, "io.podman.annotations.volumes-from/"):
+			p.add("annotation %s: mounting another container's volumes is not supported", key)
+		case strings.HasPrefix(key, "io.podman.annotations.cid-file"):
+			// podman removes the file this names along with the container.
+			p.add("annotation %s: naming a container ID file on the host is not supported", key)
+		case runtimeAnnotation(key) && !passedAnnotation(key):
+			p.add("annotation %s is read by the container runtime and is not passed on; podcd passes on %s", key, strings.Join(passedAnnotations, ", "))
+		}
+	}
+	var paths []model.HostPath
+	index := map[string]int{}
+	for _, v := range pod.Spec.Volumes {
+		if v.HostPath == nil {
+			continue
+		}
+		// A relative, ~ or .. path can mean one place to podcd and another to the runtime.
+		if path := v.HostPath.Path; !filepath.IsAbs(path) || slices.Contains(strings.Split(path, "/"), "..") {
+			p.add("volume %q: hostPath %q must be absolute and hold no .. element", v.Name, path)
+			continue
+		}
+		index[v.Name] = len(paths)
+		paths = append(paths, model.HostPath{Path: v.HostPath.Path})
+	}
+	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		for _, m := range c.VolumeMounts {
+			i, ok := index[m.Name]
+			switch {
+			case !ok:
+			case m.SubPath == "":
+				paths[i].Writable = paths[i].Writable || !m.ReadOnly
+			default:
+				paths = append(paths, model.HostPath{Path: filepath.Join(paths[i].Path, m.SubPath), Writable: !m.ReadOnly})
+			}
+		}
+	}
+	return paths
+}
+
+// runtimeAnnotationPrefixes are the annotation namespaces podman and the OCI runtime act on. Some name files
+// on the host, replace the seccomp filter or change the container's groups, so only passedAnnotations of
+// them reach the runtime; any other annotation is a label to it.
+var runtimeAnnotationPrefixes = []string{"io.podman.", "io.containers.", "io.kubernetes.cri-o.", "io.kubernetes.cri.", "run.oci.", "bind-mount-options"}
+
+// passedAnnotations are the runtime annotations a pod may carry: an exact key, or a key with a /container suffix.
+var passedAnnotations = []string{
+	"io.podman.annotations.init", "io.podman.annotations.init.container.type", "io.podman.annotations.autoremove",
+	"io.podman.annotations.infra.name", "io.podman.annotations.kube.health.check",
+	"io.containers.autoupdate", "io.containers.sdnotify",
+}
+
+func runtimeAnnotation(key string) bool {
+	return slices.ContainsFunc(runtimeAnnotationPrefixes, func(prefix string) bool { return strings.HasPrefix(key, prefix) })
+}
+
+func passedAnnotation(key string) bool {
+	base, _, _ := strings.Cut(key, "/")
+	return slices.Contains(passedAnnotations, base)
+}
+
+// readOnlyProjections mounts every ConfigMap, Secret, projected and downwardAPI volume read-only, as
+// Kubernetes does. The runtime writes their files again at each start; a container that could swap one for
+// a link would have the content written wherever the link points. It edits a deep copy.
+func readOnlyProjections(pod corev1.Pod) corev1.Pod {
+	projected := map[string]bool{}
+	for _, v := range pod.Spec.Volumes {
+		if v.ConfigMap != nil || v.Secret != nil || v.Projected != nil || v.DownwardAPI != nil {
+			projected[v.Name] = true
+		}
+	}
+	if len(projected) == 0 {
+		return pod
+	}
+	pod = *pod.DeepCopy()
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range cs {
+			for j := range cs[i].VolumeMounts {
+				if m := &cs[i].VolumeMounts[j]; projected[m.Name] {
+					m.ReadOnly = true
+				}
+			}
+		}
+	}
+	return pod
 }

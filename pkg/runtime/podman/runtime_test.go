@@ -49,6 +49,17 @@ func (f *fake) has(bin, argSub string) bool {
 	return false
 }
 
+// of returns the calls made to bin.
+func (f *fake) of(bin string) []call {
+	var calls []call
+	for _, c := range f.calls {
+		if c.bin == bin {
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
 func (f *fake) count(bin string) int {
 	n := 0
 	for _, c := range f.calls {
@@ -68,6 +79,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 		t.Fatal(err)
 	}
 	r.exec = f.run
+	r.settle = 0 // a rollback reads the state once; TestAPreviousVersionThatDiesRightAfterItsStartIsReported waits
 	return r, f
 }
 
@@ -425,8 +437,34 @@ func TestApplyWritesFilesThenReloadsThenRestarts(t *testing.T) {
 			t.Errorf("%s has mode %v, want %v", path, info.Mode().Perm(), perm)
 		}
 	}
-	if len(f.calls) != 2 || f.calls[0].args != "--user daemon-reload" || f.calls[1].args != "--user restart podcd-api.service" {
+	if sys := f.of("systemctl"); len(sys) != 2 || sys[0].args != "--user daemon-reload" || sys[1].args != "--user restart podcd-api.service" {
 		t.Fatalf("want daemon-reload then restart, got %+v", f.calls)
+	}
+}
+
+// An update stops the pod while the old manifest is still on disk, so Quadlet's kube down removes what that
+// manifest played (Secrets under an old name would otherwise stay in podman's store).
+func TestApplyStopsWithTheOldManifestBeforeReplacingIt(t *testing.T) {
+	var manifestAtStop string
+	var r *Runtime
+	r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Join(args, " ") == "--user stop podcd-api.service" {
+			b, _ := os.ReadFile(r.rend.ManifestPath("api"))
+			manifestAtStop = string(b)
+		}
+		return "", nil
+	})
+	old := writeUnit(t, r, app("api"), true)
+	next := app("api")
+	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
+	if err := r.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if manifestAtStop != string(old.Manifest) {
+		t.Errorf("stopped with manifest %q, want the old one", manifestAtStop)
+	}
+	if sys := f.of("systemctl"); len(sys) != 4 || sys[1].args != "--user stop podcd-api.service" || sys[3].args != "--user restart podcd-api.service" {
+		t.Fatalf("want show, stop, daemon-reload, restart; got %+v", f.calls)
 	}
 }
 
@@ -724,5 +762,39 @@ func TestLoginSendsThePasswordOnStdinOnly(t *testing.T) {
 	if err := r.Login(context.Background(), "registry.example.com", "robot", "s3cret"); err == nil ||
 		!strings.Contains(err.Error(), "registry.example.com") || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("want an error naming the server and not the password, got %v", err)
+	}
+}
+
+// The journal quoted for a failed start or a gone pod is the last run's, not earlier runs' lines.
+func TestJournalTailsAreTheLastRuns(t *testing.T) {
+	r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case bin == "podman":
+			return "[]", nil
+		case strings.Contains(joined, "restart"):
+			return "", errors.New("Job for podcd-api.service failed")
+		case strings.Contains(joined, "--property=InvocationID"):
+			return "run2\n", nil
+		case bin == "journalctl" && strings.Contains(joined, "_SYSTEMD_INVOCATION_ID=run2"):
+			return "this run's line\n", nil
+		case bin == "journalctl":
+			return "an earlier run's line\n", nil
+		}
+		return "", nil
+	})
+	err := r.Apply(context.Background(), app("api"))
+	if err == nil || !strings.Contains(err.Error(), "this run's line") || strings.Contains(err.Error(), "earlier run") {
+		t.Errorf("a failed start should quote its own run only, got: %v", err)
+	}
+	if !f.has("journalctl", "_SYSTEMD_INVOCATION_ID=run2 + USER_INVOCATION_ID=run2") {
+		t.Errorf("systemd's lines about the run belong to it too: %+v", f.calls)
+	}
+	h, err := r.Health(context.Background(), model.Application{Name: "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.Message, "this run's line") || strings.Contains(h.Message, "earlier run") {
+		t.Errorf("a gone pod should quote its last run only: %s", h.Message)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -55,6 +56,11 @@ type Runtime struct {
 
 	// exec runs every podman, systemctl and journalctl call; tests replace it.
 	exec func(context.Context, subprocess.Command) (string, error)
+	// stage and commit write an application's files; tests replace them to fail a step.
+	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
+	commit func(*atomicfile.Staged) error
+	// settle is how long a rollback watches the previous version after its restart before it reports it running.
+	settle time.Duration
 }
 
 // New returns a Podman runtime writing units into opts.UnitDir.
@@ -66,6 +72,9 @@ func New(opts Options) *Runtime {
 		journalctl: "journalctl",
 		timeout:    cmp.Or(opts.Timeout, 2*time.Minute),
 		exec:       subprocess.Run,
+		stage:      atomicfile.Stage,
+		commit:     (*atomicfile.Staged).Commit,
+		settle:     2 * time.Second,
 	}
 	r.rend = &renderer.Renderer{UnitDir: opts.UnitDir, KubeDir: opts.KubeDir}
 	return r
@@ -362,15 +371,79 @@ func parseShowBlocks(out string) map[string]map[string]string {
 }
 
 // Apply writes the unit for one application and (re)starts it.
-func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
+//
+// Both files are staged beside their targets and missing images pulled first, so a full disk, an unwritable
+// folder or an image that cannot be pulled fails before anything stops. Quadlet's stop runs kube down on the manifest on disk, so the old version is stopped
+// before its manifest is replaced: what it played is taken down, its Secrets in podman's store included.
+// Applications that share a fixed host port cannot run side by side, so stop-and-replace is the update;
+// the downtime is the stop and the start. From the stop on, a failure at any step, the new version's start
+// included, puts the old files back and starts the old version again if it was running.
+func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
 		return err
 	}
-
+	// A killed apply leaves its staged files behind, the manifest's with resolved secrets; the reconcile lock
+	// keeps any other apply of this application away.
+	_ = atomicfile.Sweep(unit.ManifestPath)
+	_ = atomicfile.Sweep(unit.Path)
 	// Manifest may contain resolved secrets: readable by the agent user only.
-	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
+	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
+	if err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	defer newManifest.Discard()
+	newUnit, err := r.stage(unit.Path, unit.Content, 0o644)
+	if err != nil {
+		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
+	}
+	defer newUnit.Discard()
+	// Missing images are pulled before the stop: a pull that fails, or would run past the start's timeout,
+	// leaves the running version alone. kube play then pulls only what it pulls again anyway (:latest).
+	for _, image := range app.ImageList() {
+		if _, err := r.podmanRun(ctx, "image", "exists", image); err == nil {
+			continue
+		}
+		if _, err := r.podmanRun(ctx, "pull", "--quiet", image); err != nil {
+			return fmt.Errorf("pulling %s for %s: %w", image, app.Name, err)
+		}
+	}
+
+	var replaced replacedFiles
+	retiring, retired := false, false // a unit of this application under an older file name: being retired, or stopped and removed
+	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
+		oldUnit, unitErr := os.ReadFile(unit.Path)
+		// A state systemd does not give counts as running when the unit file is there: starting a stopped
+		// application is a smaller harm than leaving a running one down. A service that runs counts even with its
+		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
+		// state is read with an uncancelled context.
+		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
+		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
+			wasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
+		defer func() {
+			if err == nil {
+				return
+			}
+			// On a line of its own: the error may end with the journal's tail.
+			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
+			case restoreErr != nil:
+				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			case old.wasRunning:
+				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
+			case retired:
+				// shortcut: a unit under an older file name, retired below, is not put back; such an
+				// application stays stopped until an apply succeeds.
+				err = fmt.Errorf("%w\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds", err)
+			case retiring:
+				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
+			default:
+				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
+			}
+		}()
+		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
+			return fmt.Errorf("stopping %s: %w", unit.ServiceName, err)
+		}
 	}
 
 	// Retire units for this app under another file name (older podcd).
@@ -378,14 +451,25 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 		if stale == unit.Path {
 			continue
 		}
+		// stopUnitFile deletes the manifest the old unit names, normally this application's: the rollback
+		// writes it back.
+		retiring, retired, replaced.manifest = true, false, true // retired tells of the last one only
 		if err := r.stopUnitFile(ctx, stale); err != nil {
 			return err
 		}
+		retired = true
 	}
 
-	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
+	// Two renames are not atomic together; the unit records the manifest's hash, so the planner sees a
+	// half-replaced pair as drift, and a failure here puts the old pair back.
+	if err := r.commit(newManifest); err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	replaced.manifest = true
+	if err := r.commit(newUnit); err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
+	replaced.unit = true
 
 	if err := r.daemonReload(ctx); err != nil {
 		return err
@@ -396,6 +480,106 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 	return nil
 }
 
+// activeState reads systemd's ActiveState of the service: inactive for a unit systemd does not know.
+func (r *Runtime) activeState(ctx context.Context, service string) (string, error) {
+	out, err := r.systemctlRun(ctx, "show", "--property=ActiveState", "--value", service)
+	return strings.TrimSpace(out), err
+}
+
+// settledState reads the service's state until it has stayed active (or reloading) for r.settle, and returns
+// the first other state it sees: a version that exits right after its start shows as active at first.
+func (r *Runtime) settledState(ctx context.Context, service string) (string, error) {
+	deadline := time.Now().Add(r.settle)
+	for {
+		state, err := r.activeState(ctx, service)
+		if err != nil || !slices.Contains([]string{"active", "reloading"}, state) || !time.Now().Before(deadline) {
+			return state, err
+		}
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
+	}
+}
+
+// previousVersion is what an apply found on disk and running before it stopped the application.
+type previousVersion struct {
+	manifest, unit []byte
+	hadUnit        bool
+	wasRunning     bool
+}
+
+// replacedFiles are the files an apply has put in place so far.
+type replacedFiles struct{ manifest, unit bool }
+
+// restore puts back the files an apply replaced and the old version's state.
+//
+// Once the unit was replaced, the apply's restart may have run, and its start job may still be pending, running
+// or waiting to restart (Restart=always). So restore first stops the service with the new files still on disk:
+// the job ends, and kube down takes down what the new version played. Then it puts the unit back (or removes
+// it), then the manifest, reloads, and restarts the old version if it was running; a restart, unlike a start,
+// is never folded into a start job the stop could not end. It requires the old version active afterwards, and
+// still active r.settle later, when systemd tells its state.
+// Before the unit was replaced nothing new ran, so a start suffices. It does not start anything when a file
+// could not be put back: the pair on disk would be neither version. When the reload fails, the restart plays
+// whatever unit systemd still has loaded with the old manifest, as systemd's own restart would.
+//
+// A stop that failed is no failure of the restore when the old version runs again afterwards (the restart
+// replaced whatever job the stop left); it comes back as a note for the error's last line.
+func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousVersion, replaced replacedFiles) (note string, err error) {
+	put := func(path string, data []byte, mode os.FileMode) error {
+		s, err := r.stage(path, data, mode)
+		if err != nil {
+			return err
+		}
+		defer s.Discard()
+		return r.commit(s)
+	}
+	var errs []error
+	var stopErr error
+	if replaced.unit {
+		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
+			stopErr = fmt.Errorf("stopping the new version: %w", err)
+		}
+		var err error
+		if old.hadUnit {
+			err = put(unit.Path, old.unit, 0o644)
+		} else {
+			err = removeIfExists(unit.Path)
+		}
+		if err != nil {
+			return "", errors.Join(stopErr, fmt.Errorf("unit: %w", err))
+		}
+	}
+	if replaced.manifest {
+		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
+			return "", errors.Join(stopErr, fmt.Errorf("manifest: %w", err))
+		}
+	}
+	if replaced.unit {
+		if err := r.daemonReload(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if old.wasRunning {
+		verb := "start"
+		if replaced.unit {
+			verb = "restart"
+		}
+		if _, err := r.systemctlRun(ctx, verb, unit.ServiceName); err != nil {
+			errs = append(errs, fmt.Errorf("starting %s: %w", unit.ServiceName, err))
+		} else if state, err := r.settledState(ctx, unit.ServiceName); err == nil && !slices.Contains([]string{"active", "reloading"}, state) {
+			// activating, after the start returned, is a version that exited and waits to restart.
+			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, state))
+		}
+	}
+	if len(errs) > 0 || stopErr != nil && !old.wasRunning {
+		// Not running it again, a stop that failed may have left the new version's job behind.
+		return "", errors.Join(append([]error{stopErr}, errs...)...)
+	}
+	if stopErr != nil {
+		note = " (" + strings.ReplaceAll(stopErr.Error(), "\n", "; ") + ")" // the error's last line stays one line
+	}
+	return note, nil
+}
+
 // Remove stops an application and deletes its unit and manifest. Volumes (data) are kept.
 func (r *Runtime) Remove(ctx context.Context, app string) error {
 	// Match by header as Inspect does, so older file names are removed too.
@@ -404,11 +588,18 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 		files = []string{filepath.Join(r.unitDir, renderer.KubeFileName(app))}
 	}
 	for _, path := range files {
+		// Files a killed apply staged, the manifest's with resolved secrets. Not in stopUnitFile: Apply retires
+		// units through it while its own staged files wait beside the same paths.
+		_ = atomicfile.Sweep(path)
+		if content, err := os.ReadFile(path); err == nil && yamlPathOf(content) != "" {
+			_ = atomicfile.Sweep(yamlPathOf(content))
+		}
 		if err := r.stopUnitFile(ctx, path); err != nil {
 			return err
 		}
 	}
 	_ = removeIfExists(r.rend.ManifestPath(app))
+	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}
@@ -515,8 +706,12 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.
 func (r *Runtime) lastContainerOutput(ctx context.Context, app string) string {
-	out, err := r.run(ctx, r.journalctl, "--user", "-u", renderer.ServiceName(app),
-		"_COMM=conmon", "-n", "3", "--no-pager", "--output=cat")
+	// The containers' output carries the run's _SYSTEMD_INVOCATION_ID.
+	match := []string{"-u", renderer.ServiceName(app)}
+	if id := r.invocation(ctx, renderer.ServiceName(app)); id != "" {
+		match = []string{"_SYSTEMD_INVOCATION_ID=" + id}
+	}
+	out, err := r.run(ctx, r.journalctl, append(append([]string{"--user"}, match...), "_COMM=conmon", "-n", "3", "--no-pager", "--output=cat")...)
 	if err != nil {
 		return ""
 	}
@@ -761,11 +956,26 @@ func (r *Runtime) daemonReload(ctx context.Context) error {
 
 // diagnose returns the tail of the unit's journal, to append to an error.
 func (r *Runtime) diagnose(ctx context.Context, app string) string {
-	logs, err := r.Logs(ctx, app, 15)
+	// The run's own lines carry _SYSTEMD_INVOCATION_ID, systemd's lines about it USER_INVOCATION_ID.
+	match := []string{"-u", renderer.ServiceName(app)}
+	if id := r.invocation(ctx, renderer.ServiceName(app)); id != "" {
+		match = []string{"_SYSTEMD_INVOCATION_ID=" + id, "+", "USER_INVOCATION_ID=" + id}
+	}
+	logs, err := r.run(ctx, r.journalctl, append(append([]string{"--user"}, match...), "-n", "15", "--no-pager", "--output=short-iso")...)
 	if err != nil || strings.TrimSpace(logs) == "" {
 		return ""
 	}
 	return "\nlast log lines for " + renderer.ServiceName(app) + ":\n" + strings.TrimRight(logs, "\n")
+}
+
+// invocation returns the ID of the service's last run, so a journal tail leaves earlier runs out; empty when
+// systemd does not say, and the tail then covers the whole unit.
+func (r *Runtime) invocation(ctx context.Context, service string) string {
+	id, err := r.systemctlRun(ctx, "show", "--property=InvocationID", "--value", service)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(id)
 }
 
 func (r *Runtime) systemctlRun(ctx context.Context, args ...string) (string, error) {

@@ -3,8 +3,10 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +75,13 @@ type VaultProvider struct {
 	token       string
 	tokenExpiry time.Time
 	cache       map[string]cacheEntry
+	// refused holds the paths the current token was refused on while it could not look itself up, so such a
+	// refusal costs one login, not a login every time. A path leaves it when a read of it succeeds; it is
+	// reset with the token.
+	refused map[string]bool
+	// canLookup is set once the current token has looked itself up: its refusals are told apart from a
+	// revoked token by asking again, every time. Reset with the token.
+	canLookup bool
 }
 
 type cacheEntry struct {
@@ -120,7 +129,7 @@ func NewVaultProvider(opts VaultOptions) (*VaultProvider, error) {
 			client.Transport = transport
 		}
 	}
-	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}}, nil
+	return &VaultProvider{opts: opts, client: client, cache: map[string]cacheEntry{}, refused: map[string]bool{}}, nil
 }
 
 // Scheme implements Provider.
@@ -203,10 +212,18 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 
 	data, status, err := v.readOnce(ctx, ref)
-	if status == http.StatusForbidden {
-		// The token expired or was revoked underneath us: log in again, once.
+	if status == http.StatusForbidden && (v.canLookup || !v.refused[cacheKey]) && !v.tokenValid(ctx) {
+		// The token expired or was revoked underneath us: log in again, once. A 403 for a token that is
+		// still valid is a policy refusal; logging in again would only add a token. A token that may not
+		// look itself up (no default policy) cannot tell, so a refusal it meets again after a fresh login
+		// is remembered for that token instead.
 		v.token = ""
 		data, status, err = v.readOnce(ctx, ref)
+	}
+	if status == http.StatusForbidden {
+		v.refused[cacheKey] = true
+	} else if err == nil {
+		delete(v.refused, cacheKey)
 	}
 	if err != nil {
 		return nil, err
@@ -220,6 +237,24 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 	v.cache[cacheKey] = cacheEntry{data: data, expires: time.Now().Add(v.opts.CacheTTL)}
 	return data, nil
+}
+
+// tokenValid asks Vault whether the current token is still alive. Only a refusal counts as no: without an
+// answer (a network error, a 5xx, a 429) the token is kept, since logging in again would abandon a live one.
+// The caller holds the mutex.
+func (v *VaultProvider) tokenValid(ctx context.Context) bool {
+	if v.token == "" {
+		return false
+	}
+	_, status, err := v.do(ctx, http.MethodGet, v.opts.Address+"/v1/auth/token/lookup-self", nil)
+	switch {
+	case err == nil && status == http.StatusOK:
+		v.canLookup = true
+		return true
+	case err == nil && (status == http.StatusForbidden || status == http.StatusUnauthorized):
+		return false
+	}
+	return true
 }
 
 // readOnce performs one authenticated read. The caller holds the mutex.
@@ -285,6 +320,9 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("vault: token: %w", err)
 		}
+		if t != v.token {
+			v.refused, v.canLookup = map[string]bool{}, false
+		}
 		v.token, v.tokenExpiry = t, time.Time{}
 		return nil
 	}
@@ -317,12 +355,39 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 	}
 	v.token = login.Auth.ClientToken
 	v.tokenExpiry = time.Time{}
+	v.refused, v.canLookup = map[string]bool{}, false
 	if login.Auth.LeaseDuration > 0 {
 		// Renew a little early rather than racing the expiry.
 		ttl := time.Duration(login.Auth.LeaseDuration) * time.Second
 		v.tokenExpiry = time.Now().Add(ttl - ttl/10)
 	}
 	return nil
+}
+
+// Revoke ends a token the provider got by logging in, for a provider that is being dropped. A token it was
+// given (token mode) belongs to whoever made it and is left alone.
+func (v *VaultProvider) Revoke(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.opts.Token != nil || v.token == "" {
+		return nil
+	}
+	_, status, err := v.do(ctx, http.MethodPost, v.opts.Address+"/v1/auth/token/revoke-self", nil)
+	v.token = ""
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK {
+		return statusErr(status)
+	}
+	return nil
+}
+
+// ForgetReads drops cached reads and keeps the login, so the next read sees what Vault holds now.
+func (v *VaultProvider) ForgetReads() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	clear(v.cache)
 }
 
 // ReadPath returns all key/value pairs at path (first segment is the KV mount,
@@ -367,6 +432,21 @@ func (v *VaultProvider) do(ctx context.Context, method, url string, payload []by
 	}
 	return out, resp.StatusCode, nil
 }
+
+// CACertFingerprint identifies a CA bundle's content, so a client built from it can be rebuilt when the
+// bundle changes; "" when it cannot be read (building the client then reports why).
+func CACertFingerprint(path string) string {
+	if path == "" {
+		return ""
+	}
+	pem, err := readCACert(path)
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(sha256Sum(pem))
+}
+
+func sha256Sum(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
 
 // maxCACertBytes bounds a caCert read; the path comes from Git, so it may name anything.
 const maxCACertBytes = 1 << 20

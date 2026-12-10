@@ -97,7 +97,8 @@ repository:
 # A Vault or OpenBao server the agent reads its own credentials from, for
 # vault: references in this file (repository.auth.token,
 # repository.auth.sshKey, registry username and password). Git cannot use
-# it: SecretStores in Git name their own server and login.
+# it: SecretStores in Git name their own server and login. The login is
+# revoked, best effort, when a podcd command or the agent ends.
 # vault:
 #   server: https://bao.example.internal:8200
 #   namespace: team-a
@@ -118,6 +119,29 @@ repository:
 # KEY=value file read for env: references (and loaded by the systemd unit).
 # Re-read on every lookup so rotation needs no restart.
 # envFile: /home/podcd/.config/podcd/agent.env
+
+# What pods from Git may reach on this host. allowHostPaths lists the
+# folders hostPath volumes may come from; unset, every path is allowed.
+# Whatever that list says, a pod may not mount a path that reaches the
+# agent's own files - its home folder and runtime folder (which hold this
+# file, envFile, stateDir, unitDir, SSH keys, registry logins and the
+# systemd and container sockets), the files this file names for credentials,
+# the container runtime's sockets and /proc - unless allowAgentPaths names
+# that path exactly. Nor may a pod mount a path inside a folder some pod
+# mounts read-write, since that pod could swap it for a link to anywhere.
+# hostPID, hostNetwork, hostIPC and privileged containers are refused unless
+# allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set,
+# and so are capabilities beyond the Kubernetes baseline set unless
+# allowCapabilities lists them. A refused pod is not applied; the others
+# are.
+# podPolicy:
+#   allowHostPaths: [/srv, /var/log/journal]
+#   allowAgentPaths: [/run/user/1001/podman/podman.sock]
+#   allowHostPID: true
+#   allowPrivileged: true
+#   allowHostNetwork: true
+#   allowHostIPC: true
+#   allowCapabilities: [NET_ADMIN]
 
 # Remove applications that Git no longer declares. On by default; leaving
 # orphans running is its own kind of drift.

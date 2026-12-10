@@ -336,8 +336,8 @@ func TestMatrixKilledContainerIsRestartedByReconcile(t *testing.T) {
 	}
 }
 
-// A pod whose containers never appear (an image that cannot be pulled): the
-// unit fails to start, reconcile fails, and the error quotes the journal.
+// An image that cannot be pulled fails the apply at the pull, before anything
+// is written or stopped, and the error names the image.
 func TestMatrixUnpullableImageFailsTheApply(t *testing.T) {
 	requireE2E(t)
 	const name = "podcd-e2e-nopull"
@@ -349,7 +349,10 @@ func TestMatrixUnpullableImageFailsTheApply(t *testing.T) {
 	if err == nil {
 		t.Fatal("an image that cannot be pulled must fail the reconcile")
 	}
-	if !strings.Contains(err.Error(), "starting "+renderer.ServiceName(name)) {
-		t.Fatalf("the error should name the unit that failed to start: %v", err)
+	if !strings.Contains(err.Error(), "pulling localhost/podcd-e2e/does-not-exist@sha256:") {
+		t.Fatalf("the error should name the image that failed to pull: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(userUnitDir(t), renderer.KubeFileName(name))); !os.IsNotExist(statErr) {
+		t.Fatalf("a unit was written for an image that cannot be pulled: %v", statErr)
 	}
 }

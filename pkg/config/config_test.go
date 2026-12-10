@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/podcd/podcd/pkg/model"
 )
 
 // writeTree writes files into a temporary directory and returns its path.
@@ -537,5 +539,45 @@ func TestMetricsAddressMustBeHostPort(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("metricsAddress %s: err = %v, want ok = %v", addr, err, ok)
 		}
+	}
+}
+
+// A port published on every address clashes with the same port on one address; two distinct addresses do not.
+// 0.0.0.0 beside an IPv6 address is a warning only: rootless podman cannot start the pair, other runtimes can.
+func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
+	apps := func(a, b string) []model.Application {
+		return []model.Application{
+			{Name: "a", Ports: []model.Port{{Host: 80, Container: 80, Protocol: "tcp", HostIP: a}}},
+			{Name: "b", Ports: []model.Port{{Host: 80, Container: 80, Protocol: "tcp", HostIP: b}}},
+		}
+	}
+	for _, tc := range []struct {
+		a, b        string
+		clash, warn bool
+	}{
+		{"", "127.0.0.1", true, false}, {"0.0.0.0", "10.0.0.1", true, false}, {"10.0.0.1", "::", true, false},
+		{"10.0.0.1", "10.0.0.1", true, false}, {"10.0.0.1", "10.0.0.2", false, false}, {"::0", "127.0.0.1", true, false},
+		{"0:0:0:0:0:0:0:0", "::1", true, false}, {"::1", "0:0:0:0:0:0:0:1", true, false},
+		{"::ffff:127.0.0.1", "127.0.0.1", true, false}, {"0.0.0.0", "::", true, false}, {"", "fd00::1", true, false},
+		{"0.0.0.0", "::1", false, true}, {"::1", "0.0.0.0", false, true}, {"0.0.0.0", "fd00::1", false, true},
+		{"127.0.0.1", "::1", false, false}, {"10.0.0.1", "fd00::1", false, false},
+	} {
+		problems, warnings := checkHostPortConflicts(apps(tc.a, tc.b))
+		if len(problems) > 0 != tc.clash || len(warnings) > 0 != tc.warn {
+			t.Errorf("%q and %q: clash %v warn %v, want %v %v", tc.a, tc.b, len(problems) > 0, len(warnings) > 0, tc.clash, tc.warn)
+		}
+	}
+}
+
+// A hostIP is compared as an address, so one that does not parse is refused rather than compared as text.
+func TestHostIPMustBeAnAddress(t *testing.T) {
+	files := baseFiles()
+	files["apps/api.yaml"] = strings.Replace(files["apps/api.yaml"], "hostPort: 8080", "hostPort: 8080\n          hostIP: \"[::]\"", 1)
+	if !strings.Contains(files["apps/api.yaml"], "hostIP") {
+		t.Fatal("fixture did not take the hostIP")
+	}
+	_, err := loadIndex(t, files).Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
+	if err == nil || !strings.Contains(err.Error(), `hostIP "[::]" is not an IP address`) {
+		t.Fatalf("want the hostIP refused, got %v", err)
 	}
 }

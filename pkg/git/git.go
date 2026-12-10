@@ -86,7 +86,7 @@ func (r *Repository) Exists() bool {
 	return err == nil
 }
 
-// Fetch clones or fetches the remote's refs; network failures wrap ErrOffline.
+// Fetch clones or fetches the remote's refs; network failures wrap ErrOffline, an interrupt does not.
 func (r *Repository) Fetch(ctx context.Context) error {
 	if !r.Exists() {
 		return r.clone(ctx)
@@ -100,9 +100,18 @@ func (r *Repository) Fetch(ctx context.Context) error {
 		return r.clone(ctx)
 	}
 	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {
-		return fmt.Errorf("%w: repository %s: %v", ErrOffline, r.Name, err)
+		return r.fetchErr(ctx, "repository "+r.Name, err)
 	}
 	return nil
+}
+
+// fetchErr wraps a failed fetch or clone in ErrOffline, unless the caller cancelled it: an interrupted
+// command is not an unreachable remote.
+func (r *Repository) fetchErr(ctx context.Context, what string, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return fmt.Errorf("%s: interrupted: %w", what, ctx.Err())
+	}
+	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
 }
 
 func (r *Repository) clone(ctx context.Context) error {
@@ -114,7 +123,7 @@ func (r *Repository) clone(ctx context.Context) error {
 	}
 	args := []string{"clone", "--quiet", "--", r.URL, r.Dir} // "--": a URL starting with "-" is not an option
 	if _, err := r.runIn(ctx, filepath.Dir(r.Dir), args...); err != nil {
-		return fmt.Errorf("%w: cloning %s: %v", ErrOffline, r.Name, err)
+		return r.fetchErr(ctx, "cloning "+r.Name, err)
 	}
 	return nil
 }
