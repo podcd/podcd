@@ -61,6 +61,9 @@ func (m *systemdModel) failing(step string) bool {
 }
 
 func (m *systemdModel) run(bin string, args []string) (string, error) {
+	if bin == "systemctl" && len(args) > 1 {
+		m.cut("before " + args[1])
+	}
 	out, err := m.answer(bin, args)
 	if bin == "systemctl" && len(args) > 1 {
 		m.cut(args[1])
@@ -291,6 +294,7 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 		step   string
 		call   int
 	}{
+		{"between the marker and the stop", "before stop", 1},
 		{"the update's stop", "stop", 1},
 		{"the update's manifest rename", "commit", 1},
 		{"the update's unit rename", "commit", 2},
@@ -309,17 +313,8 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 				continue // nothing to restart
 			}
 			t.Run(strings.ReplaceAll(kill.window, " ", "_")+map[bool]string{true: "/running", false: "/stopped"}[running], func(t *testing.T) {
-				m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{kill.step: kill.call}, killed: make(chan struct{})}
-				r, old, next := setUpUpdate(t, running, m)
-				done := make(chan error, 1)
-				go func() { done <- r.Apply(context.Background(), next) }()
-				select {
-				case <-m.killed:
-				case err := <-done:
-					t.Fatalf("running %v: the apply was not killed: %v", running, err)
-				}
-				m.kill = nil
-
+				m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{kill.step: kill.call}}
+				r, old, next := killedApply(t, running, m)
 				state, err := r.Inspect(context.Background())
 				if err != nil {
 					t.Fatal(err)
@@ -341,6 +336,120 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// killedApply sets up an update and runs it until the model kills it, leaving what the kill left.
+func killedApply(t *testing.T, running bool, m *systemdModel) (*Runtime, renderer.Unit, model.Application) {
+	t.Helper()
+	m.killed = make(chan struct{})
+	r, old, next := setUpUpdate(t, running, m)
+	done := make(chan error, 1)
+	go func() { done <- r.Apply(context.Background(), next) }()
+	select {
+	case <-m.killed:
+	case err := <-done:
+		t.Fatalf("the apply was not killed: %v", err)
+	}
+	m.kill = nil
+	// The marker holds the manifest's secrets.
+	if fi, err := os.Stat(r.markerPath("api")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the marker is not there with mode 0600: %v", err)
+	}
+	return r, old, next
+}
+
+// Killed after the new version started, before the marker went: the next apply puts the new version back in place.
+func TestAKillAfterASuccessfulStartEndsWithTheNewVersion(t *testing.T) {
+	m := &systemdModel{calls: map[string]int{}, kill: map[string]int{"restart": 1}}
+	r, _, next := killedApply(t, true, m)
+	if err := r.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
+		t.Errorf("the new version does not run: active %v, manifest\n%s", m.active, m.played)
+	}
+	if _, err := os.Stat(r.markerPath("api")); !os.IsNotExist(err) {
+		t.Errorf("the marker is still there: %v", err)
+	}
+}
+
+// The marker stays while a file of the old version could not be put back, and goes once only a start failed.
+func TestTheMarkerStaysUntilTheOldFilesAreBack(t *testing.T) {
+	marker := func(r *Runtime) bool { _, err := os.Stat(r.markerPath("api")); return err == nil }
+	// Killed after the new manifest's rename; the next apply cannot write the old manifest back (commit 3).
+	m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"commit": 1}}
+	r, old, next := killedApply(t, true, m)
+	m.fail = map[string][]int{"commit": {3}}
+	if err := r.Apply(context.Background(), next); err == nil || errors.Is(err, runtime.ErrRolledBack) || !marker(r) {
+		t.Errorf("want the restore failure and the marker kept, got %v, marker %v", err, marker(r))
+	}
+	if err := r.Apply(context.Background(), next); err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version runs again") {
+		t.Errorf("want the previous version back from the kept marker, got %v", err)
+	}
+	requirePrevious(t, old, m, true)
+
+	// The old version does not start again: the files are back, so the marker goes and the next commit is not blocked.
+	m = &systemdModel{calls: map[string]int{}, kill: map[string]int{"stop": 1}}
+	r, _, next = killedApply(t, true, m)
+	m.fail = map[string][]int{"start-fails": {1}}
+	if err := r.Apply(context.Background(), next); err == nil || marker(r) {
+		t.Errorf("want the failed start reported and the marker gone, got %v, marker %v", err, marker(r))
+	}
+	if err := r.Apply(context.Background(), next); err != nil {
+		t.Errorf("the next version is blocked: %v", err)
+	}
+
+	// The same within one apply: a rollback that cannot write a file back keeps it, one whose start failed does not.
+	for keep, fail := range map[bool]map[string][]int{
+		true:  {"start-fails": {1}, "commit": {3}}, // the rollback's unit rename
+		false: {"start-fails": {1, 2}},             // the old version's start
+	} {
+		_, m, _ := applyFailing(t, true, fail)
+		if _, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); (err == nil) != keep {
+			t.Errorf("%v failing in the rollback: want the marker kept %v, got %v", fail, keep, err)
+		}
+	}
+}
+
+// A marker this podcd did not write is moved aside, not used and not deleted; the apply goes on and says so.
+func TestABadMarkerIsMovedAside(t *testing.T) {
+	m := &systemdModel{calls: map[string]int{}}
+	r, _, next := setUpUpdate(t, true, m)
+	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := r.Apply(context.Background(), next)
+	if err == nil || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+		t.Errorf("want the bad marker reported, got %v", err)
+	}
+	if got, _ := os.ReadFile(r.markerPath("api") + ".bad"); string(got) != "{}" {
+		t.Errorf("the bad marker was not kept aside: %q", got)
+	}
+	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
+		t.Errorf("the apply did not go on: active %v, manifest\n%s", m.active, m.played)
+	}
+}
+
+// A marker whose application has no unit and no container left is still listed, so a prune removes it.
+func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	writeUnit(t, r, app("api"), true) // creates the kube directory
+	if err := os.WriteFile(r.markerPath("gone"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := state.Apps["gone"]; !ok || !a.Managed {
+		t.Fatalf("the orphan marker's application is not listed as ours: %+v", state.Apps)
+	}
+	if err := r.Remove(context.Background(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.markerPath("gone")); !os.IsNotExist(err) {
+		t.Errorf("the marker is still there: %v", err)
 	}
 }
 

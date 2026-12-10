@@ -230,6 +230,9 @@ func deadContainers(cur model.ActualApp, app model.Application) []string {
 }
 
 func updateReason(cur model.ActualApp, unit renderer.Unit) string {
+	if strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
+		return "an update was cut short; the previous version goes back first"
+	}
 	if cur.SpecHash != unit.SpecHash {
 		return "configuration in Git changed"
 	}

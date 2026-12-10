@@ -287,6 +287,9 @@ const (
 	UnitUnknown    UnitState = "unknown"
 )
 
+// InterruptedUpdate prefixes the UnitFileHash of an application whose last update was cut short.
+const InterruptedUpdate = "interrupted-update:"
+
 // ActualApp is what really exists on the host for one application.
 type ActualApp struct {
 	Name string `json:"name"`
@@ -295,7 +298,7 @@ type ActualApp struct {
 	Managed bool `json:"managed"`
 
 	UnitFile     string `json:"unitFile,omitempty"`
-	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit
+	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit; InterruptedUpdate prefixes it
 	// UnitContent and ManifestContent are read from disk to explain changes; never stored.
 	UnitContent     []byte `json:"-"`
 	ManifestContent []byte `json:"-"`

@@ -3,6 +3,7 @@
 package podman
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -172,7 +173,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			}
 			// An update cut short: the next apply puts the previous version back first.
 			if _, err := os.Stat(r.markerPath(name)); err == nil {
-				cur.UnitFileHash = "interrupted-update:" + cur.UnitFileHash
+				cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
 			}
 		}
 		state.Apps[name] = cur
@@ -200,6 +201,15 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			}
 		}
 		state.Apps[app] = cur
+	}
+	// A marker with neither unit nor container left: still ours, so a prune removes it and its secrets.
+	markers, _ := filepath.Glob(r.markerPath("*"))
+	for _, path := range markers {
+		app := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".update")
+		if _, ok := state.Apps[app]; !ok {
+			state.Apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: model.InterruptedUpdate,
+				UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+		}
 	}
 
 	if err := r.fillUnitStates(ctx, state); err != nil {
@@ -396,14 +406,22 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	marker := r.markerPath(app.Name)
 	_ = atomicfile.Sweep(marker)
 	// A marker left behind: an apply was killed between its stop and its end. Its version goes back first.
-	if data, readErr := os.ReadFile(marker); readErr == nil {
-		var old previousVersion
-		if err := json.Unmarshal(data, &old); err != nil {
-			return fmt.Errorf("reading %s: %w", marker, err)
+	switch old, readErr := readMarker(marker); {
+	case readErr != nil:
+		// Moved aside, not deleted: it may hold the only copy of the old files. Reported once the apply is done.
+		if mvErr := os.Rename(marker, marker+".bad"); mvErr != nil {
+			return fmt.Errorf("%w; moving it aside: %w", readErr, mvErr)
 		}
-		_, err := r.restore(context.WithoutCancel(ctx), unit, old, replacedFiles{manifest: true, unit: true})
-		if rmErr := removeIfExists(marker); err == nil && rmErr != nil {
-			err = rmErr
+		defer func() {
+			err = errors.Join(err, fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker))
+		}()
+	case old != nil:
+		_, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true})
+		// Kept while a file is not back; a start that failed alone must not block the next version.
+		if r.onDisk(unit, *old) {
+			if rmErr := atomicfile.Remove(marker); err == nil {
+				err = rmErr
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
@@ -440,16 +458,18 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
 		// state is read with an uncancelled context.
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
-		old := previousVersion{Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
+		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
 			WasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
 		data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
 		if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
 			return fmt.Errorf("writing %s: %w", marker, err)
 		}
-		// Runs after the rollback below.
+		// Runs after the rollback below. Kept while a file of the old version is not back.
 		defer func() {
-			if rmErr := removeIfExists(marker); rmErr != nil {
-				err = errors.Join(err, rmErr)
+			if err == nil || r.onDisk(unit, old) {
+				if rmErr := atomicfile.Remove(marker); rmErr != nil {
+					err = errors.Join(err, rmErr)
+				}
 			}
 		}()
 		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
@@ -534,9 +554,45 @@ func (r *Runtime) settledState(ctx context.Context, service string) (string, err
 // previousVersion is what an apply found on disk and running before it stopped the application.
 // It is also the update marker: on disk from the stop until the apply returns, so a killed apply is undone.
 type previousVersion struct {
-	Manifest, Unit []byte
-	HadUnit        bool
-	WasRunning     bool
+	Version    int    `json:"version"`
+	Manifest   []byte `json:"manifest"`
+	Unit       []byte `json:"unit"`
+	HadUnit    bool   `json:"hadUnit"`
+	WasRunning bool   `json:"wasRunning"`
+}
+
+const markerVersion = 1
+
+// readMarker returns the update marker at path; nil without one.
+func readMarker(path string) (*previousVersion, error) {
+	data, err := os.ReadFile(path)
+	if path == "" || os.IsNotExist(err) {
+		return nil, nil
+	}
+	var old previousVersion
+	if err == nil {
+		err = json.Unmarshal(data, &old)
+	}
+	if err == nil && (old.Version != markerVersion || len(old.Manifest) == 0 || old.HadUnit && len(old.Unit) == 0) {
+		err = errors.New("not a marker this podcd wrote")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update marker %s: %w", path, err)
+	}
+	return &old, nil
+}
+
+// onDisk reports whether the old version's files are in place.
+func (r *Runtime) onDisk(unit renderer.Unit, old previousVersion) bool {
+	manifest, err := os.ReadFile(unit.ManifestPath)
+	if err != nil || !bytes.Equal(manifest, old.Manifest) {
+		return false
+	}
+	content, err := os.ReadFile(unit.Path)
+	if old.HadUnit {
+		return err == nil && bytes.Equal(content, old.Unit)
+	}
+	return os.IsNotExist(err)
 }
 
 // markerPath is the update marker of an application, beside its manifest.
@@ -648,7 +704,8 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 	}
 	_ = removeIfExists(r.rend.ManifestPath(app))
 	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
-	_ = removeIfExists(r.markerPath(app))
+	_ = atomicfile.Remove(r.markerPath(app))
+	_ = removeIfExists(r.markerPath(app) + ".bad")
 	_ = atomicfile.Sweep(r.markerPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
