@@ -56,6 +56,9 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case cur.UnitFileHash != model.HashBytes(unit.Content):
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
+		case cur.UnitState == model.UnitRestarting:
+			// Report only: systemd restarts it already; a restart from here would reset its count and nothing more.
+			act(model.ActionNoOp, model.CrashLooping(cur.UnitRestarts)+", should be running")
 		case cur.UnitState == model.UnitActivating:
 			act(model.ActionNoOp, "unit is starting")
 		case cur.UnitState != model.UnitActive:

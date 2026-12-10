@@ -222,6 +222,39 @@ func TestReconcileRestartsAContainerThatDied(t *testing.T) {
 	}
 }
 
+// systemd restarts a unit that keeps failing; between two starts it is activating, auto-restart.
+func TestAUnitCrashLoopIsNotReportedAsStarting(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", psRunning("api"))
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nSubState=running\nLoadState=loaded\n")
+	if out, code := run(t, "reconcile"); code != 0 {
+		t.Fatal(out)
+	}
+
+	h.reply("podman.ps", "[]")
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=4\n")
+	if out, code := run(t, "plan"); code != 0 || !strings.Contains(out, "warning: api unit is crash-looping (restarted 4 times), should be running") {
+		t.Fatalf("plan: %d\n%s", code, out)
+	}
+	h.resetCalls()
+	if out, code := run(t, "reconcile"); code == 0 || !strings.Contains(out, "unit is crash-looping (restarted 4 times)") {
+		t.Fatalf("reconcile: %d\n%s", code, out)
+	}
+	if strings.Contains(h.calls(), "restart podcd-api") {
+		t.Fatalf("systemd restarts it already:\n%s", h.calls())
+	}
+	if out, code := run(t, "health"); code == 0 || !strings.Contains(out, "api  unhealthy  unit is crash-looping (restarted 4 times)") {
+		t.Fatalf("health: %d\n%s", code, out)
+	}
+	if out, _ := run(t, "status"); !strings.Contains(out, "api  restarting  -           - (unit 4)") {
+		t.Fatalf("status:\n%s", out)
+	}
+	out, _ := run(t, "status", "-o", "json")
+	if !strings.Contains(out, `"unitState": "restarting"`) || !strings.Contains(out, `"unitRestarts": 4`) {
+		t.Fatalf("status json:\n%s", out)
+	}
+}
+
 func TestHealthListsEveryApplicationAndFailsWhenOneIsBad(t *testing.T) {
 	h := newFakeHost(t, hostWith("api", "web"))
 	h.reply("podman.ps", psRunning("api"))

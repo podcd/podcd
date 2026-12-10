@@ -306,7 +306,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 	if len(names) == 0 {
 		return nil
 	}
-	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState"}
+	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState", "--property=NRestarts"}
 	for _, n := range names {
 		args = append(args, renderer.ServiceName(n))
 	}
@@ -325,6 +325,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 		}
 		app.SubState = props["SubState"]
 		app.UnitState = unitStateOf(props)
+		app.UnitRestarts, _ = strconv.Atoi(props["NRestarts"])
 		state.Apps[n] = app
 	}
 	return nil
@@ -339,6 +340,9 @@ func unitStateOf(props map[string]string) model.UnitState {
 		return model.UnitMissing
 	case props["ActiveState"] == "active":
 		return model.UnitActive
+	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)):
+		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try.
+		return model.UnitRestarting
 	case props["ActiveState"] == "activating":
 		return model.UnitActivating
 	case props["ActiveState"] == "failed":
@@ -351,6 +355,12 @@ func unitStateOf(props map[string]string) model.UnitState {
 		// deactivating, reloading, or a systemd state podcd does not know.
 		return model.UnitState(props["ActiveState"])
 	}
+}
+
+// restarted: systemd restarted the unit on its own since its last manual start.
+func restarted(props map[string]string) bool {
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return n > 0
 }
 
 // parseShowBlocks splits `systemctl show` output into one property map per unit.
@@ -707,6 +717,10 @@ func (r *Runtime) health(ctx context.Context, app model.Application) (model.Heal
 	if h.OK() {
 		return h, time.Time{}, nil
 	}
+	// Between two starts of a unit systemd keeps restarting, its containers are gone: name the crash loop.
+	if loop := r.unitCrashLoop(ctx, app.Name); loop != "" {
+		h.Status, h.Message = model.HealthUnhealthy, loop+": "+h.Message
+	}
 	var settles time.Time
 	for _, c := range running {
 		if restarting(c, now) && c.started.Add(restartWindow).After(settles) {
@@ -724,6 +738,21 @@ func (r *Runtime) health(ctx context.Context, app model.Application) (model.Heal
 		h.Message += "; " + why
 	}
 	return h, settles, nil
+}
+
+// unitCrashLoop describes a unit systemd waits to restart after a failure; empty otherwise.
+func (r *Runtime) unitCrashLoop(ctx context.Context, app string) string {
+	service := renderer.ServiceName(app)
+	out, err := r.systemctlRun(ctx, "show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=NRestarts", service)
+	if err != nil {
+		return ""
+	}
+	props := parseShowBlocks(out)[service]
+	if unitStateOf(props) != model.UnitRestarting {
+		return ""
+	}
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return model.CrashLooping(n)
 }
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.

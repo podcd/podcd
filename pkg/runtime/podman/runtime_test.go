@@ -297,13 +297,15 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	}
 
 	r, f := newRuntime(t, nil)
-	for _, name := range []string{"a", "b", "c", "d", "e"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
 		writeUnit(t, r, app(name), true)
 	}
 	f.respond = func(bin string, args []string) (string, error) {
 		if bin == "systemctl" {
 			return "Id=podcd-a.service\nActiveState=active\nLoadState=loaded\n\n" +
-				"Id=podcd-b.service\nActiveState=activating\nLoadState=loaded\n\n" +
+				"Id=podcd-b.service\nActiveState=activating\nSubState=start\nLoadState=loaded\n\n" +
+				"Id=podcd-f.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=7\n\n" +
+				"Id=podcd-g.service\nActiveState=activating\nSubState=start\nLoadState=loaded\nNRestarts=3\n\n" +
 				"Id=podcd-c.service\nActiveState=failed\nLoadState=loaded\n\n" +
 				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n", nil
 			// e is absent from the answer entirely
@@ -317,11 +319,29 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	want := map[string]model.UnitState{
 		"a": model.UnitActive, "b": model.UnitActivating, "c": model.UnitFailed,
 		"d": model.UnitState("deactivating"), "e": model.UnitMissing,
+		"f": model.UnitRestarting, "g": model.UnitRestarting, // waiting to restart, and the restart's own start
 	}
 	for name, w := range want {
 		if got := st.Apps[name].UnitState; got != w {
 			t.Errorf("%s: unit state %q, want %q", name, got, w)
 		}
+	}
+	if st.Apps["f"].UnitRestarts != 7 || !f.has("systemctl", "--property=NRestarts") {
+		t.Errorf("restart count: %d, calls %+v", st.Apps["f"].UnitRestarts, f.calls)
+	}
+}
+
+// Between two starts of a unit systemd keeps restarting there are no containers; health names the loop.
+func TestHealthNamesAUnitCrashLoop(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if bin == "systemctl" {
+			return "Id=podcd-chaos.service\nActiveState=activating\nSubState=auto-restart\nNRestarts=12\n", nil
+		}
+		return "[]", nil
+	})
+	h, err := r.Health(context.Background(), model.Application{Name: "chaos"})
+	if err != nil || h.Status != model.HealthUnhealthy || !strings.HasPrefix(h.Message, "unit is crash-looping (restarted 12 times): no containers") {
+		t.Fatalf("got %+v %v", h, err)
 	}
 }
 
@@ -550,6 +570,9 @@ func TestWaitHealthyReturnsAsSoonAsItIsAndRetriesUntilThen(t *testing.T) {
 
 	attempts := 0
 	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if args[0] != "ps" {
+			return "", nil // the inspect and systemctl show that explain a bad verdict
+		}
 		attempts++
 		if attempts < 3 {
 			return `[{"Names":["api-web"],"State":"running","Status":"Up 1 second (starting)","Labels":{"io.podcd.app":"api"}}]`, nil
