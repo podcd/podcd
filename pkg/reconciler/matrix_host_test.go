@@ -28,11 +28,13 @@ type mxHost struct {
 
 	outcome  map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
 	crashes  map[string]bool   // by spec hash: the version crash-loops once started
+	broken   map[string]bool   // by spec hash: the version does not start
 	canceled map[string]bool   // a cancelled outcome fires once per version
 	cancel   func()            // cancels the running pass
 
 	subnets    map[string]bool // the subnets of Git's networks
 	calls      []string        // this pass's runtime calls, for the pass log
+	probed     []string        // this pass's health probes
 	applies    []mxApplyRec    // this pass's applies
 	violations []string        // what the host saw that breaks an invariant
 }
@@ -44,6 +46,7 @@ type mxApp struct {
 	foreign  bool   // the unit was not written by podcd
 	ctr      *mxCtr // nil: no containers
 	marker   *mxMarker
+	bad      bool // podman: a marker moved aside as bad
 }
 
 // mxCtr is an app's containers: the version they run, their state, and the networks (by generation) they joined.
@@ -57,6 +60,7 @@ type mxCtr struct {
 type mxMarker struct {
 	unit, manifest []byte
 	wasRunning     bool
+	corrupt        bool // not a marker podcd can read
 }
 
 type mxNet struct {
@@ -74,7 +78,7 @@ type mxApplyRec struct {
 
 func newMxHost(docker bool) *mxHost {
 	return &mxHost{docker: docker, rend: &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"},
-		apps: map[string]*mxApp{}, nets: map[string]*mxNet{}, outcome: map[string]string{}, crashes: map[string]bool{}, canceled: map[string]bool{}}
+		apps: map[string]*mxApp{}, nets: map[string]*mxNet{}, outcome: map[string]string{}, crashes: map[string]bool{}, broken: map[string]bool{}, canceled: map[string]bool{}}
 }
 
 // unitNetworks names the managed networks a unit joins, as Quadlet reads its Network= lines.
@@ -131,6 +135,9 @@ func (h *mxHost) start(name string, unit, manifest []byte) error {
 		return errors.New("playing the manifest: no documents to play")
 	}
 	m := renderer.ParseMarkers(unit)
+	if h.broken[m.SpecHash] {
+		return errors.New("injected: the version does not start")
+	}
 	nets := map[string]int{}
 	for _, n := range unitNetworks(unit) {
 		net := h.nets[n]
@@ -226,7 +233,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
 			}
 		}
-		if a.unit == nil && a.ctr == nil && a.marker == nil {
+		if a.unit == nil && a.ctr == nil && a.marker == nil && !a.bad {
 			continue
 		}
 		st.Apps[name] = cur
@@ -274,13 +281,28 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 			h.cancel() // SIGTERM while the start runs
 		}
 	}
+	defer func() { // runs last: an apply that moves a marker aside warns, and that one stays
+		if err == nil {
+			a.bad = false
+		}
+	}()
+	if m := a.marker; m != nil && m.corrupt { // podman: moved aside, the apply goes on and warns
+		a.marker, a.bad = nil, true
+		defer func() {
+			if err == nil {
+				err = mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+			}
+		}()
+	}
 	carried, restored := false, false // podman: the marker's version is back on disk but did not start; the marker stays until a version runs
 	if m := a.marker; m != nil {      // podman: an update cut short; its version goes back first
 		h.stop(app.Name)
 		a.unit, a.manifest, a.marker = m.unit, m.manifest, nil
 		if m.wasRunning {
 			if recoverErr := h.start(app.Name, a.unit, a.manifest); recoverErr != nil {
-				h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, recoverErr))
+				if !h.broken[renderer.ParseMarkers(a.unit).SpecHash] { // one that does not start on its own is no fault of podcd's
+					h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, recoverErr))
+				}
 				a.marker, carried = m, true
 				defer func() {
 					if err != nil {
@@ -351,6 +373,10 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 
 type mxRolledBack struct{ error }
 
+type mxWarning struct{ error }
+
+func (e mxWarning) Is(target error) bool { return target == runtime.ErrWarning }
+
 func (e mxRolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
 func (e mxRolledBack) Unwrap() error        { return e.error }
 
@@ -369,6 +395,17 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 		return err
 	}
 	a := h.apps[name]
+	if m := a.marker; m != nil && m.corrupt { // podman: moved aside; the unit on disk, if any, restarts
+		a.marker, a.bad = nil, true
+		warn := mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+		if a.unit == nil {
+			return warn
+		}
+		if err := h.Restart(context.Background(), name); err != nil {
+			return err
+		}
+		return warn
+	}
 	if m := a.marker; m != nil { // podman: an update cut short; its version goes back as it was
 		h.stop(name)
 		a.unit, a.manifest = m.unit, m.manifest
@@ -392,6 +429,7 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 }
 
 func (h *mxHost) Health(_ context.Context, app model.Application) (model.Health, error) {
+	h.probed = append(h.probed, app.Name)
 	hl := model.Health{App: app.Name, Status: model.HealthHealthy, CheckedAt: time.Now()}
 	switch a := h.apps[app.Name]; {
 	case a == nil || a.ctr == nil:
@@ -548,6 +586,9 @@ func (h *mxHost) snapshot() string {
 		}
 		if a.marker != nil {
 			b.WriteString(" marker")
+		}
+		if a.bad {
+			b.WriteString(" marker.bad")
 		}
 		b.WriteString("; ")
 	}

@@ -213,18 +213,20 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		state.Apps[app] = cur
 	}
 	// A marker (or one moved aside as bad) with neither unit nor container left: still ours, so a prune removes it
-	// and its secrets.
-	var markers []string
+	// and its secrets. One moved aside is no update cut short: nothing of it goes back.
 	if pattern := r.markerPath("*"); pattern != "" {
-		markers, _ = filepath.Glob(pattern)
+		markers, _ := filepath.Glob(pattern)
 		bad, _ := filepath.Glob(pattern + ".bad")
-		markers = append(markers, bad...)
-	}
-	for _, path := range markers {
-		app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
-		if _, ok := state.Apps[app]; !ok {
-			state.Apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: model.InterruptedUpdate,
-				UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+		for _, path := range append(markers, bad...) {
+			app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
+			if _, ok := state.Apps[app]; ok {
+				continue
+			}
+			cur := model.ActualApp{Name: app, Managed: true, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+			if !strings.HasSuffix(path, ".bad") {
+				cur.UnitFileHash = model.InterruptedUpdate
+			}
+			state.Apps[app] = cur
 		}
 	}
 
@@ -450,12 +452,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	wasRunning := false // the marker's version ran before an update cut short, and is not running again yet
 	switch old, readErr := readMarker(marker); {
 	case readErr != nil:
-		// Moved aside, not deleted: it may hold the only copy of the old files. Reported once the apply is done.
-		if mvErr := os.Rename(marker, marker+".bad"); mvErr != nil {
-			return fmt.Errorf("%w; moving it aside: %w", readErr, mvErr)
+		// Reported once the apply is done.
+		note, mvErr := setAside(marker, readErr)
+		if mvErr != nil {
+			return mvErr
 		}
 		defer func() {
-			note := fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker)
 			if err == nil {
 				err = warning{note}
 			} else {
@@ -640,6 +642,15 @@ func readMarker(path string) (*previousVersion, error) {
 		return nil, fmt.Errorf("update marker %s: %w", path, err)
 	}
 	return &old, nil
+}
+
+// setAside moves a marker that cannot be read aside, not deleted: it may hold the only copy of the old files. The
+// note says so.
+func setAside(marker string, readErr error) (note, err error) {
+	if err := os.Rename(marker, marker+".bad"); err != nil {
+		return nil, fmt.Errorf("%w; moving it aside: %w", readErr, err)
+	}
+	return fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker), nil
 }
 
 // onDisk reports whether the old version's files are in place.
@@ -848,14 +859,26 @@ func yamlPathOf(content []byte) string {
 // Restart restarts an application whose unit is already correct.
 //
 // After an update cut short it puts the marker's version back instead, as Apply does, running or stopped as it was.
-// The marker goes only once that succeeds.
+// The marker goes only once that succeeds. A marker that cannot be read is moved aside, as Apply does, with a warning:
+// the unit on disk, if any, is restarted.
 func (r *Runtime) Restart(ctx context.Context, app string) error {
 	service := renderer.ServiceName(app)
+	unit := renderer.Unit{ServiceName: service, Path: filepath.Join(r.unitDir, renderer.KubeFileName(app)), ManifestPath: r.rend.ManifestPath(app)}
 	marker := r.markerPath(app)
-	if old, err := readMarker(marker); err != nil {
-		return err
-	} else if old != nil {
-		unit := renderer.Unit{ServiceName: service, Path: filepath.Join(r.unitDir, renderer.KubeFileName(app)), ManifestPath: r.rend.ManifestPath(app)}
+	switch old, readErr := readMarker(marker); {
+	case readErr != nil:
+		note, err := setAside(marker, readErr)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(unit.Path); os.IsNotExist(err) {
+			return warning{note} // nothing to restart
+		}
+		if err := r.Restart(ctx, app); err != nil {
+			return errors.Join(err, note)
+		}
+		return warning{note}
+	case old != nil:
 		if _, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); err != nil {
 			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)
 		}

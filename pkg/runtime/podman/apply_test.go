@@ -364,6 +364,37 @@ func TestARestartUndoesAKilledApply(t *testing.T) {
 	}
 }
 
+// A restart moves a marker it cannot read aside, as Apply does, and says so in a warning: it restarts the unit on
+// disk, and without one calls nothing. Moved aside, the application is no update cut short any more.
+func TestARestartMovesABadMarkerAside(t *testing.T) {
+	for _, withUnit := range []bool{true, false} {
+		r, f := newRuntime(t, nil)
+		u := writeUnit(t, r, app("api"), true)
+		if !withUnit {
+			if err := os.Remove(u.Path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := r.Restart(context.Background(), "api")
+		if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+			t.Errorf("unit %v: want the bad marker reported as a warning, got %v", withUnit, err)
+		}
+		if got := f.has("systemctl", "restart podcd-api.service"); got != withUnit {
+			t.Errorf("unit %v: restarted %v, calls %+v", withUnit, got, f.calls)
+		}
+		st, err := r.Inspect(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur, ok := st.Apps["api"]; !ok || strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
+			t.Errorf("unit %v: want api listed, not as an update cut short: %q", withUnit, cur.UnitFileHash)
+		}
+	}
+}
+
 // killedApply sets up an update and runs it until the model kills it, leaving what the kill left.
 func killedApply(t *testing.T, running bool, m *systemdModel) (*Runtime, renderer.Unit, model.Application) {
 	t.Helper()

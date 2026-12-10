@@ -536,11 +536,12 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
-// once more (podcd reconcile, degradedRetryInterval): each is tried, and they alone do not stop the pass.
+// once more (podcd reconcile, degradedRetryInterval), and the failed restarts of applications Git no longer declares:
+// each is tried, and they alone do not stop the pass.
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
-	var retries []error
-	defer func() { retried = errors.Join(retries...) }()
+	var retries, dropped []error
+	defer func() { retried = errors.Join(append(retries, dropped...)...) }()
 
 	for _, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
@@ -609,7 +610,16 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 
 		case model.ActionRestart:
 			e.log.Info("restarting application", "app", action.App, "reason", action.Reason)
-			if err := e.rt.Restart(ctx, action.App); err != nil {
+			err := e.rt.Restart(ctx, action.App)
+			if errors.Is(err, runtime.ErrWarning) {
+				e.log.Warn("restarted with a warning", "app", action.App, "warning", err)
+				err = nil
+			}
+			if err != nil && action.Application == nil && ctx.Err() == nil { // not in Git: the others go on
+				dropped = append(dropped, fmt.Errorf("restarting %s: %w", action.App, err))
+				continue
+			}
+			if err != nil {
 				return applied, nil, fmt.Errorf("restarting %s: %w", action.App, err)
 			}
 		}

@@ -65,7 +65,7 @@ var (
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
-		"interrupted-conflict"}
+		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
 	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
@@ -226,10 +226,11 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	record := slices.Contains([]string{"out-of-sync", "degraded", "degraded-due"}, c.host)
 	refused := slices.Contains(mxRefused, c.host)
 	deleted := strings.HasPrefix(c.git, "delete")
-	applies := !deleted && !refused && (fx.updating(c) || c.git == "create" || slices.Contains([]string{"unit-gone", "manifest-empty", "interrupted", "interrupted-late"}, c.host))
+	applies := !deleted && !refused && (fx.updating(c) || c.git == "create" ||
+		slices.Contains([]string{"unit-gone", "manifest-empty", "interrupted", "interrupted-late", "interrupted-broken", "marker-corrupt", "marker-bad"}, c.host))
 	limitMatters := c.host == "degraded" || c.host == "degraded-due" || c.out == "rolled-back" && c.host == "running"
 	switch {
-	case (strings.HasPrefix(c.host, "interrupted") || c.host == "crash-loop-deactivating") && c.rt == "docker": // docker has neither
+	case (strings.HasPrefix(c.host, "interrupted") || strings.HasPrefix(c.host, "marker") || c.host == "crash-loop-deactivating") && c.rt == "docker": // docker has neither
 	case c.host == "interrupted-late" && (!fx.updating(c) || !slices.Contains([]string{"ok", "rolled-back", "fail-pre"}, c.out)):
 	case c.host == "crash-loop-deactivating" && (c.git != "none" || c.out != "ok"):
 	case c.host == "foreign-net" && (c.net != "none" && c.net != "subnet" || c.git != "none"): // Git must declare front
@@ -244,7 +245,7 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
 	case c.git == "update" && !slices.Contains([]string{"none", "subnet"}, c.net): // the network change already updates api
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
-	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict"}, c.host):
+	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad"}, c.host):
 	case c.host == "foreign" && c.net != "none" && c.net != "subnet": // the whole plan is refused, whatever else changes
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
@@ -314,9 +315,14 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		a.unit, a.ctr.orphan = nil, true
 	case "manifest-empty":
 		install(v1, true).manifest = []byte{}
-	case "interrupted", "interrupted-conflict": // cut short after the stop, before the new files
+	case "interrupted", "interrupted-conflict", "interrupted-broken": // cut short after the stop, before the new files
 		a := install(v1, false)
 		a.marker = &mxMarker{unit: a.unit, manifest: a.manifest, wasRunning: true}
+		h.broken[v1.SpecHash()] = c.host == "interrupted-broken" // the previous version does not start again
+	case "marker-corrupt": // cut short after the stop; the marker cannot be read
+		install(v1, false).marker = &mxMarker{corrupt: true}
+	case "marker-bad": // a marker moved aside by an earlier pass, nothing else left
+		h.apps["api"] = &mxApp{bad: true}
 	case "interrupted-late": // cut short after Git's files were written
 		a := install(v1, false)
 		a.marker = &mxMarker{unit: a.unit, manifest: a.manifest, wasRunning: true}
@@ -368,6 +374,7 @@ type mxRun struct {
 	lastErr    string
 	lastApply  []model.Action
 	settled    bool
+	recovered  bool // api, no longer in Git, had its interrupted update put back: it is no longer podcd's to touch
 }
 
 func (r *mxRun) violate(format string, args ...any) {
@@ -427,9 +434,10 @@ func (r *mxRun) pass(op string) {
 			ranBefore[name] = a.ctr.spec
 		}
 	}
+	marked := r.h.apps["api"] != nil && r.h.apps["api"].marker != nil
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r.h.cancel, r.h.calls, r.h.applies = cancel, nil, nil
+	r.h.cancel, r.h.calls, r.h.applies, r.h.probed = cancel, nil, nil, nil
 	var err error
 	if op == "prune" {
 		var res RemoveResult
@@ -452,6 +460,7 @@ func (r *mxRun) pass(op string) {
 	}
 	r.log = append(r.log, fmt.Sprintf("pass %d %s (+%s): calls %v\n    error: %s\n    host: %s", len(r.log), op, r.clock, r.h.calls, errText, r.h.snapshot()))
 	r.checkHost()
+	r.checkDropped(marked)
 	r.checkRollbacks()
 	r.checkRestarted(ranBefore)
 	if op == "reconcile" {
@@ -468,6 +477,24 @@ func (r *mxRun) checkHost() {
 	r.h.violations = nil
 	for _, lost := range r.h.lostNetworks() {
 		r.violate("inv4: %s runs with that network gone or recreated under it", lost)
+	}
+}
+
+// inv7: the recovery of an interrupted update of an app Git dropped (prune: false) is done once: afterwards podcd
+// neither restarts, updates nor probes it.
+func (r *mxRun) checkDropped(marked bool) {
+	if _, wanted := r.target("api"); wanted {
+		return
+	}
+	if r.recovered {
+		for _, call := range append(slices.Clone(r.h.calls), r.h.probed...) {
+			if call == "api" || strings.HasSuffix(call, " api") || strings.Contains(call, " api ") {
+				r.violate("inv7: api, no longer in Git, is touched after its interrupted update was put back: %s", call)
+			}
+		}
+	}
+	if a := r.h.apps["api"]; marked && a != nil && a.marker == nil {
+		r.recovered = true
 	}
 }
 
@@ -578,8 +605,9 @@ func (r *mxRun) checkEnd() {
 			r.violate("inv1: stuck on podcd's own ordering: the host refuses it (%q) on every pass", refusal)
 		}
 	}
-	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ownership conflict") {
-		r.violate("inv3: api's interrupted update never put its previous version back")
+	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ownership conflict") &&
+		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
+		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
 	recs := r.records()
 	for _, name := range []string{"api", "cache", "web"} {

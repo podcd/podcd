@@ -237,6 +237,11 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 			c.Containers = []model.ContainerStatus{{Name: "api-api", State: "exited"}}
 		}, "", true, ":restart:api"},
 		{"its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", true, "network:update:backend :restart:api"},
+		// The version on disk first, so a failed update puts back a running version; not one cut short: the apply
+		// puts the marker's version back first.
+		{"not degraded, its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", false, "network:update:backend :restart:api :update:api"},
+		{"an update cut short, its network recreated", func(c *model.ActualApp) { c.UnitFileHash = model.InterruptedUpdate + c.UnitFileHash },
+			"10.91.0.0/24", false, "network:update:backend :update:api"},
 	}
 	for _, c := range cases {
 		cur := running(t, old)

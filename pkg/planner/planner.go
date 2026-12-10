@@ -72,9 +72,11 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case stale && degraded == "":
-			// The version on disk first, on its recreated network: a failed update puts back a running version.
+			// The version on disk first, on its recreated network: a failed update puts back a running version. An
+			// update cut short is not: the apply puts the marker's version back first.
 			if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); len(nets) > 0 &&
-				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 {
+				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 &&
+				!strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
 				act(model.ActionRestart, "network "+strings.Join(nets, ", ")+" is recreated")
 			}
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
