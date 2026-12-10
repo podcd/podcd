@@ -57,7 +57,16 @@ var mxKnown = []mxKnownBug{
 	{"a network recreate stops its pods; an update failing later in the pass ends it before their restart",
 		func(c mxCell) bool { return c.net == "subnet" }, `(api|cache) ran before the pass and is down after it \(apply network front\)`},
 	{"docker reports a crash-looping container as inactive: podcd restarts it every pass",
-		func(c mxCell) bool { return c.rt == "docker" && c.host == "crash-loop" }, `repeats \[restart api\]`},
+		func(c mxCell) bool { return c.rt == "docker" && (c.host == "crash-loop" || c.out == "exits") }, `repeats \[restart api\]`},
+	{"podman: a crash-looping unit caught deactivating between attempts is restarted every pass",
+		func(c mxCell) bool { return c.host == "crash-loop-deactivating" }, `repeats \[restart api\]`},
+	{"an interrupted update's old version uses a network Git dropped: the network goes first, the marker's version cannot start",
+		func(c mxCell) bool {
+			return c.host == "interrupted-late" && c.net != "none" && c.net != "add" && c.net != "subnet"
+		},
+		`cannot start again|not found|interrupted update never put|ran before|ran \S+ before`},
+	{"an unmanaged unit file for one declared app or network fails the whole plan: no other app updates",
+		func(c mxCell) bool { return c.host == "foreign" || c.host == "foreign-net" }, `not managed by podcd`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",
@@ -90,10 +99,11 @@ var (
 	mxRuntimes = []string{"podman", "docker"}
 	mxOps      = []string{"reconcile", "prune"}
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
-	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "unit-gone", "manifest-empty", "interrupted",
-		"out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "interrupted-conflict"}
+	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
+		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
+		"interrupted-conflict"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
-	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled"}
+	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
 
 const mxRetry = time.Hour // DefaultAgentConfig's degradedRetryInterval
@@ -244,15 +254,22 @@ func (fx *mxFixture) updating(c mxCell) bool {
 	return ok && c.git != "create" && v1.SpecHash() != v2.SpecHash()
 }
 
-// mxPossible prunes impossible and redundant cells.
+// mxRefused are the host states podcd must refuse rather than touch.
+var mxRefused = []string{"conflict", "foreign", "foreign-net", "interrupted-conflict"}
+
+// possible prunes impossible and redundant cells.
 func (fx *mxFixture) possible(c mxCell) bool {
 	record := slices.Contains([]string{"out-of-sync", "degraded", "degraded-due"}, c.host)
-	refused := slices.Contains([]string{"conflict", "foreign", "interrupted-conflict"}, c.host)
+	refused := slices.Contains(mxRefused, c.host)
 	deleted := strings.HasPrefix(c.git, "delete")
-	applies := !deleted && !refused && (fx.updating(c) || c.git == "create" || slices.Contains([]string{"unit-gone", "manifest-empty", "interrupted"}, c.host))
+	applies := !deleted && !refused && (fx.updating(c) || c.git == "create" || slices.Contains([]string{"unit-gone", "manifest-empty", "interrupted", "interrupted-late"}, c.host))
 	limitMatters := c.host == "degraded" || c.host == "degraded-due" || c.out == "rolled-back" && c.host == "running"
 	switch {
-	case strings.HasPrefix(c.host, "interrupted") && c.rt == "docker": // docker has no marker
+	case (strings.HasPrefix(c.host, "interrupted") || c.host == "crash-loop-deactivating") && c.rt == "docker": // docker has neither
+	case c.host == "interrupted-late" && (!fx.updating(c) || !slices.Contains([]string{"ok", "rolled-back", "fail-pre"}, c.out)):
+	case c.host == "crash-loop-deactivating" && (c.git != "none" || c.out != "ok"):
+	case c.host == "foreign-net" && (c.net != "none" && c.net != "subnet" || c.git != "none"): // Git must declare front
+	case c.out == "exits" && !slices.Contains([]string{"running", "stopped", "absent"}, c.host):
 	case c.host == "absent" && c.git != "create", c.git == "create" && c.host != "absent" && !refused:
 	case record && !fx.updating(c): // a record is for a version Git wants and the host does not run
 	case c.host == "out-of-sync" && c.limit == 0: // no attempt is below a limit of 0
@@ -314,6 +331,7 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 	target, wanted := mxFind(fx.after[mxBranch(c.net, c.git)], "api")
 	if wanted {
 		h.outcome[target.SpecHash()] = c.out
+		h.crashes[target.SpecHash()] = c.out == "exits" // starts, then exits within seconds
 	}
 	if c.host != "absent" && c.git != "create" {
 		st.RecordApplied(v1, "before", time.Now())
@@ -324,8 +342,9 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		install(v1, true)
 	case "stopped":
 		install(v1, false)
-	case "crash-loop":
+	case "crash-loop", "crash-loop-deactivating":
 		h.crashes[v1.SpecHash()] = true
+		h.deactivating = c.host == "crash-loop-deactivating" // caught between two attempts
 		install(v1, true)
 	case "unit-gone":
 		a := install(v1, true)
@@ -335,6 +354,17 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 	case "interrupted", "interrupted-conflict": // cut short after the stop, before the new files
 		a := install(v1, false)
 		a.marker = &mxMarker{unit: a.unit, manifest: a.manifest, wasRunning: true}
+	case "interrupted-late": // cut short after Git's files were written
+		a := install(v1, false)
+		a.marker = &mxMarker{unit: a.unit, manifest: a.manifest, wasRunning: true}
+		u, err := h.rend.Render(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.unit, a.manifest = u.Content, u.Manifest
+	case "foreign-net": // a hand-made unit for front, which Git declares
+		install(v1, true)
+		h.nets["front"].foreign, h.nets["front"].unit = true, []byte("[Network]\nNetworkName=front\n")
 	case "conflict":
 		install(v1, true)
 	case "foreign": // a hand-made unit of that name, on none of podcd's networks
@@ -396,6 +426,13 @@ func (r *mxRun) runsGit(name string) bool {
 	}
 	u, _ := r.h.rend.Render(app)
 	return a.ctr.spec == app.SpecHash() && string(a.unit) == string(u.Content) && string(a.manifest) == string(u.Manifest)
+}
+
+// crashesAtGit reports whether the app runs Git's version and that version crash-loops.
+func (r *mxRun) crashesAtGit(name string) bool {
+	app, ok := r.target(name)
+	a := r.h.apps[name]
+	return ok && a != nil && a.ctr != nil && a.ctr.spec == app.SpecHash() && a.ctr.state == "restarting"
 }
 
 func (r *mxRun) records() map[string]state.OutOfSync {
@@ -586,14 +623,16 @@ func (r *mxRun) checkEnd() {
 		_, wanted := r.target(name)
 		switch {
 		case !wanted && r.c.git == "delete-prune" && r.h.apps[name] != nil:
-			if !slices.Contains([]string{"conflict", "foreign", "interrupted-conflict"}, r.c.host) {
+			if !slices.Contains(mxRefused, r.c.host) {
 				r.stuck(name, "is still on the host though Git dropped it")
 			}
 		case !wanted:
 		case r.runsGit(name):
 		case recs[name].Attempts > r.c.limit:
-		case name == "api" && slices.Contains([]string{"conflict", "foreign", "interrupted-conflict"}, r.c.host) &&
+		case name == "api" && slices.Contains(mxRefused, r.c.host) &&
 			(strings.Contains(r.lastErr, "two unit files") || strings.Contains(r.lastErr, "not managed by podcd")):
+		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
+			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
 		case name == "api" && r.settled && strings.Contains(r.lastErr, "injected"):
 		default:
 			r.stuck(name, "does not run Git's version")
@@ -602,10 +641,9 @@ func (r *mxRun) checkEnd() {
 }
 
 // stuck reports an app that did not converge: a design question when api's own, explained failure (or
-// refusal) stops every pass before it, as the docs say the first failure does; else a violation.
+// stops every pass before it, as the docs say the first failure does; else a violation (a refusal included).
 func (r *mxRun) stuck(name, what string) {
-	if name != "api" && r.settled && (strings.Contains(r.lastErr, "applying api") && strings.Contains(r.lastErr, "injected") ||
-		strings.Contains(r.lastErr, "not managed by podcd") || strings.Contains(r.lastErr, "two unit files")) {
+	if name != "api" && r.settled && strings.Contains(r.lastErr, "applying api") && strings.Contains(r.lastErr, "injected") {
 		r.design = append(r.design, fmt.Sprintf("inv6: %s %s: api's failure stops every pass first: %s", name, what, firstLine(r.lastErr)))
 		return
 	}

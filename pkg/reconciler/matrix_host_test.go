@@ -22,9 +22,11 @@ import (
 // Requires= stops the pods of a network whose service stops, an apply stops, writes, starts and rolls back.
 type mxHost struct {
 	docker bool
-	rend   *renderer.Renderer
-	apps   map[string]*mxApp
-	nets   map[string]*mxNet
+	// deactivating: podman shows a crash-looping unit as deactivating, caught between two attempts.
+	deactivating bool
+	rend         *renderer.Renderer
+	apps         map[string]*mxApp
+	nets         map[string]*mxNet
 
 	outcome  map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
 	crashes  map[string]bool   // by spec hash: the version crash-loops once started
@@ -59,10 +61,11 @@ type mxMarker struct {
 }
 
 type mxNet struct {
-	unit   []byte
-	subnet string
-	exists bool
-	gen    int
+	foreign bool // the unit was not written by podcd
+	unit    []byte
+	subnet  string
+	exists  bool
+	gen     int
 }
 
 type mxApplyRec struct {
@@ -217,6 +220,8 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			case c.orphan:
 			case c.state == "running":
 				cur.UnitState = model.UnitActive
+			case c.state == "restarting" && h.deactivating:
+				cur.UnitState, cur.UnitRestarts = model.UnitState("deactivating"), 3 // as podman.go's unitStateOf passes it on
 			case c.state == "restarting":
 				cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
 			}
@@ -227,7 +232,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 		st.Apps[name] = cur
 	}
 	for name, n := range h.nets {
-		cur := model.ActualNetwork{Name: name, Managed: true, UnitState: model.UnitMissing, Exists: n.exists}
+		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitMissing, Exists: n.exists}
 		if n.unit != nil {
 			cur.UnitFile, cur.UnitFileHash, cur.UnitContent = "/units/"+renderer.NetworkFileName(name), model.HashBytes(n.unit), n.unit
 			cur.SpecHash = renderer.ParseMarkers(n.unit).SpecHash
@@ -274,6 +279,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 		a.unit, a.manifest, a.marker = m.unit, m.manifest, nil
 		if m.wasRunning {
 			if err := h.start(app.Name, a.unit, a.manifest); err != nil {
+				h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, err))
 				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
 			}
 		}
@@ -398,6 +404,10 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 		n = &mxNet{}
 		h.nets[net.Name] = n
 	}
+	if n.foreign {
+		h.violations = append(h.violations, "inv2: apply network touched "+net.Name+", whose unit is foreign")
+		return fmt.Errorf("network %s: refused by the fake host", net.Name)
+	}
 	recreate := n.unit != nil
 	n.unit, n.subnet = u.Content, net.Subnet
 	if h.docker {
@@ -438,6 +448,10 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 	n := h.nets[name]
 	if n == nil {
 		return nil
+	}
+	if n.foreign {
+		h.violations = append(h.violations, "inv2: remove network touched "+name+", whose unit is foreign")
+		return fmt.Errorf("network %s: refused by the fake host", name)
 	}
 	for _, app := range h.stopDependents(name) {
 		h.violations = append(h.violations, fmt.Sprintf("inv4: removing network %s stopped %s's running version, which uses it", name, app))
