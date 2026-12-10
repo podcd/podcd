@@ -773,3 +773,31 @@ func TestAMissingImageIsPulledBeforeTheStop(t *testing.T) {
 		t.Errorf("the new version does not run: active %v, manifest\n%s", m.active, m.played)
 	}
 }
+
+// A marker is used only if this podcd wrote it whole: each check alone refuses one.
+func TestOnlyAWholeMarkerIsRead(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		content string
+		ok      bool
+	}{
+		{`{"version":1,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, true},
+		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, true}, // a first apply: no unit before
+		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false},
+		{`{"version":1,"unit":"Yg==","hadUnit":true}`, false},
+		{`{"version":1,"manifest":"YQ==","hadUnit":true}`, false},
+		{`{}`, false},
+		{`not json`, false},
+	} {
+		path := filepath.Join(dir, ".api.update")
+		if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if old, err := readMarker(path); (err == nil) != c.ok || c.ok && old == nil {
+			t.Errorf("%s: %+v, %v; want read %v", c.content, old, err, c.ok)
+		}
+	}
+	if old, err := readMarker(filepath.Join(dir, "missing")); old != nil || err != nil {
+		t.Errorf("no marker: %+v, %v", old, err)
+	}
+}

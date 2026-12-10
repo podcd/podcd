@@ -715,6 +715,18 @@ func TestTheSwitchToDegradedIsWarnedOnce(t *testing.T) {
 	warned("after the restart", 2)
 }
 
+// An application whose own resolution failed keeps its out-of-sync record: Git may still want that version.
+func TestAProtectedApplicationKeepsItsOutOfSyncRecord(t *testing.T) {
+	st := state.State{Applications: map[string]state.AppRecord{
+		"api": {Name: "api", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
+		"web": {Name: "web", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
+	}}
+	clearOutOfSync(&st, model.DesiredState{}, model.ActualState{}, map[string]bool{"api": true})
+	if st.Applications["api"].OutOfSync == nil || st.Applications["web"].OutOfSync != nil {
+		t.Fatalf("want api (protected) kept and web (left Git) cleared: %+v", st.Applications)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
