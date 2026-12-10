@@ -242,6 +242,7 @@ func TestHealthVerdicts(t *testing.T) {
 		{"init failed", []containerInfo{c("web-seed", "exited", 1, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnhealthy, "init container failed: web-seed exited with code 1"},
 		{"init running", []containerInfo{c("web-seed", "running", 0, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnknown, "still running: web-seed"},
 		{"exited", []containerInfo{c("web-nginx", "exited", 1, "")}, nil, model.HealthUnhealthy, "web-nginx is exited"},
+		{"restarting", []containerInfo{c("web-nginx", "restarting", 0, "")}, nil, model.HealthUnhealthy, "web-nginx is restarting"},
 		{"unhealthy", []containerInfo{c("web-nginx", "running", 0, "unhealthy")}, nil, model.HealthUnhealthy, "healthcheck failing: web-nginx"},
 		{"starting", []containerInfo{c("web-nginx", "running", 0, "starting")}, nil, model.HealthUnknown, "not passed yet: web-nginx"},
 	} {
