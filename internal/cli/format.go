@@ -63,6 +63,9 @@ func printStatus(env *environment, st reconciler.Status) {
 			if !a.Managed {
 				owner = " (not managed by podcd)"
 			}
+			if a.Conflict != "" {
+				owner += " (" + a.Conflict + ")"
+			}
 			fmt.Fprintf(w, "  %s\t%s%s\t%s\t%s\t%s\t%s\t%s\n",
 				name, string(a.UnitState), owner, containerSummary(a),
 				restartSummary(a),
@@ -83,6 +86,9 @@ func printStatus(env *environment, st reconciler.Status) {
 		owner := ""
 		if !n.Managed {
 			owner = " (not managed by podcd)"
+		}
+		if n.Conflict != "" {
+			owner += " (" + n.Conflict + ")"
 		}
 		exists := "missing"
 		if n.Exists {

@@ -633,8 +633,27 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		return s, err
 	}
 	s.Actual = actual
+	var conflicts []error
+	for _, name := range actual.Names() {
+		if c := actual.Apps[name].Conflict; c != "" {
+			conflicts = append(conflicts, fmt.Errorf("application %q has %s", name, c))
+		}
+	}
+	for _, name := range actual.NetworkNames() {
+		if c := actual.Networks[name].Conflict; c != "" {
+			conflicts = append(conflicts, fmt.Errorf("network %q has %s", name, c))
+		}
+	}
+	if len(conflicts) > 0 {
+		return s, &ConflictError{errors.Join(conflicts...)}
+	}
 	return s, nil
 }
+
+// ConflictError: unit files on the host conflict. The Status returned with it is complete.
+type ConflictError struct{ err error }
+
+func (e *ConflictError) Error() string { return e.err.Error() }
 
 // Logs returns recent output for one application.
 func (e *Engine) Logs(ctx context.Context, app string, lines int) (string, error) {
