@@ -590,6 +590,20 @@ func TestADegradedApplicationIsRestartedWhenItGoesDown(t *testing.T) {
 	}
 }
 
+// An update cut short (marker on disk) is applied even when degraded: the marker puts the previous version back.
+func TestAnInterruptedUpdateIsNotSkippedAsDegraded(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, UnitFileHash: model.InterruptedUpdate, UnitState: model.UnitInactive}
+	rt.applyErr = nil
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
+		t.Fatalf("applies tried %d, %v; want the interrupted update applied", rt.tried, err)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)

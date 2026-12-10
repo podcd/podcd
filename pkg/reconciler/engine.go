@@ -298,7 +298,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	res.Actual = actual
 
 	clearOutOfSync(&st, desired, protected)
-	degraded := e.degraded(st, opts.Manual)
+	degraded := e.degraded(st, actual, opts.Manual)
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
@@ -495,11 +495,13 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 }
 
 // degraded lists the applications whose version is skipped this pass: retries used up, no retry due, not by hand.
-// The planner still restarts the version on disk.
-func (e *Engine) degraded(st state.State, manual bool) map[string]bool {
+// The planner still restarts the version on disk. An update cut short is never skipped: its marker puts the previous
+// version back first.
+func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool) map[string]bool {
 	out := map[string]bool{}
 	for name, rec := range st.Applications {
-		if Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) {
+		interrupted := strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate)
+		if Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) && !interrupted {
 			e.log.Debug(degradedMessage(name, rec.OutOfSync.SpecHash, rec.OutOfSync.Attempts))
 			out[name] = true
 		}
