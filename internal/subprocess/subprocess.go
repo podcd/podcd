@@ -43,6 +43,9 @@ func Run(ctx context.Context, c Command) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // exited 0; only a child still held the pipes
+	}
 	if err == nil {
 		return stdout.String(), nil
 	}

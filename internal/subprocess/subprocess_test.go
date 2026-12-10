@@ -63,3 +63,14 @@ func TestRunReturnsWhenAChildKeepsThePipesOpen(t *testing.T) {
 		t.Fatalf("Run returned after %s", took)
 	}
 }
+
+// A tool that exits 0 while a child it left holds the pipes is still a success.
+func TestRunSucceedsWhenAChildOutlivesASuccessfulTool(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	out, err := Run(context.Background(), Command{Bin: "sh", Args: []string{"-c", "echo hi; sleep 8 &"}})
+	if err != nil || strings.TrimSpace(out) != "hi" {
+		t.Fatalf("Run = %q, %v; want hi, nil", out, err)
+	}
+}
