@@ -9,15 +9,12 @@ func TestTheBannerShowsTheMarkAndTheVersion(t *testing.T) {
 	var b strings.Builder
 	printBanner(&b, "text")
 	out := b.String()
-	if !strings.Contains(out, versionString()) || !strings.Contains(out, mark[0]) {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != len(rings) || !strings.Contains(lines[2], versionString()) || !strings.HasPrefix(lines[0], rings[0]+block) {
 		t.Fatalf("banner:\n%s", out)
 	}
-	for _, l := range strings.Split(out, "\n") {
-		for _, r := range l {
-			if r > 127 {
-				t.Fatalf("non-ASCII %q in %q", r, l)
-			}
-		}
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("colour written to something that is not a terminal:\n%q", out)
 	}
 }
 
