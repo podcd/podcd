@@ -576,6 +576,31 @@ func TestARolledBackVersionIsRetriedThenDegraded(t *testing.T) {
 	pass(Options{Prune: &off}, 7, 0, "", inSync) // left Git, kept by prune: false
 }
 
+// A unit file conflict refuses the application before any apply: no attempt, its out-of-sync record kept, and
+// `podcd reconcile` does not try it either.
+func TestARefusedApplicationIsNoAttempt(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	cur := rt.apps["api"]
+	cur.Conflict = "two unit files: a and b; remove one"
+	rt.apps["api"] = cur
+	for _, opts := range []Options{{}, {Manual: true}} {
+		_, err := e.Reconcile(context.Background(), opts)
+		var refused *config.ProvisioningError
+		if !errors.As(err, &refused) || refused.Applications["api"] == nil {
+			t.Fatalf("manual %v: want api refused, got %v", opts.Manual, err)
+		}
+	}
+	st, _ := e.store.Load()
+	if o := st.Applications["api"].OutOfSync; rt.tried != 1 || o == nil || o.Attempts != 1 {
+		t.Fatalf("applies tried %d, record %+v; want 1 and the record kept at 1 attempt", rt.tried, o)
+	}
+}
+
 // A degraded application is tried once more when degradedRetryInterval has passed since its last attempt, as
 // state.json records it (a restart keeps the timer); 0s never tries it.
 func TestADegradedApplicationIsRetriedAfterTheInterval(t *testing.T) {

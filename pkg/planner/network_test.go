@@ -215,6 +215,8 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 			c.Containers = []model.ContainerStatus{{Name: "api-setup", State: "exited"}, {Name: "api-api", State: "running"}}
 		}, "", true, ""},
 		{"unit failed", func(c *model.ActualApp) { c.UnitState = model.UnitFailed }, "", true, ":restart:api"},
+		// systemd restarts it already: reported, not restarted (a restart resets its count).
+		{"its unit crash-loops", func(c *model.ActualApp) { c.UnitState, c.UnitRestarts = model.UnitRestarting, 3 }, "", true, ""},
 		{"container died", func(c *model.ActualApp) {
 			c.Containers = []model.ContainerStatus{{Name: "api-api", State: "exited"}}
 		}, "", true, ":restart:api"},
