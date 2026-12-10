@@ -206,6 +206,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 	if err != nil && !errors.As(err, &failed) {
 		return model.DesiredState{}, offline, revisions, nil, err
 	}
+	for _, w := range desired.Warnings {
+		e.log.Warn(w)
+	}
 	// A pod the host's policy refuses is left as it is on the host; the others reconcile.
 	if refused := checkPodPolicy(e.cfg, desired.Applications); len(refused) > 0 {
 		if failed == nil {

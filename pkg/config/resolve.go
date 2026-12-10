@@ -185,7 +185,8 @@ func (ix *Index) resolve(ctx context.Context, opts ResolveOptions, plan hostPlan
 			}
 		}
 	}
-	p.errs = append(p.errs, checkHostPortConflicts(apps)...)
+	portProblems, warnings := checkHostPortConflicts(apps)
+	p.errs = append(p.errs, portProblems...)
 	if err := p.err(); err != nil {
 		return zero, err
 	}
@@ -197,6 +198,7 @@ func (ix *Index) resolve(ctx context.Context, opts ResolveOptions, plan hostPlan
 		Revisions:    opts.Revisions,
 		Applications: apps,
 		Networks:     networks,
+		Warnings:     warnings,
 	}
 	if len(provisioningFailures) > 0 {
 		return desired, &ProvisioningError{Applications: provisioningFailures}
@@ -569,16 +571,17 @@ func overlay(layers []layer, pick func(layer) map[string]Override, name, kind st
 	return origins, nil
 }
 
-// checkHostPortConflicts catches two applications publishing the same host port. An empty, 0.0.0.0 or ::
-// host IP binds every address of both families, so it clashes with any address on that port.
-func checkHostPortConflicts(apps []model.Application) []error {
+// checkHostPortConflicts catches two applications publishing the same host port. An empty or :: host IP
+// binds every address of both families, so it clashes with any address on that port, and 0.0.0.0 with any
+// IPv4 address. 0.0.0.0 beside an IPv6 address is a warning: rootless podman's port forwarder binds 0.0.0.0
+// for IPv6 too, so that pair fails at start there, while other runtimes run both.
+func checkHostPortConflicts(apps []model.Application) (problems []error, warnings []string) {
 	type key struct {
 		port  int
 		proto string
 	}
 	type binding struct{ ip, app string }
 	seen := map[key][]binding{}
-	var problems []error
 	for _, a := range apps {
 		for _, p := range a.Ports {
 			k := key{p.Host, p.Protocol}
@@ -587,15 +590,29 @@ func checkHostPortConflicts(apps []model.Application) []error {
 				problems = append(problems, fmt.Errorf("applications %q and %q both publish host port %d/%s", seen[k][i].app, a.Name, p.Host, p.Protocol))
 				continue
 			}
+			if i := slices.IndexFunc(seen[k], func(b binding) bool { return ipv4AnyBesideIPv6(b.ip, p.HostIP) }); i >= 0 {
+				warnings = append(warnings, fmt.Sprintf("applications %q and %q publish host port %d/%s on 0.0.0.0 and an IPv6 address; rootless podman cannot start both", seen[k][i].app, a.Name, p.Host, p.Protocol))
+			}
 			seen[k] = append(seen[k], binding{p.HostIP, a.Name})
 		}
 	}
-	return problems
+	return problems, warnings
+}
+
+// ipv4AnyBesideIPv6 reports whether one host IP is 0.0.0.0 and the other an IPv6 address other than ::.
+func ipv4AnyBesideIPv6(a, b string) bool {
+	ipA, ipB := net.ParseIP(a), net.ParseIP(b)
+	if ipA == nil || ipB == nil {
+		return false
+	}
+	v4Any := func(ip net.IP) bool { return ip.IsUnspecified() && ip.To4() != nil }
+	v6 := func(ip net.IP) bool { return ip.To4() == nil && !ip.IsUnspecified() }
+	return v4Any(ipA) && v6(ipB) || v4Any(ipB) && v6(ipA)
 }
 
 // addressesOverlap reports whether two host IPs, validated by podToApplication, can bind the same port: equal
-// addresses, or an empty or unspecified address (0.0.0.0 or ::) with any address of either family. Rootless
-// podman's port forwarder binds 0.0.0.0 for IPv6 too, so 0.0.0.0 and ::1 on one port fail at start.
+// addresses, an empty or IPv6 unspecified address (every address of both families), or 0.0.0.0 with any
+// IPv4 address.
 func addressesOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return true
@@ -604,7 +621,16 @@ func addressesOverlap(a, b string) bool {
 	if ipA == nil || ipB == nil {
 		return a == b
 	}
-	return ipA.Equal(ipB) || ipA.IsUnspecified() || ipB.IsUnspecified()
+	v4 := func(ip net.IP) bool { return ip.To4() != nil }
+	switch {
+	case ipA.Equal(ipB):
+		return true
+	case ipA.IsUnspecified() && !v4(ipA), ipB.IsUnspecified() && !v4(ipB):
+		return true
+	case ipA.IsUnspecified() || ipB.IsUnspecified():
+		return v4(ipA) && v4(ipB)
+	}
+	return false
 }
 
 func comparePorts(a, b model.Port) int {

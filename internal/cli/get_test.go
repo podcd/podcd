@@ -609,3 +609,19 @@ func TestConfigHasAShortFlag(t *testing.T) {
 		t.Fatalf("-c must name the config like --config:\n%s", out)
 	}
 }
+
+// 0.0.0.0 and an IPv6 address on one port is a warning: lint shows it and still passes.
+func TestLintPassesWithAWarning(t *testing.T) {
+	dir := t.TempDir()
+	pod := func(name, ip string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + "}\nspec:\n  containers:\n    - name: app\n      image: example.com/" + name + testDigest +
+			"\n      ports:\n        - containerPort: 80\n          hostPort: 8080\n          hostIP: \"" + ip + "\"\n---\n"
+	}
+	repo := pod("v4", "0.0.0.0") + pod("v6", "::1") + "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [v4, v6]}\n"
+	if err := os.WriteFile(filepath.Join(dir, "apps.yaml"), []byte(repo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run(t, "lint", dir); code != 0 || !strings.Contains(out, "host vm-1: warning: ") || !strings.Contains(out, "rootless podman") {
+		t.Fatalf("want the warning shown and lint passing (code %d):\n%s", code, out)
+	}
+}

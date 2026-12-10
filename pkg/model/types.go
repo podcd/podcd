@@ -234,6 +234,8 @@ type DesiredState struct {
 
 	// Logins are the agent.yaml registries resolved from a Secret in Git.
 	Logins []RegistryLogin `json:"-"`
+	// Warnings are what may fail on some runtimes, such as 0.0.0.0 and an IPv6 address on one port.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // App returns the application with the given name.

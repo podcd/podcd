@@ -54,6 +54,8 @@ func (p *problems) err() error {
 type Finding struct {
 	Host string `json:"host"`
 	Err  string `json:"error"`
+	// Warning marks a finding that does not fail the lint.
+	Warning bool `json:"warning,omitempty"`
 }
 
 // Lint compiles every Host (or those given) and returns findings; values as in ResolveOptions.
@@ -64,7 +66,10 @@ func Lint(ctx context.Context, ix *Index, values Values, hosts ...string) []Find
 	slices.Sort(hosts)
 	var findings []Finding
 	for _, h := range hosts {
-		_, err := ix.Resolve(ctx, ResolveOptions{Host: h, Values: values})
+		desired, err := ix.Resolve(ctx, ResolveOptions{Host: h, Values: values})
+		for _, w := range desired.Warnings {
+			findings = append(findings, Finding{Host: h, Err: w, Warning: true})
+		}
 		if err == nil {
 			continue
 		}

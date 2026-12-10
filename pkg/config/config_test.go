@@ -543,6 +543,7 @@ func TestMetricsAddressMustBeHostPort(t *testing.T) {
 }
 
 // A port published on every address clashes with the same port on one address; two distinct addresses do not.
+// 0.0.0.0 beside an IPv6 address is a warning only: rootless podman cannot start the pair, other runtimes can.
 func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
 	apps := func(a, b string) []model.Application {
 		return []model.Application{
@@ -551,17 +552,19 @@ func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		a, b  string
-		clash bool
+		a, b        string
+		clash, warn bool
 	}{
-		{"", "127.0.0.1", true}, {"0.0.0.0", "10.0.0.1", true}, {"10.0.0.1", "::", true}, {"10.0.0.1", "10.0.0.1", true},
-		{"10.0.0.1", "10.0.0.2", false}, {"::0", "127.0.0.1", true}, {"0:0:0:0:0:0:0:0", "::1", true},
-		{"::1", "0:0:0:0:0:0:0:1", true}, {"::ffff:127.0.0.1", "127.0.0.1", true}, {"0.0.0.0", "::1", true},
-		{"::1", "0.0.0.0", true}, {"0.0.0.0", "fd00::1", true}, {"0.0.0.0", "::", true}, {"", "fd00::1", true},
-		{"127.0.0.1", "::1", false}, {"10.0.0.1", "fd00::1", false},
+		{"", "127.0.0.1", true, false}, {"0.0.0.0", "10.0.0.1", true, false}, {"10.0.0.1", "::", true, false},
+		{"10.0.0.1", "10.0.0.1", true, false}, {"10.0.0.1", "10.0.0.2", false, false}, {"::0", "127.0.0.1", true, false},
+		{"0:0:0:0:0:0:0:0", "::1", true, false}, {"::1", "0:0:0:0:0:0:0:1", true, false},
+		{"::ffff:127.0.0.1", "127.0.0.1", true, false}, {"0.0.0.0", "::", true, false}, {"", "fd00::1", true, false},
+		{"0.0.0.0", "::1", false, true}, {"::1", "0.0.0.0", false, true}, {"0.0.0.0", "fd00::1", false, true},
+		{"127.0.0.1", "::1", false, false}, {"10.0.0.1", "fd00::1", false, false},
 	} {
-		if got := len(checkHostPortConflicts(apps(tc.a, tc.b))) > 0; got != tc.clash {
-			t.Errorf("%q and %q: clash %v, want %v", tc.a, tc.b, got, tc.clash)
+		problems, warnings := checkHostPortConflicts(apps(tc.a, tc.b))
+		if len(problems) > 0 != tc.clash || len(warnings) > 0 != tc.warn {
+			t.Errorf("%q and %q: clash %v warn %v, want %v %v", tc.a, tc.b, len(problems) > 0, len(warnings) > 0, tc.clash, tc.warn)
 		}
 	}
 }
