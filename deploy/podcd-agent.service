@@ -24,6 +24,10 @@ WorkingDirectory=%h
 ExecStart=/usr/local/bin/podcd run
 Restart=always
 RestartSec=10
+# Stopped during an update, the agent puts the previous version back before it
+# exits; with slow systemctl calls that can outlast the default 90 s, and a
+# SIGKILL then leaves the application down. A plain stop still takes seconds.
+TimeoutStopSec=5min
 
 # Secrets reach the agent through this file, never through Git. Its path is
 # the config's envFile; the file itself is optional on a host with no env:

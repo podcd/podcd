@@ -64,6 +64,9 @@ Environment=CONTAINER_HOST=unix://%t/podman/podman.sock
 Environment=HOME=%h
 
 PodmanArgs=--cgroupns=host --pid=host
+# Time for a stop during an update to put the previous version back (see
+# deploy/podcd-agent.service); podman's own default kills after 10 s.
+PodmanArgs=--stop-timeout=300
 
 Volume=%h/.config/podcd:%h/.config/podcd:ro
 Volume=%h/.local/state/podcd:%h/.local/state/podcd
@@ -72,6 +75,7 @@ Volume=%h/.config/containers/systemd:%h/.config/containers/systemd
 [Service]
 Restart=always
 RestartSec=10
+TimeoutStopSec=5min
 
 [Install]
 WantedBy=default.target
