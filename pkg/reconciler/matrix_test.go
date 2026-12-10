@@ -640,7 +640,7 @@ func (r *mxRun) checkEnd() {
 		case recs[name].Attempts > r.c.limit:
 		case name == "api" && slices.Contains(mxRefused, r.c.host) &&
 			(strings.Contains(r.lastErr, "two unit files") || strings.Contains(r.lastErr, "not managed by podcd")):
-		case untouchable && regexp.MustCompile(`application "` + name + `": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
+		case untouchable && regexp.MustCompile(`application "`+name+`": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
 		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
 			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
 		case name == "api" && r.settled && strings.Contains(r.lastErr, "injected"):
