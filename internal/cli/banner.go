@@ -4,11 +4,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 )
 
-// rings is the left of the podcd mark, its two rings and two links, drawn from the mark's geometry in braille dots
-// for a terminal cell 2.4 times as tall as wide; block is the mark's square.
+// rings and square are the podcd mark, drawn from its geometry in braille dots for a terminal cell 2.4 times as tall
+// as wide: the two rings and links, then the square with its rounded corners.
 var rings = []string{
 	"⠀⠀⠀⠀⠀⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
 	"⠀⣠⣶⣿⣿⣿⣿⣿⣶⣄⠀⠀⠀⣠⣶⣿⣿⣿⣿⣿⣶⣄⠀⠀⠀⠀⠀⠀",
@@ -18,7 +17,14 @@ var rings = []string{
 	"⠀⠀⠀⠀⠀⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
 }
 
-var block = strings.Repeat("\u2588", 14)
+var square = []string{
+	"⣰⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣆",
+	"⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+	"⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+	"⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+	"⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+	"⠹⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠏",
+}
 
 // blue is the mark's #2d81ff as a 24-bit foreground colour.
 const blue, reset = "\x1b[38;2;45;129;255m", "\x1b[0m"
@@ -29,12 +35,12 @@ func printBanner(w io.Writer, logFormat string) {
 	if logFormat == "json" {
 		return
 	}
-	sq := block
-	if isTerminal(w) && os.Getenv("NO_COLOR") == "" {
-		sq = blue + block + reset
-	}
+	colour := isTerminal(w) && os.Getenv("NO_COLOR") == ""
 	for i, r := range rings {
-		line := r + sq
+		line := r + square[i]
+		if colour {
+			line = r + blue + square[i] + reset
+		}
 		if i == 2 {
 			line += "   " + versionString()
 		}
