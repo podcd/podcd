@@ -134,6 +134,8 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	if strings.HasPrefix(r.Revision, "-") {
 		return "", fmt.Errorf("repository %s: revision %q is not a branch, tag or commit", r.Name, r.Revision)
 	}
+	// Never a local branch: the clone's own one is frozen at the first clone, and would win once the
+	// remote branch is deleted.
 	candidates := []string{
 		"refs/remotes/origin/" + r.Revision,
 		"refs/tags/" + r.Revision,
@@ -141,7 +143,6 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	if shaRE.MatchString(r.Revision) {
 		candidates = append([]string{r.Revision}, candidates...)
 	}
-	candidates = append(candidates, r.Revision)
 	for _, c := range candidates {
 		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", c+"^{commit}")
 		if err == nil {

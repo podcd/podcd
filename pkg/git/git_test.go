@@ -296,3 +296,26 @@ func TestRevisionStartingWithADashIsRefused(t *testing.T) {
 		t.Fatalf("want the revision refused, got %v", err)
 	}
 }
+
+// #57: the clone's own local branch is frozen at the first clone. Once the remote branch is
+// deleted, the revision is missing; it must never resolve to that stale local branch.
+func TestADeletedRemoteBranchIsMissingNotTheFirstClone(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, upstream, "checkout", "--quiet", "-b", "other")
+	run(t, upstream, "branch", "--quiet", "-D", "main")
+	sha, err := repo.Sync(ctx)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("a deleted branch must be reported missing, got %s, %v", sha, err)
+	}
+}
