@@ -764,3 +764,37 @@ func TestLoginSendsThePasswordOnStdinOnly(t *testing.T) {
 		t.Fatalf("want an error naming the server and not the password, got %v", err)
 	}
 }
+
+// The journal quoted for a failed start or a gone pod is the last run's, not earlier runs' lines.
+func TestJournalTailsAreTheLastRuns(t *testing.T) {
+	r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case bin == "podman":
+			return "[]", nil
+		case strings.Contains(joined, "restart"):
+			return "", errors.New("Job for podcd-api.service failed")
+		case strings.Contains(joined, "--property=InvocationID"):
+			return "run2\n", nil
+		case bin == "journalctl" && strings.Contains(joined, "_SYSTEMD_INVOCATION_ID=run2"):
+			return "this run's line\n", nil
+		case bin == "journalctl":
+			return "an earlier run's line\n", nil
+		}
+		return "", nil
+	})
+	err := r.Apply(context.Background(), app("api"))
+	if err == nil || !strings.Contains(err.Error(), "this run's line") || strings.Contains(err.Error(), "earlier run") {
+		t.Errorf("a failed start should quote its own run only, got: %v", err)
+	}
+	if !f.has("journalctl", "_SYSTEMD_INVOCATION_ID=run2 + USER_INVOCATION_ID=run2") {
+		t.Errorf("systemd's lines about the run belong to it too: %+v", f.calls)
+	}
+	h, err := r.Health(context.Background(), model.Application{Name: "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.Message, "this run's line") || strings.Contains(h.Message, "earlier run") {
+		t.Errorf("a gone pod should quote its last run only: %s", h.Message)
+	}
+}

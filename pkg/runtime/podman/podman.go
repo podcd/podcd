@@ -706,8 +706,12 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.
 func (r *Runtime) lastContainerOutput(ctx context.Context, app string) string {
-	out, err := r.run(ctx, r.journalctl, "--user", "-u", renderer.ServiceName(app),
-		"_COMM=conmon", "-n", "3", "--no-pager", "--output=cat")
+	// The containers' output carries the run's _SYSTEMD_INVOCATION_ID.
+	match := []string{"-u", renderer.ServiceName(app)}
+	if id := r.invocation(ctx, renderer.ServiceName(app)); id != "" {
+		match = []string{"_SYSTEMD_INVOCATION_ID=" + id}
+	}
+	out, err := r.run(ctx, r.journalctl, append(append([]string{"--user"}, match...), "_COMM=conmon", "-n", "3", "--no-pager", "--output=cat")...)
 	if err != nil {
 		return ""
 	}
@@ -952,11 +956,26 @@ func (r *Runtime) daemonReload(ctx context.Context) error {
 
 // diagnose returns the tail of the unit's journal, to append to an error.
 func (r *Runtime) diagnose(ctx context.Context, app string) string {
-	logs, err := r.Logs(ctx, app, 15)
+	// The run's own lines carry _SYSTEMD_INVOCATION_ID, systemd's lines about it USER_INVOCATION_ID.
+	match := []string{"-u", renderer.ServiceName(app)}
+	if id := r.invocation(ctx, renderer.ServiceName(app)); id != "" {
+		match = []string{"_SYSTEMD_INVOCATION_ID=" + id, "+", "USER_INVOCATION_ID=" + id}
+	}
+	logs, err := r.run(ctx, r.journalctl, append(append([]string{"--user"}, match...), "-n", "15", "--no-pager", "--output=short-iso")...)
 	if err != nil || strings.TrimSpace(logs) == "" {
 		return ""
 	}
 	return "\nlast log lines for " + renderer.ServiceName(app) + ":\n" + strings.TrimRight(logs, "\n")
+}
+
+// invocation returns the ID of the service's last run, so a journal tail leaves earlier runs out; empty when
+// systemd does not say, and the tail then covers the whole unit.
+func (r *Runtime) invocation(ctx context.Context, service string) string {
+	id, err := r.systemctlRun(ctx, "show", "--property=InvocationID", "--value", service)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(id)
 }
 
 func (r *Runtime) systemctlRun(ctx context.Context, args ...string) (string, error) {
