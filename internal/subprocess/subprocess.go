@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -86,7 +87,8 @@ func Run(ctx context.Context, c Command) (string, error) {
 	if msg == "" {
 		msg = err.Error()
 	}
-	what := filepath.Base(c.Bin) + " " + strings.Join(c.Args, " ")
+	what := RedactURLs(filepath.Base(c.Bin) + " " + strings.Join(c.Args, " "))
+	msg = RedactURLs(msg)
 	if errors.Is(context.Cause(ctx), ErrStalled) {
 		return stdout.String(), fmt.Errorf("%s: %s: %w: no output for %s", what, msg, ErrStalled, c.Stall)
 	}
@@ -116,3 +118,10 @@ func (a active) Write(p []byte) (int, error) {
 	a.last.Store(time.Now().UnixNano())
 	return a.w.Write(p)
 }
+
+// httpUserInfo matches the user info of an http(s) URL, up to its last @: a token may be the password or the user name.
+var httpUserInfo = regexp.MustCompile(`(?i)(https?://)[^/\s]*@`)
+
+// RedactURLs hides the user info of every http(s) URL in s: errors and status end up in logs and state files.
+// ssh user names (git@host) carry no secret and stay.
+func RedactURLs(s string) string { return httpUserInfo.ReplaceAllString(s, "${1}***@") }

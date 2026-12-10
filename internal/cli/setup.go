@@ -44,6 +44,9 @@ func newInstallCommand(f *configFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for _, w := range cfg.Warnings() {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+w)
+			}
 			unit, err := renderAgentService(configPath, cfg.EnvFile)
 			if err != nil {
 				return err

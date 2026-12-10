@@ -198,6 +198,9 @@ func setup(f configFlags) (*environment, error) {
 	}
 
 	log := newLogger(cfg.LogFormat, f.logLevel)
+	for _, w := range cfg.Warnings() {
+		log.Warn(w)
+	}
 	engine, err := reconciler.NewEngine(cfg, log)
 	if err != nil {
 		return nil, err

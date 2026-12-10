@@ -96,3 +96,29 @@ func TestRunKillsAStalledRunNotABusyOne(t *testing.T) {
 		t.Fatalf("a progress meter should leave only its last state, got %q", err)
 	}
 }
+
+func TestRunHidesAURLPasswordInItsError(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	_, err := Run(context.Background(), Command{Bin: "sh", Args: []string{"-c", "echo fatal: https://u:s3cret@host/r.git >&2; exit 1", "https://u:s3cret@host/r.git", "ssh://git@host/r.git"}})
+	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "https://***@host/r.git") || !strings.Contains(err.Error(), "ssh://git@host/r.git") {
+		t.Fatalf("got %v", err)
+	}
+	for in, want := range map[string]string{
+		"https://u:s3cret@host/r.git":                      "https://***@host/r.git",
+		"https://ghp_s3cret@github.com/r.git":              "https://***@github.com/r.git",
+		"HTTPS://u:s3cret@host":                            "HTTPS://***@host",
+		"https://u:p@s3cret@host/r.git":                    "https://***@host/r.git",
+		"https://me@corp.com:s3cret@host/r":                "https://***@host/r",
+		"https://u:p%40s3cret@host/r":                      "https://***@host/r",
+		"a http://u:s3cret@h/x and https://t0ks3cret@h/y.": "a http://***@h/x and https://***@h/y.",
+		"ssh://git@host:22/r.git":                          "ssh://git@host:22/r.git",
+		"git@host:r.git":                                   "git@host:r.git",
+		"https://host/r.git user@example.com":              "https://host/r.git user@example.com",
+	} {
+		if got := RedactURLs(in); got != want || strings.Contains(got, "s3cret") {
+			t.Errorf("RedactURLs(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
