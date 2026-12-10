@@ -85,15 +85,16 @@ func TestInspectReadsNetworkUnitsAndPodmanTogether(t *testing.T) {
 	}
 }
 
-func TestInspectRefusesTwoUnitFilesForOneNetwork(t *testing.T) {
+func TestInspectMarksTwoUnitFilesForOneNetwork(t *testing.T) {
 	r, f := newRuntime(t, nil)
 	u := writeNetworkUnit(t, r, model.Network{Name: "backend"})
 	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-backend-old.network"), u.Content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f.respond = func(string, []string) (string, error) { return "[]", nil }
-	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "two unit files") {
-		t.Fatalf("want a refusal, got %v", err)
+	state, err := r.Inspect(context.Background())
+	if err != nil || !strings.Contains(state.Networks["backend"].Conflict, "two unit files") {
+		t.Fatalf("want the network marked, got %v %+v", err, state.Networks["backend"])
 	}
 }
 

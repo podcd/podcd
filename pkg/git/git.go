@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,7 +22,10 @@ import (
 // ErrOffline: remote unreachable; the existing checkout may still be used.
 var ErrOffline = errors.New("git remote unreachable")
 
-var shaRE = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+var shaRE = regexp.MustCompile(`^(?i)[0-9a-f]{7,40}$`)
+
+// stallSeconds: an http(s) transfer below 1000 bytes/s for this long is a stalled remote.
+var stallSeconds = 30
 
 // Repository is a local checkout of one remote repository.
 type Repository struct {
@@ -87,16 +91,17 @@ func (r *Repository) Exists() bool {
 }
 
 // Fetch clones or fetches the remote's refs; network failures wrap ErrOffline, an interrupt does not.
+// The checkout is a cache: a broken one, or one of another URL, is cloned again,
+// into a sibling folder swapped in only once the clone succeeded, so a failure never loses the commit on disk.
 func (r *Repository) Fetch(ctx context.Context) error {
+	r.recover()
 	if !r.Exists() {
 		return r.clone(ctx)
 	}
-	remote, err := r.run(ctx, "config", "--get", "remote.origin.url")
-	if err == nil && strings.TrimSpace(remote) != r.URL {
-		// Remote URL changed. The checkout is just a cache, throw it away.
-		if err := os.RemoveAll(r.Dir); err != nil {
-			return fmt.Errorf("repository %s: removing stale checkout: %w", r.Name, err)
-		}
+	// --git-dir: a broken .git must fail here, not be skipped for a repository in a parent folder.
+	origin, err := r.run(ctx, "--git-dir="+filepath.Join(r.Dir, ".git"), "config", "--get-regexp", `^remote\.origin\.(url|fetch)$`)
+	if err != nil || !strings.Contains(origin, "remote.origin.fetch ") || !strings.Contains(origin+"\n", "remote.origin.url "+r.URL+"\n") {
+		// Not a repository (a clone killed half-way, a deleted HEAD) or another URL.
 		return r.clone(ctx)
 	}
 	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {
@@ -114,18 +119,63 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
 }
 
+// recover undoes what a killed run left: a checkout moved aside mid-swap, a half clone, git lock files.
+// Callers hold the checkout lock, so no other git runs in Dir.
+func (r *Repository) recover() {
+	fresh, old := r.aside()
+	if _, err := os.Stat(r.Dir); errors.Is(err, os.ErrNotExist) {
+		_ = os.Rename(old, r.Dir)
+	}
+	_ = os.RemoveAll(fresh)
+	root, err := os.OpenRoot(filepath.Join(r.Dir, ".git"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p == "objects":
+			return fs.SkipDir
+		case !d.IsDir() && strings.HasSuffix(p, ".lock"):
+			_ = root.Remove(p)
+		}
+		return nil
+	})
+}
+
+// aside names the sibling folders clone swaps through.
+func (r *Repository) aside() (fresh, old string) {
+	parent, base := filepath.Split(r.Dir)
+	return filepath.Join(parent, ".clone-"+base), filepath.Join(parent, ".old-"+base)
+}
+
+// clone clones into a sibling folder and swaps it in only on success: the checkout on disk stays usable
+// until then, whatever the remote does.
 func (r *Repository) clone(ctx context.Context) error {
+	parent := filepath.Dir(r.Dir)
+	fresh, old := r.aside()
 	if err := os.MkdirAll(filepath.Dir(r.Dir), 0o755); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(r.Dir); err != nil {
-		return err
+	for _, dir := range []string{fresh, old} { // leftovers of a run killed mid-clone or mid-swap
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
-	args := []string{"clone", "--quiet", "--", r.URL, r.Dir} // "--": a URL starting with "-" is not an option
-	if _, err := r.runIn(ctx, filepath.Dir(r.Dir), args...); err != nil {
+	args := []string{"clone", "--quiet", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
+	if _, err := r.runIn(ctx, parent, args...); err != nil {
+		_ = os.RemoveAll(fresh)
 		return r.fetchErr(ctx, "cloning "+r.Name, err)
 	}
-	return nil
+	if err := os.Rename(r.Dir, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("repository %s: moving the old checkout aside: %w", r.Name, err)
+	}
+	if err := os.Rename(fresh, r.Dir); err != nil {
+		return fmt.Errorf("repository %s: putting the new checkout in place: %w", r.Name, err)
+	}
+	return os.RemoveAll(old)
 }
 
 // Resolve turns the revision into a commit sha, from the local checkout only.
@@ -134,6 +184,8 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	if strings.HasPrefix(r.Revision, "-") {
 		return "", fmt.Errorf("repository %s: revision %q is not a branch, tag or commit", r.Name, r.Revision)
 	}
+	// Never a local branch: the clone's own one is frozen at the first clone, and would win once the
+	// remote branch is deleted.
 	candidates := []string{
 		"refs/remotes/origin/" + r.Revision,
 		"refs/tags/" + r.Revision,
@@ -141,7 +193,10 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	if shaRE.MatchString(r.Revision) {
 		candidates = append([]string{r.Revision}, candidates...)
 	}
-	candidates = append(candidates, r.Revision)
+	// The bare name still covers origin/x, refs/tags/x and short shas, unless git reads it as a local branch.
+	if full, _ := r.run(ctx, "rev-parse", "--symbolic-full-name", r.Revision); !strings.HasPrefix(full, "refs/heads/") {
+		candidates = append(candidates, r.Revision)
+	}
 	for _, c := range candidates {
 		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", c+"^{commit}")
 		if err == nil {
@@ -246,7 +301,11 @@ func (r *Repository) env() []string {
 		"LC_ALL=C",
 	)
 
-	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15"
+	// A remote that accepts and then stops answering fails in about 30 s, not at the end of Timeout.
+	if os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT") == "" && os.Getenv("GIT_HTTP_LOW_SPEED_TIME") == "" {
+		env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
+	}
+	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2"
 	if r.Auth.SSHKeyPath != "" {
 		ssh += " -o IdentitiesOnly=yes -i " + shellQuote(r.Auth.SSHKeyPath)
 	}

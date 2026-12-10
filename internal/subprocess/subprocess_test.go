@@ -48,3 +48,29 @@ func TestRunTimesOutAndSaysSo(t *testing.T) {
 		t.Fatal("the timeout did not cut the command short")
 	}
 }
+
+// A child that outlives the killed tool and keeps its pipes open must not hold Run past Timeout.
+func TestRunReturnsWhenAChildKeepsThePipesOpen(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	start := time.Now()
+	_, err := Run(context.Background(), Command{Bin: "sh", Args: []string{"-c", "sleep 60 & wait"}, Timeout: 200 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("want a timeout, got %v", err)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("Run returned after %s", took)
+	}
+}
+
+// A tool that exits 0 while a child it left holds the pipes is still a success.
+func TestRunSucceedsWhenAChildOutlivesASuccessfulTool(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	out, err := Run(context.Background(), Command{Bin: "sh", Args: []string{"-c", "echo hi; sleep 8 &"}})
+	if err != nil || strings.TrimSpace(out) != "hi" {
+		t.Fatalf("Run = %q, %v; want hi, nil", out, err)
+	}
+}

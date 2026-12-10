@@ -20,14 +20,15 @@ func newStatusCommand(f *configFlags) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			st, err := env.engine.Status(ctx)
-			if err != nil {
+			// Conflicting unit files still leave a status; show it, then fail.
+			if err != nil && !errors.As(err, new(*reconciler.ConflictError)) {
 				return err
 			}
 			if out != "" {
-				return out.write(env.out, st)
+				return errors.Join(out.write(env.out, st), err)
 			}
 			printStatus(env, st)
-			return nil
+			return err
 		}),
 	}
 	out.addFlag(cmd)
@@ -66,7 +67,7 @@ func newReconcileCommand(f *configFlags) *cobra.Command {
 		Short:   "make this host match Git",
 		Args:    cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
-			opts := reconciler.Options{DryRun: dryRun}
+			opts := reconciler.Options{DryRun: dryRun, Manual: true}
 			if noPrune {
 				off := false
 				opts.Prune = &off

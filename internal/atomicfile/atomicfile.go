@@ -65,12 +65,25 @@ func (s *Staged) Commit() error {
 	if err := os.Rename(s.tmp, s.path); err != nil {
 		return err
 	}
-	// fsync the directory so the rename survives a power cut.
-	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
+	syncDir(filepath.Dir(s.path))
+	return nil
+}
+
+// Remove deletes path if it is there, durably like Commit.
+func Remove(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+// syncDir fsyncs a directory so a rename or removal in it survives a power cut.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
-	return nil
 }
 
 // Discard removes the staged file; after a Commit there is nothing left to remove.

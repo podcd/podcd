@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/reconciler"
+	"github.com/podcd/podcd/pkg/state"
 )
 
 func TestValidateCompilesTheHostFromGit(t *testing.T) {
@@ -59,6 +63,26 @@ func TestPlanOnAFreshHostCreatesEverything(t *testing.T) {
 	}
 	if strings.Contains(h.calls(), "restart") || strings.Contains(h.calls(), "daemon-reload") {
 		t.Fatalf("plan must not touch systemd:\n%s", h.calls())
+	}
+}
+
+// Two unit files for one application: status still shows the host, names the conflict, and fails.
+func TestStatusShowsAUnitFileConflictAndFails(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", "[]")
+	h.then("podman.ps", psRunning("api"))
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nSubState=running\nLoadState=loaded\n")
+	if out, code := run(t, "reconcile"); code != 0 {
+		t.Fatal(out)
+	}
+	if err := os.Link(filepath.Join(h.unitDir(), "podcd-api.kube"), filepath.Join(h.unitDir(), "podcd-api-old.kube")); err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{"status": "(two unit files: ", "status -o json": `"conflict": "two unit files: `} {
+		out, code := run(t, strings.Fields(args)...)
+		if code == 0 || !strings.Contains(out, want) || !strings.Contains(out, `application "api" has two unit files`) {
+			t.Errorf("%s: want %q in the output, the error and a failure, got %d:\n%s", args, want, code, out)
+		}
 	}
 }
 
@@ -219,6 +243,39 @@ func TestReconcileRestartsAContainerThatDied(t *testing.T) {
 	}
 	if !strings.Contains(h.calls(), "systemctl --user restart podcd-api.service") {
 		t.Fatalf("the unit should have been restarted:\n%s", h.calls())
+	}
+}
+
+// systemd restarts a unit that keeps failing; between two starts it is activating, auto-restart.
+func TestAUnitCrashLoopIsNotReportedAsStarting(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", psRunning("api"))
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nSubState=running\nLoadState=loaded\n")
+	if out, code := run(t, "reconcile"); code != 0 {
+		t.Fatal(out)
+	}
+
+	h.reply("podman.ps", "[]")
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=4\n")
+	if out, code := run(t, "plan"); code != 0 || !strings.Contains(out, "warning: api unit is crash-looping (restarted 4 times), should be running") {
+		t.Fatalf("plan: %d\n%s", code, out)
+	}
+	h.resetCalls()
+	if out, code := run(t, "reconcile"); code == 0 || !strings.Contains(out, "unit is crash-looping (restarted 4 times)") {
+		t.Fatalf("reconcile: %d\n%s", code, out)
+	}
+	if strings.Contains(h.calls(), "restart podcd-api") {
+		t.Fatalf("systemd restarts it already:\n%s", h.calls())
+	}
+	if out, code := run(t, "health"); code == 0 || !strings.Contains(out, "api  unhealthy  unit is crash-looping (restarted 4 times)") {
+		t.Fatalf("health: %d\n%s", code, out)
+	}
+	if out, _ := run(t, "status"); !strings.Contains(out, "api  restarting  -           - (unit 4)") {
+		t.Fatalf("status:\n%s", out)
+	}
+	out, _ := run(t, "status", "-o", "json")
+	if !strings.Contains(out, `"unitState": "restarting"`) || !strings.Contains(out, `"unitRestarts": 4`) {
+		t.Fatalf("status json:\n%s", out)
 	}
 }
 
@@ -435,5 +492,46 @@ func TestInitScaffoldsARepositoryThatValidates(t *testing.T) {
 	}
 	if out, code := run(t, "lint", dir); code != 0 {
 		t.Fatalf("the scaffold should lint clean: %s", out)
+	}
+}
+
+// status names an out-of-sync application, its attempts against the limit, and why the update failed (#64).
+func TestStatusShowsOutOfSyncAndDegraded(t *testing.T) {
+	var b strings.Builder
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, State: state.State{Applications: map[string]state.AppRecord{
+		"api": {OutOfSync: &state.OutOfSync{SpecHash: "abcdef0123456789", Attempts: 2, Error: "applying api: starting failed\nthe previous version runs again"}},
+		"web": {OutOfSync: &state.OutOfSync{SpecHash: "0123", Attempts: 1, Error: "x"}},
+		"ok":  {},
+	}}})
+	out := b.String()
+	for _, want := range []string{"out of sync\n", "api", "DEGRADED, previous version runs", "2 failed of 1+1", "abcdef012345", "applying api: starting failed (the previous version runs again)", "web", "retrying"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ok") {
+		t.Errorf("an application in sync is listed:\n%s", out)
+	}
+
+	// Nothing of a degraded application on the host: no previous version runs.
+	b.Reset()
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, Actual: model.ActualState{Apps: map[string]model.ActualApp{}},
+		State: state.State{Applications: map[string]state.AppRecord{"api": {OutOfSync: &state.OutOfSync{SpecHash: "ab", Attempts: 2, Error: "x"}}}}})
+	if !strings.Contains(b.String(), "not on this host") || strings.Contains(b.String(), "previous version") {
+		t.Errorf("a degraded application gone from the host claims a previous version:\n%s", b.String())
+	}
+}
+
+// A degraded application shows in the plan with why; a restart of its version on disk says so too.
+func TestPlanPrintsDegradedApplications(t *testing.T) {
+	var b strings.Builder
+	printPlan(&b, reconciler.Result{Plan: model.Plan{Actions: []model.Action{
+		{Type: model.ActionNoOp, App: "api", Reason: "degraded", Degraded: "version abc failed 6 times"},
+		{Type: model.ActionRestart, App: "web", Reason: "unit is failed", Degraded: "version def failed 2 times"},
+	}}})
+	for _, want := range []string{"! degraded api - version abc failed 6 times\n", "> restart web - unit is failed\n      degraded: version def failed 2 times\n", "1 change(s)"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("plan is missing %q:\n%s", want, b.String())
+		}
 	}
 }

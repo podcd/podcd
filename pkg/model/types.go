@@ -281,11 +281,24 @@ type UnitState string
 const (
 	UnitActive     UnitState = "active"
 	UnitActivating UnitState = "activating"
+	// UnitRestarting: activating, waiting out RestartSec after a failure: a crash loop, not a start.
+	UnitRestarting UnitState = "restarting"
 	UnitInactive   UnitState = "inactive"
 	UnitFailed     UnitState = "failed"
 	UnitMissing    UnitState = "missing"
 	UnitUnknown    UnitState = "unknown"
 )
+
+// InterruptedUpdate prefixes the UnitFileHash of an application whose last update was cut short.
+const InterruptedUpdate = "interrupted-update:"
+
+// CrashLooping says a unit is in a crash loop, with systemd's restart count.
+func CrashLooping(restarts int) string {
+	if restarts == 1 {
+		return "unit is crash-looping (restarted 1 time)"
+	}
+	return fmt.Sprintf("unit is crash-looping (restarted %d times)", restarts)
+}
 
 // ActualApp is what really exists on the host for one application.
 type ActualApp struct {
@@ -295,7 +308,7 @@ type ActualApp struct {
 	Managed bool `json:"managed"`
 
 	UnitFile     string `json:"unitFile,omitempty"`
-	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit
+	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit; InterruptedUpdate prefixes it
 	// UnitContent and ManifestContent are read from disk to explain changes; never stored.
 	UnitContent     []byte `json:"-"`
 	ManifestContent []byte `json:"-"`
@@ -304,6 +317,8 @@ type ActualApp struct {
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`
 	SubState  string    `json:"subState,omitempty"`
+	// UnitRestarts is systemd's NRestarts: automatic restarts since the last manual start.
+	UnitRestarts int `json:"unitRestarts,omitempty"`
 
 	ContainerID    string `json:"containerId,omitempty"`
 	ContainerImage string `json:"containerImage,omitempty"`
@@ -311,6 +326,9 @@ type ActualApp struct {
 
 	// Containers excludes infra; lets the planner see one that died inside an active unit.
 	Containers []ContainerStatus `json:"containers,omitempty"`
+
+	// Conflict says why the application is refused on its own, e.g. two unit files name it; empty when none.
+	Conflict string `json:"conflict,omitempty"`
 }
 
 // ContainerStatus is what the runtime reports about one container.
@@ -347,6 +365,9 @@ type ActualNetwork struct {
 
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`
+
+	// Conflict says why the network is left alone, e.g. two unit files name it; empty when none.
+	Conflict string `json:"conflict,omitempty"`
 
 	// Exists reports whether podman has a network of this name right now.
 	Exists bool `json:"exists"`
@@ -395,6 +416,8 @@ type Action struct {
 
 	// Destructive marks actions that remove something a human might miss.
 	Destructive bool `json:"destructive,omitempty"`
+	// Degraded says why Git's version of the application is not applied: its retries are used up.
+	Degraded string `json:"degraded,omitempty"`
 
 	// Application is the desired spec; empty for deletes and for networks.
 	Application *Application `json:"-"`

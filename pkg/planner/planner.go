@@ -2,11 +2,15 @@
 package planner
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
+	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
@@ -18,6 +22,9 @@ type Options struct {
 	Prune bool
 	// Protected applications failed to compile transiently (e.g. ExternalSecret); never pruned.
 	Protected map[string]bool
+	// Degraded applications keep the version on disk: no update to Git's version, but a restart of the one on disk.
+	// The value says why, for the plan.
+	Degraded map[string]string
 }
 
 // Build computes the plan that would make actual match desired.
@@ -37,8 +44,9 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	for i := range apps {
 		app := &apps[i]
 		seen[app.Name] = true
+		degraded := opts.Degraded[app.Name]
 		act := func(t model.ActionType, reason string, details ...string) {
-			plan.Actions = append(plan.Actions, model.Action{Type: t, App: app.Name, Reason: reason, Details: details, Application: app})
+			plan.Actions = append(plan.Actions, model.Action{Type: t, App: app.Name, Reason: reason, Details: details, Application: app, Degraded: degraded})
 		}
 
 		unit, err := rend.Render(*app)
@@ -47,6 +55,15 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		}
 
 		cur, exists := actual.Apps[app.Name]
+		stale := cur.UnitFileHash != model.HashBytes(unit.Content)
+		running := *app // the version whose containers and networks run: Git's, or the one on disk when degraded
+		// Nothing of the app on the host, or its unit or manifest gone: no version on disk to restart, Git's is applied.
+		if !stale || !exists || cur.UnitFile == "" || len(cur.ManifestContent) == 0 {
+			degraded = ""
+		}
+		if degraded != "" {
+			running = model.Application{InitContainers: OnDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
+		}
 		switch {
 		case !exists:
 			act(model.ActionCreate, "not present on this host", imageDetails(*app)...)
@@ -54,17 +71,22 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			// Somebody else owns this unit, guessing would be how you delete someone's database.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
-		case cur.UnitFileHash != model.HashBytes(unit.Content):
+		case stale && degraded == "":
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
+		case cur.UnitState == model.UnitRestarting:
+			// Report only: systemd restarts it already; a restart from here would reset its count and nothing more.
+			act(model.ActionNoOp, model.CrashLooping(cur.UnitRestarts)+", should be running")
 		case cur.UnitState == model.UnitActivating:
 			act(model.ActionNoOp, "unit is starting")
 		case cur.UnitState != model.UnitActive:
 			act(model.ActionRestart, fmt.Sprintf("unit is %s, should be running", cmp.Or(cur.UnitState, model.UnitUnknown)))
-		case len(deadContainers(cur, *app)) > 0:
+		case len(deadContainers(cur, running)) > 0:
 			// systemd only watches the service container; a dead workload container leaves the unit active.
-			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, *app), ", ")+", should be running")
-		case len(changedNetworks(*app, recreated)) > 0:
-			act(model.ActionRestart, "network "+strings.Join(changedNetworks(*app, recreated), ", ")+" is recreated")
+			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, running), ", ")+", should be running")
+		case len(changedNetworks(running, recreated)) > 0:
+			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
+		case stale:
+			act(model.ActionNoOp, "degraded")
 		default:
 			act(model.ActionNoOp, "up to date")
 		}
@@ -134,10 +156,10 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		}
 	}
 
-	// Managed networks no longer needed, unless a protected application still uses one.
+	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || usedByProtected(name, actual, opts.Protected) {
+		if seen[name] || !cur.Managed || cur.Conflict != "" || usedBy(name, actual, opts.Protected) || usedBy(name, actual, opts.Degraded) {
 			continue
 		}
 		if !opts.Prune {
@@ -156,10 +178,42 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	return recreated, nil
 }
 
-// usedByProtected reports whether a protected application's on-disk unit names this network.
-func usedByProtected(network string, actual model.ActualState, protected map[string]bool) bool {
+// OnDiskInitContainers names the init containers of a pod manifest on disk.
+func OnDiskInitContainers(manifest []byte) []string {
+	var names []string
+	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var doc struct {
+			Spec struct {
+				InitContainers []struct{ Name string } `yaml:"initContainers"`
+			}
+		}
+		if dec.Decode(&doc) != nil {
+			return names
+		}
+		for _, c := range doc.Spec.InitContainers {
+			names = append(names, c.Name)
+		}
+	}
+}
+
+// onDiskNetworks names the managed networks a unit on disk joins.
+func onDiskNetworks(unit []byte) []string {
+	var names []string
+	for _, line := range strings.Split(string(unit), "\n") {
+		if file, ok := strings.CutPrefix(strings.TrimSpace(line), "Network="); ok {
+			if name, ok := renderer.NetworkFromFileName(file); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// usedBy reports whether the on-disk unit of one of these applications names this network.
+func usedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
 	ref := "Network=" + renderer.NetworkFileName(network)
-	for app := range protected {
+	for app := range apps {
 		for _, line := range strings.Split(string(actual.Apps[app].UnitContent), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true
@@ -230,10 +284,52 @@ func deadContainers(cur model.ActualApp, app model.Application) []string {
 }
 
 func updateReason(cur model.ActualApp, unit renderer.Unit) string {
-	if cur.SpecHash != unit.SpecHash {
+	switch {
+	case strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate):
+		return "an update was cut short; the previous version goes back first"
+	case cur.SpecHash != unit.SpecHash && onlySecretsChanged(cur, unit):
+		return "a secret's value changed (in Git or in its store)"
+	case cur.SpecHash != unit.SpecHash:
 		return "configuration in Git changed"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:") && len(cur.ManifestContent) == 0:
+		return "manifest is missing or empty"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:"):
+		return "manifest changed on disk"
 	}
 	return "unit file differs from the rendered unit (edited by hand, or written by an older podcd)"
+}
+
+// onlySecretsChanged reports whether the unit and the manifest differ in Secret documents alone:
+// the spec hash covers resolved secrets, so a rotated value moves it without any change in Git.
+func onlySecretsChanged(cur model.ActualApp, unit renderer.Unit) bool {
+	if len(cur.ManifestContent) == 0 || !slices.Equal(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content))) {
+		return false
+	}
+	oldSecrets, oldRest := splitSecretLines(manifestLines(cur.ManifestContent))
+	newSecrets, newRest := splitSecretLines(manifestLines(unit.Manifest))
+	// Same Secrets by name: an added or removed one is a change in Git.
+	return slices.Equal(oldRest, newRest) && !slices.Equal(oldSecrets, newSecrets) &&
+		slices.Equal(secretNames(oldSecrets), secretNames(newSecrets))
+}
+
+func secretNames(lines []string) []string {
+	var names []string
+	for _, l := range lines {
+		name, _, _ := strings.Cut(l, ": (values redacted; hash ")
+		names = append(names, name)
+	}
+	return names
+}
+
+func splitSecretLines(lines []string) (secrets, rest []string) {
+	for _, l := range lines {
+		if strings.HasPrefix(l, "Secret ") && strings.Contains(l, ": (values redacted; hash ") {
+			secrets = append(secrets, l)
+		} else {
+			rest = append(rest, l)
+		}
+	}
+	return secrets, rest
 }
 
 // changeDetails lists the unit and manifest lines an update changes.
@@ -250,12 +346,13 @@ func manifestLines(manifest []byte) []string {
 	var out []string
 	for _, doc := range strings.Split(string(manifest), "\n---\n") {
 		if strings.Contains(doc, "\nkind: Secret\n") || strings.HasPrefix(doc, "kind: Secret\n") {
+			// Parsed, not scanned: a data key called "name" sorts before metadata and holds a value.
+			var meta struct {
+				Metadata struct{ Name string } `json:"metadata"`
+			}
 			name := "?"
-			for _, l := range strings.Split(doc, "\n") {
-				if v, ok := strings.CutPrefix(l, "  name: "); ok {
-					name = v
-					break
-				}
+			if sigyaml.Unmarshal([]byte(doc), &meta) == nil && meta.Metadata.Name != "" {
+				name = meta.Metadata.Name
 			}
 			out = append(out, "Secret "+name+": (values redacted; hash "+model.HashBytes([]byte(doc))[:12]+")")
 			continue

@@ -3,6 +3,7 @@
 package podman
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -21,12 +22,15 @@ import (
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
-// WaitHealthy polling; variables so tests can shorten them.
+// WaitHealthy polling, and restartWindow: a container restarted and started less than this ago is restarting,
+// not healthy (the restart count is cumulative). Variables so tests can shorten them.
 var (
-	waitRetries  = 15
-	waitInterval = 2 * time.Second
+	waitRetries   = 15
+	waitInterval  = 2 * time.Second
+	restartWindow = 30 * time.Second
 )
 
 // Options configures a Runtime.
@@ -59,7 +63,8 @@ type Runtime struct {
 	// stage and commit write an application's files; tests replace them to fail a step.
 	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
 	commit func(*atomicfile.Staged) error
-	// settle is how long a rollback watches the previous version after its restart before it reports it running.
+	// settle is how long a rollback watches the previous version after its restart before it reports it running,
+	// and how long WaitHealthy waits before its first verdict: a version that exits on start runs at first.
 	settle time.Duration
 }
 
@@ -148,7 +153,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		if prev, ok := state.Apps[name]; ok {
 			// One file's header names an app another file is named after; don't guess which systemd picked.
-			return state, fmt.Errorf("application %q has two unit files: %s and %s; remove one", name, prev.UnitFile, path)
+			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			state.Apps[name] = prev
+			continue
 		}
 		cur := model.ActualApp{
 			Name:         name,
@@ -168,6 +175,10 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 					cur.UnitFileHash = "manifest-drift:" + cur.UnitFileHash
 				}
 				cur.ManifestContent = data
+			}
+			// An update cut short: the next apply puts the previous version back first.
+			if _, err := os.Stat(r.markerPath(name)); err == nil {
+				cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
 			}
 		}
 		state.Apps[name] = cur
@@ -196,6 +207,21 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		state.Apps[app] = cur
 	}
+	// A marker (or one moved aside as bad) with neither unit nor container left: still ours, so a prune removes it
+	// and its secrets.
+	var markers []string
+	if pattern := r.markerPath("*"); pattern != "" {
+		markers, _ = filepath.Glob(pattern)
+		bad, _ := filepath.Glob(pattern + ".bad")
+		markers = append(markers, bad...)
+	}
+	for _, path := range markers {
+		app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
+		if _, ok := state.Apps[app]; !ok {
+			state.Apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: model.InterruptedUpdate,
+				UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+		}
+	}
 
 	if err := r.fillUnitStates(ctx, state); err != nil {
 		return state, err
@@ -214,6 +240,7 @@ type containerInfo struct {
 	exitCode int
 	health   string // healthcheck verdict, empty without a check
 	restarts int
+	started  time.Time // zero when podman does not tell
 	infra    bool
 }
 
@@ -245,6 +272,7 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		Status   string            `json:"Status"`
 		ExitCode int               `json:"ExitCode"`
 		Restarts int               `json:"Restarts"`
+		Started  int64             `json:"StartedAt"`
 		IsInfra  bool              `json:"IsInfra"`
 		Labels   map[string]string `json:"Labels"`
 	}
@@ -269,10 +297,14 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		if len(c.Names) > 0 {
 			name = c.Names[0]
 		}
-		result[app] = append(result[app], containerInfo{
+		info := containerInfo{
 			id: id, name: name, image: c.Image, state: c.State, exitCode: c.ExitCode,
 			health: healthFromStatus(c.Status), restarts: c.Restarts, infra: c.IsInfra,
-		})
+		}
+		if c.Started > 0 {
+			info.started = time.Unix(c.Started, 0)
+		}
+		result[app] = append(result[app], info)
 	}
 	for app := range result {
 		slices.SortFunc(result[app], func(a, b containerInfo) int { return strings.Compare(a.name, b.name) })
@@ -297,7 +329,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 	if len(names) == 0 {
 		return nil
 	}
-	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState"}
+	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState", "--property=NRestarts"}
 	for _, n := range names {
 		args = append(args, renderer.ServiceName(n))
 	}
@@ -316,6 +348,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 		}
 		app.SubState = props["SubState"]
 		app.UnitState = unitStateOf(props)
+		app.UnitRestarts, _ = strconv.Atoi(props["NRestarts"])
 		state.Apps[n] = app
 	}
 	return nil
@@ -330,6 +363,9 @@ func unitStateOf(props map[string]string) model.UnitState {
 		return model.UnitMissing
 	case props["ActiveState"] == "active":
 		return model.UnitActive
+	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)):
+		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try.
+		return model.UnitRestarting
 	case props["ActiveState"] == "activating":
 		return model.UnitActivating
 	case props["ActiveState"] == "failed":
@@ -342,6 +378,12 @@ func unitStateOf(props map[string]string) model.UnitState {
 		// deactivating, reloading, or a systemd state podcd does not know.
 		return model.UnitState(props["ActiveState"])
 	}
+}
+
+// restarted: systemd restarted the unit on its own since its last manual start.
+func restarted(props map[string]string) bool {
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return n > 0
 }
 
 // parseShowBlocks splits `systemctl show` output into one property map per unit.
@@ -377,7 +419,8 @@ func parseShowBlocks(out string) map[string]map[string]string {
 // before its manifest is replaced: what it played is taken down, its Secrets in podman's store included.
 // Applications that share a fixed host port cannot run side by side, so stop-and-replace is the update;
 // the downtime is the stop and the start. From the stop on, a failure at any step, the new version's start
-// included, puts the old files back and starts the old version again if it was running.
+// included, puts the old files back and starts the old version again if it was running. Until it returns, a
+// marker beside the manifest holds the old version, so the next apply undoes one that was killed.
 func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
@@ -387,6 +430,42 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	// keeps any other apply of this application away.
 	_ = atomicfile.Sweep(unit.ManifestPath)
 	_ = atomicfile.Sweep(unit.Path)
+	marker := r.markerPath(app.Name)
+	_ = atomicfile.Sweep(marker)
+	// A marker left behind: an apply was killed between its stop and its end. Its version goes back first.
+	// A marker moved aside as bad by an earlier apply: nothing to keep once one succeeds. Runs last: an apply that
+	// moves one aside returns a warning, so that one stays.
+	defer func() {
+		if err == nil && marker != "" {
+			_ = removeIfExists(marker + ".bad")
+		}
+	}()
+	switch old, readErr := readMarker(marker); {
+	case readErr != nil:
+		// Moved aside, not deleted: it may hold the only copy of the old files. Reported once the apply is done.
+		if mvErr := os.Rename(marker, marker+".bad"); mvErr != nil {
+			return fmt.Errorf("%w; moving it aside: %w", readErr, mvErr)
+		}
+		defer func() {
+			note := fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker)
+			if err == nil {
+				err = warning{note}
+			} else {
+				err = errors.Join(err, note)
+			}
+		}()
+	case old != nil:
+		_, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true})
+		// Kept while a file is not back; a start that failed alone must not block the next version.
+		if r.onDisk(unit, *old) {
+			if rmErr := atomicfile.Remove(marker); err == nil {
+				err = rmErr
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+		}
+	}
 	// Manifest may contain resolved secrets: readable by the agent user only.
 	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
 	if err != nil {
@@ -418,8 +497,20 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
 		// state is read with an uncancelled context.
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
-		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
-			wasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
+			WasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+		data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
+		if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
+			return fmt.Errorf("writing %s: %w", marker, err)
+		}
+		// Runs after the rollback below. Kept while a file of the old version is not back.
+		defer func() {
+			if err == nil || r.onDisk(unit, old) {
+				if rmErr := atomicfile.Remove(marker); rmErr != nil {
+					err = errors.Join(err, rmErr)
+				}
+			}
+		}()
 		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
 		defer func() {
 			if err == nil {
@@ -429,8 +520,8 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
-			case old.wasRunning:
-				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
+			case old.WasRunning:
+				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again%s", err, note)}
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
 				// application stays stopped until an apply succeeds.
@@ -438,7 +529,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			case retiring:
 				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
 			default:
-				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
+				err = rolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)} // a note comes only with a restart
 			}
 		}()
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
@@ -500,11 +591,68 @@ func (r *Runtime) settledState(ctx context.Context, service string) (string, err
 }
 
 // previousVersion is what an apply found on disk and running before it stopped the application.
+// It is also the update marker: on disk from the stop until the apply returns, so a killed apply is undone.
 type previousVersion struct {
-	manifest, unit []byte
-	hadUnit        bool
-	wasRunning     bool
+	Version    int    `json:"version"`
+	Manifest   []byte `json:"manifest"`
+	Unit       []byte `json:"unit"`
+	HadUnit    bool   `json:"hadUnit"`
+	WasRunning bool   `json:"wasRunning"`
 }
+
+const markerVersion = 1
+
+// readMarker returns the update marker at path; nil without one.
+func readMarker(path string) (*previousVersion, error) {
+	data, err := os.ReadFile(path)
+	if path == "" || os.IsNotExist(err) {
+		return nil, nil
+	}
+	var old previousVersion
+	if err == nil {
+		err = json.Unmarshal(data, &old)
+	}
+	if err == nil && (old.Version != markerVersion || len(old.Manifest) == 0 || old.HadUnit && len(old.Unit) == 0) {
+		err = errors.New("not a marker this podcd wrote")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update marker %s: %w", path, err)
+	}
+	return &old, nil
+}
+
+// onDisk reports whether the old version's files are in place.
+func (r *Runtime) onDisk(unit renderer.Unit, old previousVersion) bool {
+	manifest, err := os.ReadFile(unit.ManifestPath)
+	if err != nil || !bytes.Equal(manifest, old.Manifest) {
+		return false
+	}
+	content, err := os.ReadFile(unit.Path)
+	if old.HadUnit {
+		return err == nil && bytes.Equal(content, old.Unit)
+	}
+	return os.IsNotExist(err)
+}
+
+// markerPath is the update marker of an application, beside its manifest.
+func (r *Runtime) markerPath(app string) string {
+	manifest := r.rend.ManifestPath(app)
+	if manifest == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(manifest), "."+app+".update")
+}
+
+// rolledBack is an apply's error once the previous version is back as it was.
+type rolledBack struct{ error }
+
+func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
+func (e rolledBack) Unwrap() error        { return e.error }
+
+// warning is a successful apply's note.
+type warning struct{ error }
+
+func (e warning) Is(target error) bool { return target == runtime.ErrWarning }
 
 // replacedFiles are the files an apply has put in place so far.
 type replacedFiles struct{ manifest, unit bool }
@@ -539,8 +687,8 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			stopErr = fmt.Errorf("stopping the new version: %w", err)
 		}
 		var err error
-		if old.hadUnit {
-			err = put(unit.Path, old.unit, 0o644)
+		if old.HadUnit {
+			err = put(unit.Path, old.Unit, 0o644)
 		} else {
 			err = removeIfExists(unit.Path)
 		}
@@ -549,7 +697,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		}
 	}
 	if replaced.manifest {
-		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
+		if err := put(unit.ManifestPath, old.Manifest, 0o600); err != nil {
 			return "", errors.Join(stopErr, fmt.Errorf("manifest: %w", err))
 		}
 	}
@@ -558,7 +706,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			errs = append(errs, err)
 		}
 	}
-	if old.wasRunning {
+	if old.WasRunning {
 		verb := "start"
 		if replaced.unit {
 			verb = "restart"
@@ -570,7 +718,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, state))
 		}
 	}
-	if len(errs) > 0 || stopErr != nil && !old.wasRunning {
+	if len(errs) > 0 || stopErr != nil && !old.WasRunning {
 		// Not running it again, a stop that failed may have left the new version's job behind.
 		return "", errors.Join(append([]error{stopErr}, errs...)...)
 	}
@@ -600,6 +748,11 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 	}
 	_ = removeIfExists(r.rend.ManifestPath(app))
 	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
+	_ = atomicfile.Remove(r.markerPath(app))
+	if marker := r.markerPath(app); marker != "" {
+		_ = removeIfExists(marker + ".bad")
+	}
+	_ = atomicfile.Sweep(r.markerPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}
@@ -682,14 +835,31 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 
 // Health: init containers completed and every regular container running.
 func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Health, error) {
+	h, _, err := r.health(ctx, app)
+	return h, err
+}
+
+// health is Health, and when the last restart window of its containers ends (zero when none runs).
+func (r *Runtime) health(ctx context.Context, app model.Application) (model.Health, time.Time, error) {
 	containers, err := r.listContainers(ctx, app.Name)
 	if err != nil {
-		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, err
+		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, time.Time{}, err
 	}
 	running := workload(containers[app.Name])
-	h := healthForContainers(app.Name, running, app.InitContainers, time.Now().UTC())
+	now := time.Now().UTC()
+	h := healthForContainers(app.Name, running, app.InitContainers, now)
 	if h.OK() {
-		return h, nil
+		return h, time.Time{}, nil
+	}
+	// Between two starts of a unit systemd keeps restarting, its containers are gone: name the crash loop.
+	if loop := r.unitCrashLoop(ctx, app.Name); loop != "" {
+		h.Status, h.Message = model.HealthUnhealthy, loop+": "+h.Message
+	}
+	var settles time.Time
+	for _, c := range running {
+		if restarting(c, now) && c.started.Add(restartWindow).After(settles) {
+			settles = c.started.Add(restartWindow)
+		}
 	}
 	// Explain why: inspect containers that still exist, else read the journal.
 	var why string
@@ -701,7 +871,22 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 	if why != "" {
 		h.Message += "; " + why
 	}
-	return h, nil
+	return h, settles, nil
+}
+
+// unitCrashLoop describes a unit systemd waits to restart after a failure; empty otherwise.
+func (r *Runtime) unitCrashLoop(ctx context.Context, app string) string {
+	service := renderer.ServiceName(app)
+	out, err := r.systemctlRun(ctx, "show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=NRestarts", service)
+	if err != nil {
+		return ""
+	}
+	props := parseShowBlocks(out)[service]
+	if unitStateOf(props) != model.UnitRestarting {
+		return ""
+	}
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return model.CrashLooping(n)
 }
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.
@@ -737,7 +922,7 @@ func troubled(containers []containerInfo, initNames []string) []string {
 		if model.IsInitContainer(initNames, c.name) && c.state == "exited" && c.exitCode == 0 {
 			continue
 		}
-		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" {
+		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" || restarting(c, time.Now()) {
 			out = append(out, c.name)
 		}
 	}
@@ -839,6 +1024,8 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	for _, c := range regular {
 		if c.state != "running" {
 			notRunning = append(notRunning, fmt.Sprintf("%s is %s", c.name, cmp.Or(c.state, "in an unknown state")))
+		} else if restarting(c, checkedAt) {
+			notRunning = append(notRunning, fmt.Sprintf("%s is restarting (restarted %d time%s)", c.name, c.restarts, plural(c.restarts)))
 		}
 	}
 	if len(notRunning) > 0 {
@@ -873,6 +1060,11 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	return h
 }
 
+// restarting: no healthcheck to tell, restarted, and its last start is recent.
+func restarting(c containerInfo, now time.Time) bool {
+	return c.health == "" && c.restarts > 0 && now.Sub(c.started) < restartWindow
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -893,8 +1085,16 @@ func splitInitContainers(containers []containerInfo, initNames []string) (regula
 
 // WaitHealthy polls Health until healthy or out of retries.
 func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.Health {
+	// A version that exits on start runs at first: the first verdict waits r.settle.
+	select {
+	case <-ctx.Done():
+	case <-time.After(r.settle):
+	}
+	// A container that restarted early in the wait (a dependency not ready yet) gets its restart window, up to
+	// one window past the retries; a crash loop's window keeps moving past that limit.
+	limit := time.Now().Add(time.Duration(waitRetries)*waitInterval + restartWindow)
 	var last model.Health
-	for attempt := 0; attempt <= waitRetries; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -904,16 +1104,16 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 			case <-time.After(waitInterval):
 			}
 		}
-		h, err := r.Health(ctx, app)
+		h, settles, err := r.health(ctx, app)
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}
 		last = h
-		if last.OK() {
+		windowEnds := settles.After(time.Now()) && !settles.After(limit) // a restart window to wait out
+		if last.OK() || attempt >= waitRetries && !windowEnds {
 			return last
 		}
 	}
-	return last
 }
 
 // PruneImages removes every image no container uses.

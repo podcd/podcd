@@ -266,3 +266,26 @@ func TestPruneFailsWhenGitIsUnreachable(t *testing.T) {
 		t.Fatalf("nothing may be removed when Git is unknown: %v", rt.removed)
 	}
 }
+
+// prune, remove --all and remove <app> refuse an application or network whose unit files conflict: the
+// runtime would remove one file and leave the other. Nothing reaches the runtime's Remove.
+func TestRemovePathsRefuseConflictingUnitFiles(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.networks["oldnet"] = model.ActualNetwork{Name: "oldnet", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	e, _ := newTestEngine(t, rt, twoApps)
+
+	for name, run := range map[string]func() (RemoveResult, error){
+		"prune":       func() (RemoveResult, error) { return e.Prune(context.Background()) },
+		"remove all":  func() (RemoveResult, error) { return e.Remove(context.Background(), nil, true) },
+		"remove gone": func() (RemoveResult, error) { return e.Remove(context.Background(), []string{"gone"}, false) },
+	} {
+		res, err := run()
+		if err != nil || res.Failed["gone"] == nil || len(rt.removed)+len(rt.networksRemoved) != 0 {
+			t.Fatalf("%s: err %v, result %+v, removed %v %v", name, err, res, rt.removed, rt.networksRemoved)
+		}
+		if name != "remove gone" && res.Failed["network oldnet"] == nil {
+			t.Fatalf("%s: oldnet not refused: %+v", name, res)
+		}
+	}
+}

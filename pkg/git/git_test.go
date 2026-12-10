@@ -3,11 +3,13 @@ package git
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newUpstream creates a real local repository to clone from. A file:// remote
@@ -294,5 +296,188 @@ func TestRevisionStartingWithADashIsRefused(t *testing.T) {
 	repo := New("infra", newUpstream(t), "--all", "", t.TempDir())
 	if _, err := repo.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), `revision "--all" is not a branch, tag or commit`) {
 		t.Fatalf("want the revision refused, got %v", err)
+	}
+}
+
+// #57: the clone's own local branch is frozen at the first clone. Once the remote branch is
+// deleted, the revision is missing; it must never resolve to that stale local branch.
+func TestADeletedRemoteBranchIsMissingNotTheFirstClone(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, upstream, "checkout", "--quiet", "-b", "other")
+	run(t, upstream, "branch", "--quiet", "-D", "main")
+	sha, err := repo.Sync(ctx)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("a deleted branch must be reported missing, got %s, %v", sha, err)
+	}
+}
+
+// #58: a checkout broken by a killed run (not a repository, stale git locks) recovers.
+func TestABrokenCheckoutRecovers(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, dir string){
+		"HEAD deleted": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"clone killed before the fetch line": func(t *testing.T, dir string) {
+			// git clone writes the origin URL before the fetch refspec: a kill between leaves this.
+			url := strings.TrimSpace(run(t, dir, "config", "--get", "remote.origin.url"))
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			run(t, filepath.Dir(dir), "init", "--quiet", dir)
+			run(t, dir, "config", "remote.origin.url", url)
+		},
+		"ref lock left by a killed fetch": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, ".git", "refs", "remotes", "origin", "main.lock"), "")
+		},
+		"index lock left by a killed checkout": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, ".git", "index.lock"), "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			upstream := newUpstream(t)
+			repo := New("infra", upstream, "main", "", t.TempDir())
+			if _, err := repo.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			breakIt(t, repo.Dir)
+			writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+			run(t, upstream, "commit", "--quiet", "-am", "second")
+			want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+
+			if sha, err := repo.Sync(ctx); err != nil || sha != want {
+				t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", sha, err, want)
+			}
+		})
+	}
+}
+
+// #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
+func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	sha, err := repo.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repo.URL = filepath.Join(t.TempDir(), "typo.git")
+	if _, err := repo.Sync(ctx); err == nil {
+		t.Fatal("a URL that does not exist must fail")
+	}
+	if head, err := repo.Head(ctx); err != nil || head != sha {
+		t.Fatalf("the old checkout must survive a failed clone: head %s, %v; want %s", head, err, sha)
+	}
+
+	repo.URL = upstream
+	if got, err := repo.Sync(ctx); err != nil || got != sha {
+		t.Fatalf("Sync() = %s, %v; want %s", got, err, sha)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(repo.Dir), ".*-infra")); len(left) != 0 {
+		t.Fatalf("clone folders left behind: %v", left)
+	}
+}
+
+// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout.
+func TestAStalledRemoteFailsFast(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		var held []net.Conn // hold each connection open, say nothing
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				for _, c := range held {
+					_ = c.Close()
+				}
+				return
+			}
+			held = append(held, c)
+		}
+	}()
+	defer func(s int) { stallSeconds = s }(stallSeconds)
+	stallSeconds = 2
+
+	repo := New("infra", "http://"+ln.Addr().String()+"/infra.git", "main", "", t.TempDir())
+	repo.Timeout = 40 * time.Second
+	start := time.Now()
+	_, err = repo.Sync(context.Background())
+	if !errors.Is(err, ErrOffline) {
+		t.Fatalf("a stalled remote is offline, got %v", err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("a stalled remote took %s to fail", took)
+	}
+}
+
+// A run killed between clone's two renames left the checkout aside; the next pass puts it back.
+func TestACheckoutMovedAsideIsPutBack(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	sha, err := repo.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, old := repo.aside()
+	if err := os.Rename(repo.Dir, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fresh, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	repo.URL = filepath.Join(t.TempDir(), "down.git")
+	if _, err := repo.Sync(ctx); err == nil {
+		t.Fatal("a URL that does not exist must fail")
+	}
+	if head, err := repo.Head(ctx); err != nil || head != sha {
+		t.Fatalf("the checkout moved aside must be put back: head %s, %v; want %s", head, err, sha)
+	}
+	if _, err := os.Stat(fresh); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a half clone must be removed: %v", err)
+	}
+}
+
+// Revisions git resolved before #57 still resolve, except a local branch.
+func TestRevisionFormsThatStillResolve(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	run(t, upstream, "tag", "v1")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	for _, rev := range []string{"origin/main", "refs/tags/v1", strings.ToUpper(want), want[:5]} {
+		repo := New("infra", upstream, rev, "", t.TempDir())
+		if got, err := repo.Sync(ctx); err != nil || got != want {
+			t.Errorf("revision %q: got %s, %v; want %s", rev, got, err, want)
+		}
+	}
+}
+
+// A user's own stall limits win over podcd's.
+func TestStallLimitsKeepTheUsersOwn(t *testing.T) {
+	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "600")
+	env := strings.Join(New("infra", "https://example.com/r.git", "main", "", t.TempDir()).env(), "\n")
+	if strings.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000") || strings.Count(env, "GIT_HTTP_LOW_SPEED_TIME=") != 1 {
+		t.Fatalf("podcd overrode the user's stall limits:\n%s", env)
 	}
 }

@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,13 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/secrets"
 	"github.com/podcd/podcd/pkg/state"
 )
@@ -30,6 +34,7 @@ type fakeRuntime struct {
 	networks map[string]model.ActualNetwork
 
 	applied  []string
+	tried    int // Apply calls, failed ones included
 	removed  []string
 	restarts []string
 	// networksApplied and networksRemoved record network actions in order.
@@ -42,6 +47,7 @@ type fakeRuntime struct {
 	loginErr error
 
 	applyErr   error
+	onApply    func() // called inside Apply, e.g. to cancel the reconcile
 	inspectErr error
 	removeErr  map[string]error
 	unhealthy  map[string]bool
@@ -75,7 +81,11 @@ func (f *fakeRuntime) Inspect(context.Context) (model.ActualState, error) {
 func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.applyErr != nil {
+	f.tried++
+	if f.onApply != nil {
+		f.onApply()
+	}
+	if f.applyErr != nil && !errors.Is(f.applyErr, runtime.ErrWarning) {
 		return f.applyErr
 	}
 	f.applied = append(f.applied, app.Name)
@@ -86,10 +96,10 @@ func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	}
 	f.apps[app.Name] = model.ActualApp{
 		Name: app.Name, Managed: true, UnitFile: u.Path,
-		UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content,
+		UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content, ManifestContent: u.Manifest,
 		SpecHash: u.SpecHash, UnitState: model.UnitActive,
 	}
-	return nil
+	return f.applyErr // nil or a warning
 }
 
 func (f *fakeRuntime) Remove(_ context.Context, app string) error {
@@ -119,6 +129,13 @@ func (f *fakeRuntime) Health(_ context.Context, app model.Application) (model.He
 	}
 	if f.unhealthy[app.Name] {
 		return model.Health{App: app.Name, Status: model.HealthUnhealthy, Message: "it is broken"}, nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.apps[app.Name].Containers { // as podman judges them: init containers may have exited
+		if c.State != "running" && !model.IsInitContainer(app.InitContainers, c.Name) {
+			return model.Health{App: app.Name, Status: model.HealthUnhealthy, Message: c.Name + " is " + c.State}, nil
+		}
 	}
 	return model.Health{App: app.Name, Status: model.HealthHealthy}, nil
 }
@@ -170,6 +187,14 @@ func (f *fakeRuntime) RemoveNetwork(_ context.Context, name string) error {
 	f.networksRemoved = append(f.networksRemoved, name)
 	delete(f.networks, name)
 	return nil
+}
+
+// onHost puts a previous version of each application on the host, running.
+func (f *fakeRuntime) onHost(apps ...string) {
+	for _, app := range apps {
+		f.apps[app] = model.ActualApp{Name: app, Managed: true, UnitFile: "/units/podcd-" + app + ".kube", UnitFileHash: "previous",
+			ManifestContent: []byte("kind: Pod\n"), UnitState: model.UnitActive}
+	}
 }
 
 // appliedCount is safe to call while the engine is running on another goroutine.
@@ -382,6 +407,36 @@ func TestReconcileAppliesIndependentAppsWhenSecretProvisioningFails(t *testing.T
 	}
 }
 
+// Two unit files for one application refuse that application only: the others reconcile, and neither it nor
+// a conflicting application Git no longer declares is touched.
+func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	e, _ := newTestEngine(t, rt, twoApps)
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	var refused *config.ProvisioningError
+	if !errors.As(err, &refused) || len(refused.Applications) != 2 || !strings.Contains(err.Error(), `application "api": two unit files: a and b`) {
+		t.Fatalf("want api and gone refused on their own, got %v", err)
+	}
+	if strings.Join(rt.applied, ",") != "web" || len(rt.removed) != 0 {
+		t.Fatalf("applied %v removed %v, want web applied and nothing removed", rt.applied, rt.removed)
+	}
+}
+
+// An application refused already (its secret) that also has conflicting unit files keeps both reasons.
+func TestAConflictKeepsAnEarlierRefusal(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	e, _ := newTestEngine(t, rt, appWithUnavailableExternalSecret)
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	if err == nil || !strings.Contains(err.Error(), "two unit files") || !strings.Contains(err.Error(), `Secret "unavailable"`) {
+		t.Fatalf("want both reasons for needs-secret, got %v", err)
+	}
+}
+
 func TestReconcilePrunesWhatGitDropped(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, twoApps)
@@ -472,6 +527,309 @@ func TestApplyFailureIsRecordedAndStopsTheRun(t *testing.T) {
 	st, _ := e.store.Load()
 	if st.LastFailure == nil || !strings.Contains(st.LastFailure.Error, "image pull failed") {
 		t.Fatalf("the failure was not recorded: %+v", st.LastFailure)
+	}
+}
+
+// A version whose updates are rolled back is retried retryLimit times, then degraded: skipped without failing the
+// pass, until Git changes it, it succeeds, or `podcd reconcile` tries it once more (#64).
+func TestARolledBackVersionIsRetriedThenDegraded(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("starting podcd-api.service: failed\nthe previous version runs again: %w", runtime.ErrRolledBack)
+	e, repo := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	e.cfg.RetryLimit = 1
+	pass := func(opts Options, wantTried, wantAttempts int, wantErr, wantMetrics string) {
+		t.Helper()
+		_, err := e.Reconcile(context.Background(), opts)
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+			t.Errorf("want error %q, got %v", wantErr, err)
+		}
+		if rt.tried != wantTried {
+			t.Errorf("applies tried: %d, want %d", rt.tried, wantTried)
+		}
+		st, _ := e.store.Load()
+		if o := st.Applications["api"].OutOfSync; o == nil && wantAttempts > 0 || o != nil && o.Attempts != wantAttempts {
+			t.Errorf("out-of-sync record %+v, want %d attempts", o, wantAttempts)
+		}
+		var b strings.Builder
+		if err := e.WriteMetrics(&b, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), wantMetrics) {
+			t.Errorf("metrics lack %q:\n%s", wantMetrics, b.String())
+		}
+	}
+	const outOfSync, degraded, inSync = "out_of_sync{application=\"api\",reason=\"rolled_back\"} 1\n", "degraded{application=\"api\"} 1\n", "out_of_sync{application=\"api\",reason=\"rolled_back\"} 0\n"
+	pass(Options{}, 1, 1, "applying api", outOfSync)
+	pass(Options{}, 2, 2, "applying api", degraded) // the retry
+	pass(Options{}, 2, 2, "", degraded)             // skipped, the pass does not fail
+	if s, err := e.Status(context.Background()); err != nil || !slices.Equal(s.Degraded, []string{"api"}) || s.RetryLimit != 1 {
+		t.Errorf("status: degraded %v, retryLimit %d, %v", s.Degraded, s.RetryLimit, err)
+	}
+	pass(Options{Manual: true}, 3, 3, "applying api", degraded)
+
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	pass(Options{}, 4, 1, "applying api", outOfSync) // a new version starts over
+
+	rt.applyErr = errors.New("pulling example.com/api@sha256:cccc: manifest unknown")
+	pass(Options{}, 5, 1, "manifest unknown", outOfSync) // nothing stopped: no attempt
+	rt.applyErr = nil
+	pass(Options{}, 6, 0, "", inSync)
+
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	writeRepo(t, repo, oneApp)
+	pass(Options{}, 7, 1, "applying api", outOfSync)
+	writeRepo(t, repo, strings.Replace(oneApp, "applications: [api]", "applications: []", 1))
+	off := false
+	pass(Options{Prune: &off}, 7, 0, "", inSync) // left Git, kept by prune: false
+}
+
+// A unit file conflict refuses the application before any apply: no attempt, its out-of-sync record kept, and
+// `podcd reconcile` does not try it either.
+func TestARefusedApplicationIsNoAttempt(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	cur := rt.apps["api"]
+	cur.Conflict = "two unit files: a and b; remove one"
+	rt.apps["api"] = cur
+	for _, opts := range []Options{{}, {Manual: true}} {
+		_, err := e.Reconcile(context.Background(), opts)
+		var refused *config.ProvisioningError
+		if !errors.As(err, &refused) || refused.Applications["api"] == nil {
+			t.Fatalf("manual %v: want api refused, got %v", opts.Manual, err)
+		}
+	}
+	st, _ := e.store.Load()
+	if o := st.Applications["api"].OutOfSync; rt.tried != 1 || o == nil || o.Attempts != 1 {
+		t.Fatalf("applies tried %d, record %+v; want 1 and the record kept at 1 attempt", rt.tried, o)
+	}
+}
+
+// A degraded application is tried once more when degradedRetryInterval has passed since its last attempt, as
+// state.json records it (a restart keeps the timer); 0s never tries it.
+func TestADegradedApplicationIsRetriedAfterTheInterval(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	e.cfg.RetryLimit, e.cfg.DegradedRetryInterval = 0, time.Hour
+	pass := func(wantTried int) {
+		t.Helper()
+		_, _ = e.Reconcile(context.Background(), Options{})
+		if rt.tried != wantTried {
+			t.Errorf("applies tried: %d, want %d", rt.tried, wantTried)
+		}
+	}
+	age := func(d time.Duration) { // the last attempt, d ago
+		t.Helper()
+		st, _ := e.store.Load()
+		rec := st.Applications["api"]
+		rec.OutOfSync.At = time.Now().Add(-d).UTC().Format(time.RFC3339)
+		st.Applications["api"] = rec
+		if err := e.store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(1) // degraded at once: retryLimit 0
+	age(59 * time.Minute)
+	pass(1)
+	age(61 * time.Minute)
+	pass(2)
+	pass(2) // the failed try restarted the interval
+	e.cfg.DegradedRetryInterval = 0
+	age(48 * time.Hour)
+	pass(2)
+}
+
+// A degraded application's version on disk is still restarted when it goes down; Git's version is not tried.
+func TestADegradedApplicationIsRestartedWhenItGoesDown(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repo := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	cur := rt.apps["api"]
+	cur.UnitState = model.UnitFailed
+	rt.apps["api"] = cur
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if rt.tried != 2 || !slices.Equal(rt.restarts, []string{"api"}) {
+		t.Fatalf("applies tried %d, restarts %v; want 2 and the version on disk restarted", rt.tried, rt.restarts)
+	}
+}
+
+// An update cut short (marker on disk) is applied even when degraded: the marker puts the previous version back.
+func TestAnInterruptedUpdateIsNotSkippedAsDegraded(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, UnitFileHash: model.InterruptedUpdate, UnitState: model.UnitInactive}
+	rt.applyErr = nil
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
+		t.Fatalf("applies tried %d, %v; want the interrupted update applied", rt.tried, err)
+	}
+}
+
+// An apply cancelled by a signal is no attempt: with retryLimit 0 an agent restart would degrade the version.
+func TestACancelledApplyIsNoAttempt(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt.onApply = cancel
+	_, _ = e.Reconcile(ctx, Options{})
+	if st, _ := e.store.Load(); st.Applications["api"].OutOfSync != nil {
+		t.Fatalf("a cancelled apply was counted: %+v", st.Applications["api"].OutOfSync)
+	}
+}
+
+// podcd reconcile tries every degraded application once more, not only up to the first rollback.
+func TestAManualReconcileRetriesEveryDegradedApplication(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api", "web") // a previous version: only an update rolls back
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // api degraded
+	_, _ = e.Reconcile(context.Background(), Options{}) // web degraded
+	_, err := e.Reconcile(context.Background(), Options{Manual: true})
+	if rt.tried != 4 || err == nil || !strings.Contains(err.Error(), "applying api") || !strings.Contains(err.Error(), "applying web") {
+		t.Fatalf("applies tried %d, %v; want both tried once more and both failures reported", rt.tried, err)
+	}
+}
+
+// An out-of-sync record clears once its version is on disk: an apply that succeeded with a warning, or one whose
+// record was not saved (agent killed after the apply).
+func TestAnOutOfSyncRecordClearsOnceItsVersionIsOnDisk(t *testing.T) {
+	degraded := func() (*Engine, *fakeRuntime) {
+		rt := newFakeRuntime()
+		rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+		e, _ := newTestEngine(t, rt, oneApp)
+		e.cfg.RetryLimit = 0
+		_, _ = e.Reconcile(context.Background(), Options{})
+		return e, rt
+	}
+	cleared := func(e *Engine, opts Options, what string) {
+		t.Helper()
+		_, err := e.Reconcile(context.Background(), opts)
+		if st, _ := e.store.Load(); err != nil || st.Applications["api"].OutOfSync != nil {
+			t.Errorf("%s: %v, record %+v; want a pass that succeeds and no record", what, err, st.Applications["api"].OutOfSync)
+		}
+	}
+
+	e, rt := degraded()
+	rt.applyErr = fmt.Errorf("bad marker: %w", runtime.ErrWarning)
+	cleared(e, Options{Manual: true}, "applied with a warning")
+
+	e, rt = degraded()
+	res, err := e.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.applyErr = nil
+	if err := rt.Apply(context.Background(), res.Desired.Applications[0]); err != nil { // on disk, record not saved
+		t.Fatal(err)
+	}
+	cleared(e, Options{}, "on disk, record not saved")
+	if rt.tried != 2 {
+		t.Errorf("applies tried %d, want 2: an application up to date is not applied", rt.tried)
+	}
+
+	// Git's version on disk with a marker: an update cut short, not done.
+	e, rt = degraded()
+	st, _ := e.store.Load()
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, SpecHash: st.Applications["api"].OutOfSync.SpecHash,
+		UnitFileHash: model.InterruptedUpdate + "x", UnitState: model.UnitInactive}
+	_, _ = e.Reconcile(context.Background(), Options{})
+	if st, _ = e.store.Load(); st.Applications["api"].OutOfSync == nil || st.Applications["api"].OutOfSync.Attempts != 2 {
+		t.Errorf("an update cut short cleared the record: %+v", st.Applications["api"].OutOfSync)
+	}
+}
+
+// The switch to degraded is WARNed once per agent and version, also when a lowered retryLimit degrades an
+// application on the first pass after a restart; later skips log at DEBUG.
+func TestTheSwitchToDegradedIsWarnedOnce(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e.cfg.RetryLimit = 1
+	warned := func(pass string, want int) {
+		t.Helper()
+		_, _ = e.Reconcile(context.Background(), Options{})
+		if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != want {
+			t.Errorf("%s: %d degraded WARNs, want %d\n%s", pass, got, want, logs.String())
+		}
+	}
+	warned("first rollback", 0)
+	warned("second rollback", 1)
+	warned("skipped", 1)
+	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api degraded") {
+		t.Errorf("a skip after the WARN is not at DEBUG:\n%s", logs.String())
+	}
+
+	e.cfg.RetryLimit = 5
+	warned("limit raised", 1)                   // third attempt, not degraded
+	e.degradedLogged, e.cfg.RetryLimit = nil, 1 // a restart with a lowered limit
+	warned("after the restart", 2)
+}
+
+// An application whose own resolution failed keeps its out-of-sync record: Git may still want that version.
+func TestAProtectedApplicationKeepsItsOutOfSyncRecord(t *testing.T) {
+	st := state.State{Applications: map[string]state.AppRecord{
+		"api": {Name: "api", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
+		"web": {Name: "web", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
+	}}
+	clearOutOfSync(&st, model.DesiredState{}, model.ActualState{}, map[string]bool{"api": true}, nil)
+	if st.Applications["api"].OutOfSync == nil || st.Applications["web"].OutOfSync != nil {
+		t.Fatalf("want api (protected) kept and web (left Git) cleared: %+v", st.Applications)
+	}
+}
+
+// podcd plan reads the degraded set from state.json, as a pass does: no update, the restart of the version on disk,
+// and why.
+func TestPlanShowsADegradedApplication(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repo := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	st, _ := e.store.Load()
+	at, _ := time.Parse(time.RFC3339, st.Applications["api"].OutOfSync.At)
+	next := "next try " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
+	for _, want := range []model.ActionType{model.ActionNoOp, model.ActionRestart} {
+		res, err := e.Plan(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := res.Plan.Actions[0]; a.Type != want || !strings.Contains(a.Degraded, "failed 1 times") || !strings.Contains(a.Degraded, next) {
+			t.Errorf("plan %+v, want %s and why it is degraded (%s)", a, want, next)
+		}
+		cur := rt.apps["api"]
+		cur.UnitState = model.UnitFailed
+		rt.apps["api"] = cur
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:dddd", 1))
+	if res, err := e.Plan(context.Background()); err != nil || res.Plan.Actions[0].Type != model.ActionUpdate {
+		t.Errorf("a new commit is planned as an update: %+v, %v", res.Plan.Actions, err)
 	}
 }
 
@@ -660,5 +1018,96 @@ func TestReconcileLogsInWithTheSecretRefAndRefusesConflictingPullSecrets(t *test
 	writeRepo(t, repo, strings.Replace(appWithPullSecrets, "spec:\n  containers:", "spec:\n  imagePullSecrets: [{name: other-pull}]\n  containers:", 1))
 	if _, err := e.Reconcile(ctx, Options{}); err == nil || !strings.Contains(err.Error(), "two different credentials") {
 		t.Fatalf("want a conflict, got %v", err)
+	}
+}
+
+// An update that keeps the spec hash (a manifest edited by hand) rolls back to the same spec hash on disk: the record
+// stays, so the version degrades instead of being retried every pass.
+func TestARolledBackUpdateAtTheSameSpecHashIsCounted(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cur := rt.apps["api"]
+	cur.UnitFileHash = "manifest-drift:" + cur.UnitFileHash
+	rt.apps["api"] = cur
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
+		t.Fatalf("applies tried %d, %v; want 2 and the degraded version skipped", rt.tried, err)
+	}
+}
+
+// A degraded application's health is judged by its version on disk: an init container only it has may have exited.
+func TestADegradedApplicationsHealthIsJudgedByItsVersionOnDisk(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: "previous", UnitState: model.UnitActive,
+		ManifestContent: []byte("kind: Pod\nspec:\n  initContainers:\n    - name: setup\n  containers:\n    - name: api\n"),
+		Containers:      []model.ContainerStatus{{Name: "api-setup", State: "exited"}, {Name: "api-api", State: "running"}}}
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatalf("a pass over the degraded version: %v", err)
+	}
+	if hs, err := e.Health(context.Background()); err != nil || len(hs) != 1 || !hs[0].OK() {
+		t.Fatalf("health %+v, %v; want api healthy", hs, err)
+	}
+}
+
+// A record cleared and the same version degraded again is WARNed again.
+func TestASecondDegradationIsWarnedAgain(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, repo := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = errors.New("pulling example.com/api@sha256:cccc: manifest unknown")
+	_, _ = e.Reconcile(context.Background(), Options{}) // record cleared: Git wants another version
+	writeRepo(t, repo, oneApp)
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded again
+	if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != 2 {
+		t.Fatalf("%d degraded WARNs, want 2\n%s", got, logs.String())
+	}
+}
+
+// A degraded application tried once more and rolled back again still gets the pass's health check.
+func TestHealthIsCheckedAfterARetriedRollback(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api", "web")
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // api degraded
+	_, _ = e.Reconcile(context.Background(), Options{}) // web degraded
+	rt.unhealthy["web"] = true
+	res, err := e.Reconcile(context.Background(), Options{Manual: true})
+	if len(res.Health) != 2 || err == nil || !strings.Contains(err.Error(), "applying api") || !strings.Contains(err.Error(), "unhealthy after reconcile: web") {
+		t.Fatalf("health %+v, %v; want both checked and the rollbacks and web reported", res.Health, err)
+	}
+}
+
+// podcd plan WARNs when state.json cannot be read, as a pass does: the degraded set it shows comes from there.
+func TestPlanWarnsWhenStateCannotBeRead(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, oneApp)
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := os.WriteFile(e.cfg.StatePath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Plan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN msg=\"local state could not be read\"") {
+		t.Fatalf("no WARN:\n%s", logs.String())
 	}
 }

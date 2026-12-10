@@ -2,6 +2,8 @@ package config
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -308,10 +310,20 @@ spec:
         - containerPort: 80
           hostPort: 8080
 `
+	files["apps/worker.yaml"] = "apiVersion: v1\nkind: Pod\nmetadata: {name: worker}\nspec: {containers: [{name: worker, image: example.com/worker" + digest + "}]}\n"
+	files["groups/web.yaml"] = strings.Replace(files["groups/web.yaml"], "[api, frontend]", "[api, frontend, worker]", 1)
 	ix := loadIndex(t, files)
-	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
+	desired, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
 	if err == nil || !strings.Contains(err.Error(), "both publish host port 8080") {
 		t.Fatalf("want a port conflict error, got: %v", err)
+	}
+	// Both applications are refused on their own; the others still compile.
+	var refused *ProvisioningError
+	if !errors.As(err, &refused) || len(refused.Applications) != 2 || refused.Applications["api"] == nil || refused.Applications["frontend"] == nil {
+		t.Fatalf("want api and frontend refused on their own, got %#v", err)
+	}
+	if len(desired.Applications) != 1 || desired.Applications[0].Name != "worker" {
+		t.Fatalf("want worker alone in the desired state, got %+v", desired.Applications)
 	}
 }
 
@@ -579,5 +591,58 @@ func TestHostIPMustBeAnAddress(t *testing.T) {
 	_, err := loadIndex(t, files).Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
 	if err == nil || !strings.Contains(err.Error(), `hostIP "[::]" is not an IP address`) {
 		t.Fatalf("want the hostIP refused, got %v", err)
+	}
+}
+
+// retryLimit defaults to 5 and degradedRetryInterval to 1h; both keep an explicit 0 and refuse a negative value (#64).
+func TestRetryLimitAndDegradedRetryInterval(t *testing.T) {
+	for doc, want := range map[string]string{
+		"":                             "5 1h0m0s",
+		"retryLimit: 0\n":              "0 1h0m0s",
+		"degradedRetryInterval: 0s\n":  "5 0s",
+		"retryLimit: -1\n":             "retryLimit -1 must not be negative",
+		"degradedRetryInterval: -1s\n": "degradedRetryInterval -1s must not be negative",
+	} {
+		path := filepath.Join(t.TempDir(), "agent.yaml")
+		if err := os.WriteFile(path, []byte(doc+"envFile: /etc/podcd/agent.env\nrepository:\n  name: infra\n  url: https://example.com/infra.git\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadAgentConfig(path)
+		got := fmt.Sprintf("%d %s", cfg.RetryLimit, cfg.DegradedRetryInterval)
+		if err != nil {
+			got = err.Error()
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%q: got %q, want %q", doc, got, want)
+		}
+	}
+}
+
+// A set PODCD_CONFIG is the only place looked at: a typo in it must fail,
+// never fall back to the live config in the user's home.
+func TestPodcdConfigNamingAMissingFileFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	live := filepath.Join(home, ".config", "podcd", "agent.yaml")
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte("envFile: /e\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "typo.yaml")
+	t.Setenv("PODCD_CONFIG", missing)
+
+	got, err := FindAgentConfig()
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("FindAgentConfig() = %q, %v; want an error naming %s", got, err, missing)
+	}
+	if DefaultConfigPath() != missing {
+		t.Fatalf("DefaultConfigPath() = %q, want %q", DefaultConfigPath(), missing)
+	}
+
+	t.Setenv("PODCD_CONFIG", "")
+	if got, err := FindAgentConfig(); err != nil || got != live {
+		t.Fatalf("without PODCD_CONFIG, FindAgentConfig() = %q, %v; want %s", got, err, live)
 	}
 }

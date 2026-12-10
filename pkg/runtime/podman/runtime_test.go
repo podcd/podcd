@@ -8,6 +8,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,7 +91,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 // Fields podcd does not read are omitted; the ones it reads are exact.
 const psJSON = `[
  {"Id":"daaef2fa2c13aaaa","Names":["947a5a828fed-infra"],"Image":"localhost/podman-pause:5.3.1","State":"running","Status":"Up 22 seconds","ExitCode":0,"Restarts":0,"IsInfra":true,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
- {"Id":"88f54f1c0dc1bbbb","Names":["vault-dev-vault"],"Image":"docker.io/hashicorp/vault:1.17","State":"running","Status":"Up 22 seconds (starting)","ExitCode":0,"Restarts":165,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
+ {"Id":"88f54f1c0dc1bbbb","Names":["vault-dev-vault"],"Image":"docker.io/hashicorp/vault:1.17","State":"running","Status":"Up 22 seconds (starting)","ExitCode":0,"Restarts":165,"StartedAt":1796903998,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
  {"Id":"05be03bb1c1bcccc","Names":["vault-dev-vault-seed"],"Image":"docker.io/curlimages/curl:8.8.0","State":"running","Status":"Up 22 seconds","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
  {"Id":"73b46a5f1513dddd","Names":["demo-app-demo"],"Image":"docker.io/library/busybox:1.36","State":"running","Status":"Up 16 minutes (healthy)","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.app":"demo-app","io.podcd.managed":"true"}},
  {"Id":"eeeeeeeeeeeeeeee","Names":["stray"],"Image":"x","State":"running","Status":"Up","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.managed":"true"}}
@@ -129,7 +130,7 @@ func TestListContainersReadsPodmanPsJSON(t *testing.T) {
 	}
 	v := vault[1]
 	if v.id != "88f54f1c0dc1" || v.image != "docker.io/hashicorp/vault:1.17" || v.state != "running" ||
-		v.health != "starting" || v.restarts != 165 || v.infra {
+		v.health != "starting" || v.restarts != 165 || !v.started.Equal(time.Unix(1796903998, 0)) || v.infra {
 		t.Fatalf("vault container misread: %+v", v)
 	}
 	if !vault[0].infra {
@@ -275,7 +276,7 @@ func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	}
 }
 
-func TestInspectRefusesTwoUnitFilesForOneApp(t *testing.T) {
+func TestInspectMarksTwoUnitFilesForOneApp(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true)
 	// A second file whose header claims the same app.
@@ -284,8 +285,10 @@ func TestInspectRefusesTwoUnitFilesForOneApp(t *testing.T) {
 	if err := os.WriteFile(other, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "two unit files") {
-		t.Fatalf("two files claiming one service must be refused, not guessed at: %v", err)
+	// The application is refused on its own, not guessed at; the rest of the host still reads.
+	state, err := r.Inspect(context.Background())
+	if err != nil || !strings.Contains(state.Apps["api"].Conflict, "two unit files") {
+		t.Fatalf("two files claiming one service must mark it: %v %+v", err, state.Apps["api"])
 	}
 }
 
@@ -296,13 +299,15 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	}
 
 	r, f := newRuntime(t, nil)
-	for _, name := range []string{"a", "b", "c", "d", "e"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
 		writeUnit(t, r, app(name), true)
 	}
 	f.respond = func(bin string, args []string) (string, error) {
 		if bin == "systemctl" {
 			return "Id=podcd-a.service\nActiveState=active\nLoadState=loaded\n\n" +
-				"Id=podcd-b.service\nActiveState=activating\nLoadState=loaded\n\n" +
+				"Id=podcd-b.service\nActiveState=activating\nSubState=start\nLoadState=loaded\n\n" +
+				"Id=podcd-f.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=7\n\n" +
+				"Id=podcd-g.service\nActiveState=activating\nSubState=start\nLoadState=loaded\nNRestarts=3\n\n" +
 				"Id=podcd-c.service\nActiveState=failed\nLoadState=loaded\n\n" +
 				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n", nil
 			// e is absent from the answer entirely
@@ -316,11 +321,29 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	want := map[string]model.UnitState{
 		"a": model.UnitActive, "b": model.UnitActivating, "c": model.UnitFailed,
 		"d": model.UnitState("deactivating"), "e": model.UnitMissing,
+		"f": model.UnitRestarting, "g": model.UnitRestarting, // waiting to restart, and the restart's own start
 	}
 	for name, w := range want {
 		if got := st.Apps[name].UnitState; got != w {
 			t.Errorf("%s: unit state %q, want %q", name, got, w)
 		}
+	}
+	if st.Apps["f"].UnitRestarts != 7 || !f.has("systemctl", "--property=NRestarts") {
+		t.Errorf("restart count: %d, calls %+v", st.Apps["f"].UnitRestarts, f.calls)
+	}
+}
+
+// Between two starts of a unit systemd keeps restarting there are no containers; health names the loop.
+func TestHealthNamesAUnitCrashLoop(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if bin == "systemctl" {
+			return "Id=podcd-chaos.service\nActiveState=activating\nSubState=auto-restart\nNRestarts=12\n", nil
+		}
+		return "[]", nil
+	})
+	h, err := r.Health(context.Background(), model.Application{Name: "chaos"})
+	if err != nil || h.Status != model.HealthUnhealthy || !strings.HasPrefix(h.Message, "unit is crash-looping (restarted 12 times): no containers") {
+		t.Fatalf("got %+v %v", h, err)
 	}
 }
 
@@ -549,6 +572,9 @@ func TestWaitHealthyReturnsAsSoonAsItIsAndRetriesUntilThen(t *testing.T) {
 
 	attempts := 0
 	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if args[0] != "ps" {
+			return "", nil // the inspect and systemctl show that explain a bad verdict
+		}
 		attempts++
 		if attempts < 3 {
 			return `[{"Names":["api-web"],"State":"running","Status":"Up 1 second (starting)","Labels":{"io.podcd.app":"api"}}]`, nil
@@ -574,6 +600,61 @@ func TestWaitHealthyGivesUpAndReportsTheLastVerdict(t *testing.T) {
 	h := r.WaitHealthy(context.Background(), model.Application{Name: "api"})
 	if h.OK() || !strings.Contains(h.Message, "api-web is exited") {
 		t.Fatalf("got %+v", h)
+	}
+}
+
+// A version that exits on start is running at first: the first verdict waits r.settle.
+func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
+	waitRetries = 0
+	t.Cleanup(func() { waitRetries = 15 })
+
+	var start time.Time // set right before the wait: building the runtime takes time too
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		if time.Since(start) < 50*time.Millisecond {
+			return `[{"Names":["api-web"],"State":"running","Status":"Up 1 second","Labels":{"io.podcd.app":"api"}}]`, nil
+		}
+		return `[{"Names":["api-web"],"State":"exited","Status":"Exited (3) 1 second ago","Labels":{"io.podcd.app":"api"}}]`, nil
+	})
+	r.settle = 100 * time.Millisecond
+	start = time.Now()
+	if h := r.WaitHealthy(context.Background(), model.Application{Name: "api"}); h.OK() {
+		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
+	}
+}
+
+// An app container that crashes until a sidecar is ready restarts early in the wait, then runs: the wait
+// lasts until its restart window ends, so it reads healthy. A crash loop's window keeps moving: the wait
+// still ends, unhealthy, one window past its retries at most.
+func TestWaitHealthyWaitsOutAnEarlyRestartButNotACrashLoop(t *testing.T) {
+	waitInterval, waitRetries, restartWindow = 20*time.Millisecond, 2, 1500*time.Millisecond
+	t.Cleanup(func() { waitInterval, waitRetries, restartWindow = 2*time.Second, 15, 30*time.Second })
+	ps := func(started int64) string {
+		return fmt.Sprintf(`[{"Names":["api-web"],"State":"running","Status":"Up 1 second","Restarts":3,"StartedAt":%d,"Labels":{"io.podcd.app":"api"}}]`, started)
+	}
+	settled := time.Now().Unix()
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		return ps(settled), nil
+	})
+	if h := r.WaitHealthy(context.Background(), model.Application{Name: "api"}); !h.OK() {
+		t.Fatalf("restarts before the sidecar was ready must not fail the wait: %+v", h)
+	}
+
+	r, _ = newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		return ps(time.Now().Unix()), nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h := r.WaitHealthy(ctx, model.Application{Name: "api"}); h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "is restarting") {
+		t.Fatalf("a crash loop must end the wait unhealthy: %+v", h)
 	}
 }
 
