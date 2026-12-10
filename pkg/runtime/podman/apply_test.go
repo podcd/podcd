@@ -920,7 +920,9 @@ func TestInspectRefusesAMarkerThatMatchesNeitherUnit(t *testing.T) {
 		{"wrote", func(u []byte) previousVersion {
 			return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: model.HashBytes(u)}
 		}, false},
-		{"neither", func([]byte) previousVersion { return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: "x"} }, true},
+		{"neither", func([]byte) previousVersion {
+			return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: "x"}
+		}, true},
 		{"v1 replaced", func(u []byte) previousVersion { return previousVersion{Version: 1, Unit: u} }, false},
 		{"v1 other", func([]byte) previousVersion { return previousVersion{Version: 1, Unit: []byte("[Kube]\n")} }, true},
 	} {

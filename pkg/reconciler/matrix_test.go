@@ -340,7 +340,8 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		a := install(v1, false)
 		a.marker = &mxMarker{unit: a.unit, manifest: a.manifest, newUnit: []byte("the unit the update writes"), wasRunning: true}
 		h.broken[v1.SpecHash()] = c.host == "interrupted-broken" // the previous version does not start again
-		if c.host == "marker-v1-old" { // written by an earlier podcd: no hash of the unit it writes
+		// marker-v1-old: written by an earlier podcd, without the hash of the unit it writes.
+		if c.host == "marker-v1-old" {
 			a.marker.newUnit = nil
 		}
 	case "marker-stale": // the unit on disk is neither the one the update replaced nor the one it wrote
