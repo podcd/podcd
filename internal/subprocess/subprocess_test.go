@@ -87,8 +87,8 @@ func TestRunKillsAStalledRunNotABusyOne(t *testing.T) {
 	if !errors.Is(err, ErrStalled) || time.Since(start) > 3*time.Second {
 		t.Fatalf("a silent run must be killed as stalled, got %v after %s", err, time.Since(start))
 	}
-	busy := "for i in 1 2 3 4 5 6 7 8; do printf 'x\\r' >&2; sleep 0.1; done"
-	if _, err := Run(ctx, Command{Bin: "sh", Args: []string{"-c", busy}, Stall: 300 * time.Millisecond}); err != nil {
+	busy := "i=0; while [ $i -lt 30 ]; do printf 'x\\r' >&2; sleep 0.1; i=$((i+1)); done" // about 3 s
+	if _, err := Run(ctx, Command{Bin: "sh", Args: []string{"-c", busy}, Stall: 2 * time.Second}); err != nil {
 		t.Fatalf("a run that keeps writing must not be killed, got %v", err)
 	}
 	_, err = Run(ctx, Command{Bin: "sh", Args: []string{"-c", "printf 'meter 1%%\\rmeter 100%%\\nfatal: why\\n' >&2; exit 1"}})

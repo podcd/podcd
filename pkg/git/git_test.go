@@ -520,6 +520,7 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 	}()
 	t.Cleanup(func(s int) func() { return func() { stallSeconds = s } }(stallSeconds))
 	stallSeconds = 2
+	ownLimits(t)
 
 	for _, scheme := range []string{"http", "https", "git"} {
 		url := scheme + "://" + ln.Addr().String() + "/infra.git"
