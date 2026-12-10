@@ -397,6 +397,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	defer newUnit.Discard()
 
 	var replaced replacedFiles
+	retired := false // a unit of this application under an older file name was stopped and removed
 	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
 		oldUnit, unitErr := os.ReadFile(unit.Path)
 		// Without a unit file nothing ran; asking would count a failed query as running. A cancelled read is no
@@ -408,16 +409,18 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			if err == nil {
 				return
 			}
-			// shortcut: a unit under an older file name, retired below, is not put back; such an
-			// application stays stopped until an apply succeeds.
 			// On a line of its own: the error may end with the journal's tail.
-			switch restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
+			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			case retired:
+				// shortcut: a unit under an older file name, retired below, is not put back; such an
+				// application stays stopped until an apply succeeds.
+				err = fmt.Errorf("%w\nthe previous version ran under an older unit name and stays stopped until an apply succeeds", err)
 			case old.wasRunning:
-				err = fmt.Errorf("%w\nthe previous version runs again", err)
+				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
 			default:
-				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)
+				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
 			}
 		}()
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
@@ -430,6 +433,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		if stale == unit.Path {
 			continue
 		}
+		retired = true
 		if err := r.stopUnitFile(ctx, stale); err != nil {
 			return err
 		}
@@ -489,7 +493,10 @@ type replacedFiles struct{ manifest, unit bool }
 // Before the unit was replaced nothing new ran, so a start suffices. It does not start anything when a file
 // could not be put back: the pair on disk would be neither version. When the reload fails, the restart plays
 // whatever unit systemd still has loaded with the old manifest, as systemd's own restart would.
-func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousVersion, replaced replacedFiles) error {
+//
+// A stop that failed is no failure of the restore when the old version runs again afterwards (the restart
+// replaced whatever job the stop left); it comes back as a note for the error's last line.
+func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousVersion, replaced replacedFiles) (note string, err error) {
 	put := func(path string, data []byte, mode os.FileMode) error {
 		s, err := r.stage(path, data, mode)
 		if err != nil {
@@ -499,9 +506,10 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		return r.commit(s)
 	}
 	var errs []error
+	var stopErr error
 	if replaced.unit {
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
-			errs = append(errs, fmt.Errorf("stopping the new version: %w", err))
+			stopErr = fmt.Errorf("stopping the new version: %w", err)
 		}
 		var err error
 		if old.hadUnit {
@@ -510,12 +518,12 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			err = removeIfExists(unit.Path)
 		}
 		if err != nil {
-			return errors.Join(append(errs, fmt.Errorf("unit: %w", err))...)
+			return "", errors.Join(stopErr, fmt.Errorf("unit: %w", err))
 		}
 	}
 	if replaced.manifest {
 		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
-			return errors.Join(append(errs, fmt.Errorf("manifest: %w", err))...)
+			return "", errors.Join(stopErr, fmt.Errorf("manifest: %w", err))
 		}
 	}
 	if replaced.unit {
@@ -536,7 +544,14 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, strings.TrimSpace(out)))
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 || stopErr != nil && !old.wasRunning {
+		// Not running it again, a stop that failed may have left the new version's job behind.
+		return "", errors.Join(append([]error{stopErr}, errs...)...)
+	}
+	if stopErr != nil {
+		note = fmt.Sprintf(" (%v)", stopErr)
+	}
+	return note, nil
 }
 
 // Remove stops an application and deletes its unit and manifest. Volumes (data) are kept.

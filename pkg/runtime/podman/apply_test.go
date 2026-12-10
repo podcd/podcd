@@ -313,8 +313,9 @@ func TestARollbackDoesNotJoinThePendingStart(t *testing.T) {
 func TestARollbackRestartReplacesThePendingStart(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
 	old, m, err := applyFailingWith(t, true, m)
-	if err == nil || !strings.Contains(err.Error(), "stopping the new version") {
-		t.Errorf("want the refused stop reported, got %v", err)
+	if err == nil || strings.Contains(err.Error(), "putting the previous version back") ||
+		!strings.Contains(err.Error(), "\nthe previous version runs again (stopping the new version: ") {
+		t.Errorf("want the old version reported running, with the refused stop as a note, got %v", err)
 	}
 	requirePrevious(t, old, m, true)
 }
@@ -379,5 +380,36 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	}
 	if m.active || m.pending || m.autoRestart || m.loaded != nil {
 		t.Errorf("something runs or is loaded: active %v pending %v restarting %v loaded %q", m.active, m.pending, m.autoRestart, m.loaded)
+	}
+}
+
+// A rollback with the stop refused and nothing to run again cannot tell whether the new version's job is
+// gone, so the refused stop is a restore failure.
+func TestARefusedStopWithNothingToRunIsReported(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
+	_, _, err := applyFailingWith(t, false, m)
+	if err == nil || !strings.Contains(err.Error(), "\nputting the previous version back: stopping the new version: ") {
+		t.Errorf("want the refused stop reported as a restore failure, got %v", err)
+	}
+}
+
+// A unit of the application under an older file name is retired, not put back: the error says so.
+func TestARetiredUnitIsReportedStopped(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}}
+	r, _ := newRuntime(t, m.run)
+	old := writeUnit(t, r, app("api"), true)
+	legacy := filepath.Join(r.unitDir, "podcd-agent-api.kube")
+	if err := os.Rename(old.Path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	m.unit, m.loaded = old, old.Content
+	next := app("api")
+	next.UserNS = "keep-id"
+	err := r.Apply(context.Background(), next)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version ran under an older unit name and stays stopped until an apply succeeds") {
+		t.Errorf("want the retired unit reported, got %v", err)
+	}
+	if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
+		t.Errorf("the manifest is not the previous one:\n%s", got)
 	}
 }
