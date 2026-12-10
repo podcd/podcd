@@ -33,6 +33,7 @@ type systemdModel struct {
 	pendingUnit, pendingManifest []byte // what the pending job plays
 	autoRestart                  bool   // failed, waiting RestartSec to start again
 	restartSecWaits              int    // starts that waited out RestartSec
+	downed                       []byte // the manifest kube down took down at the last stop of a live unit
 }
 
 // failing counts a call to step and reports whether this one fails.
@@ -59,6 +60,9 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 	case "stop":
 		if m.failing("stop-refused") { // never queued: nothing changes
 			return "", errors.New("Failed to connect to bus")
+		}
+		if m.active || m.pending || m.autoRestart {
+			m.downed, _ = os.ReadFile(m.unit.ManifestPath) // ExecStopPost: kube down on the manifest on disk
 		}
 		m.active, m.pending, m.autoRestart = false, false, false // a stop cut short has stopped the service all the same
 		if m.failing("stop") {
@@ -304,6 +308,9 @@ func TestARollbackDoesNotJoinThePendingStart(t *testing.T) {
 					t.Errorf("running %v: want only the cut start reported, got %v", running, err)
 				}
 				requirePrevious(t, old, m, running)
+				if !bytes.HasPrefix(m.downed, []byte("# next\n")) {
+					t.Errorf("running %v: the rollback's stop took down a manifest that is not the new one:\n%s", running, m.downed)
+				}
 			})
 		}
 	}
