@@ -160,6 +160,19 @@ func TestActivatingUnitIsLeftToFinishStarting(t *testing.T) {
 	}
 }
 
+func TestRestartingUnitIsReportedNotStartingNorRestarted(t *testing.T) {
+	a := app("api", "img@sha256:a")
+	cur := running(t, a)
+	cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
+	p, err := Build(desired(a), actual(cur), rend(), Options{Prune: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || p.Actions[0].Reason != "unit is crash-looping (restarted 3 times), should be running" {
+		t.Fatalf("systemd restarts a crash-looping unit already; report it, got %+v", p.Actions)
+	}
+}
+
 func TestDeleteWhenNoLongerInGit(t *testing.T) {
 	old := app("old", "img@sha256:a")
 	p, err := Build(desired(), actual(running(t, old)), rend(), Options{Prune: true})

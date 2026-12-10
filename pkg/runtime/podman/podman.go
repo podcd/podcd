@@ -23,10 +23,12 @@ import (
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
-// WaitHealthy polling; variables so tests can shorten them.
+// WaitHealthy polling, and restartWindow: a container restarted and started less than this ago is restarting,
+// not healthy (the restart count is cumulative). Variables so tests can shorten them.
 var (
-	waitRetries  = 15
-	waitInterval = 2 * time.Second
+	waitRetries   = 15
+	waitInterval  = 2 * time.Second
+	restartWindow = 30 * time.Second
 )
 
 // Options configures a Runtime.
@@ -59,7 +61,8 @@ type Runtime struct {
 	// stage and commit write an application's files; tests replace them to fail a step.
 	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
 	commit func(*atomicfile.Staged) error
-	// settle is how long a rollback watches the previous version after its restart before it reports it running.
+	// settle is how long a rollback watches the previous version after its restart before it reports it running,
+	// and how long WaitHealthy waits before its first verdict: a version that exits on start runs at first.
 	settle time.Duration
 }
 
@@ -216,6 +219,7 @@ type containerInfo struct {
 	exitCode int
 	health   string // healthcheck verdict, empty without a check
 	restarts int
+	started  time.Time // zero when podman does not tell
 	infra    bool
 }
 
@@ -247,6 +251,7 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		Status   string            `json:"Status"`
 		ExitCode int               `json:"ExitCode"`
 		Restarts int               `json:"Restarts"`
+		Started  int64             `json:"StartedAt"`
 		IsInfra  bool              `json:"IsInfra"`
 		Labels   map[string]string `json:"Labels"`
 	}
@@ -271,10 +276,14 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		if len(c.Names) > 0 {
 			name = c.Names[0]
 		}
-		result[app] = append(result[app], containerInfo{
+		info := containerInfo{
 			id: id, name: name, image: c.Image, state: c.State, exitCode: c.ExitCode,
 			health: healthFromStatus(c.Status), restarts: c.Restarts, infra: c.IsInfra,
-		})
+		}
+		if c.Started > 0 {
+			info.started = time.Unix(c.Started, 0)
+		}
+		result[app] = append(result[app], info)
 	}
 	for app := range result {
 		slices.SortFunc(result[app], func(a, b containerInfo) int { return strings.Compare(a.name, b.name) })
@@ -299,7 +308,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 	if len(names) == 0 {
 		return nil
 	}
-	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState"}
+	args := []string{"show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=LoadState", "--property=NRestarts"}
 	for _, n := range names {
 		args = append(args, renderer.ServiceName(n))
 	}
@@ -318,6 +327,7 @@ func (r *Runtime) fillUnitStates(ctx context.Context, state model.ActualState) e
 		}
 		app.SubState = props["SubState"]
 		app.UnitState = unitStateOf(props)
+		app.UnitRestarts, _ = strconv.Atoi(props["NRestarts"])
 		state.Apps[n] = app
 	}
 	return nil
@@ -332,6 +342,9 @@ func unitStateOf(props map[string]string) model.UnitState {
 		return model.UnitMissing
 	case props["ActiveState"] == "active":
 		return model.UnitActive
+	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)):
+		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try.
+		return model.UnitRestarting
 	case props["ActiveState"] == "activating":
 		return model.UnitActivating
 	case props["ActiveState"] == "failed":
@@ -344,6 +357,12 @@ func unitStateOf(props map[string]string) model.UnitState {
 		// deactivating, reloading, or a systemd state podcd does not know.
 		return model.UnitState(props["ActiveState"])
 	}
+}
+
+// restarted: systemd restarted the unit on its own since its last manual start.
+func restarted(props map[string]string) bool {
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return n > 0
 }
 
 // parseShowBlocks splits `systemctl show` output into one property map per unit.
@@ -684,14 +703,31 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 
 // Health: init containers completed and every regular container running.
 func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Health, error) {
+	h, _, err := r.health(ctx, app)
+	return h, err
+}
+
+// health is Health, and when the last restart window of its containers ends (zero when none runs).
+func (r *Runtime) health(ctx context.Context, app model.Application) (model.Health, time.Time, error) {
 	containers, err := r.listContainers(ctx, app.Name)
 	if err != nil {
-		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, err
+		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, time.Time{}, err
 	}
 	running := workload(containers[app.Name])
-	h := healthForContainers(app.Name, running, app.InitContainers, time.Now().UTC())
+	now := time.Now().UTC()
+	h := healthForContainers(app.Name, running, app.InitContainers, now)
 	if h.OK() {
-		return h, nil
+		return h, time.Time{}, nil
+	}
+	// Between two starts of a unit systemd keeps restarting, its containers are gone: name the crash loop.
+	if loop := r.unitCrashLoop(ctx, app.Name); loop != "" {
+		h.Status, h.Message = model.HealthUnhealthy, loop+": "+h.Message
+	}
+	var settles time.Time
+	for _, c := range running {
+		if restarting(c, now) && c.started.Add(restartWindow).After(settles) {
+			settles = c.started.Add(restartWindow)
+		}
 	}
 	// Explain why: inspect containers that still exist, else read the journal.
 	var why string
@@ -703,7 +739,22 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 	if why != "" {
 		h.Message += "; " + why
 	}
-	return h, nil
+	return h, settles, nil
+}
+
+// unitCrashLoop describes a unit systemd waits to restart after a failure; empty otherwise.
+func (r *Runtime) unitCrashLoop(ctx context.Context, app string) string {
+	service := renderer.ServiceName(app)
+	out, err := r.systemctlRun(ctx, "show", "--property=Id", "--property=ActiveState", "--property=SubState", "--property=NRestarts", service)
+	if err != nil {
+		return ""
+	}
+	props := parseShowBlocks(out)[service]
+	if unitStateOf(props) != model.UnitRestarting {
+		return ""
+	}
+	n, _ := strconv.Atoi(props["NRestarts"])
+	return model.CrashLooping(n)
 }
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.
@@ -739,7 +790,7 @@ func troubled(containers []containerInfo, initNames []string) []string {
 		if model.IsInitContainer(initNames, c.name) && c.state == "exited" && c.exitCode == 0 {
 			continue
 		}
-		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" {
+		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" || restarting(c, time.Now()) {
 			out = append(out, c.name)
 		}
 	}
@@ -841,6 +892,8 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	for _, c := range regular {
 		if c.state != "running" {
 			notRunning = append(notRunning, fmt.Sprintf("%s is %s", c.name, cmp.Or(c.state, "in an unknown state")))
+		} else if restarting(c, checkedAt) {
+			notRunning = append(notRunning, fmt.Sprintf("%s is restarting (restarted %d time%s)", c.name, c.restarts, plural(c.restarts)))
 		}
 	}
 	if len(notRunning) > 0 {
@@ -875,6 +928,11 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	return h
 }
 
+// restarting: no healthcheck to tell, restarted, and its last start is recent.
+func restarting(c containerInfo, now time.Time) bool {
+	return c.health == "" && c.restarts > 0 && now.Sub(c.started) < restartWindow
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -895,8 +953,16 @@ func splitInitContainers(containers []containerInfo, initNames []string) (regula
 
 // WaitHealthy polls Health until healthy or out of retries.
 func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.Health {
+	// A version that exits on start runs at first: the first verdict waits r.settle.
+	select {
+	case <-ctx.Done():
+	case <-time.After(r.settle):
+	}
+	// A container that restarted early in the wait (a dependency not ready yet) gets its restart window, up to
+	// one window past the retries; a crash loop's window keeps moving past that limit.
+	limit := time.Now().Add(time.Duration(waitRetries)*waitInterval + restartWindow)
 	var last model.Health
-	for attempt := 0; attempt <= waitRetries; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -906,16 +972,16 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 			case <-time.After(waitInterval):
 			}
 		}
-		h, err := r.Health(ctx, app)
+		h, settles, err := r.health(ctx, app)
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}
 		last = h
-		if last.OK() {
+		windowEnds := settles.After(time.Now()) && !settles.After(limit) // a restart window to wait out
+		if last.OK() || attempt >= waitRetries && !windowEnds {
 			return last
 		}
 	}
-	return last
 }
 
 // PruneImages removes every image no container uses.

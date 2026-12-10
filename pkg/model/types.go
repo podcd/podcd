@@ -281,11 +281,21 @@ type UnitState string
 const (
 	UnitActive     UnitState = "active"
 	UnitActivating UnitState = "activating"
+	// UnitRestarting: activating, waiting out RestartSec after a failure: a crash loop, not a start.
+	UnitRestarting UnitState = "restarting"
 	UnitInactive   UnitState = "inactive"
 	UnitFailed     UnitState = "failed"
 	UnitMissing    UnitState = "missing"
 	UnitUnknown    UnitState = "unknown"
 )
+
+// CrashLooping says a unit is in a crash loop, with systemd's restart count.
+func CrashLooping(restarts int) string {
+	if restarts == 1 {
+		return "unit is crash-looping (restarted 1 time)"
+	}
+	return fmt.Sprintf("unit is crash-looping (restarted %d times)", restarts)
+}
 
 // ActualApp is what really exists on the host for one application.
 type ActualApp struct {
@@ -304,6 +314,8 @@ type ActualApp struct {
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`
 	SubState  string    `json:"subState,omitempty"`
+	// UnitRestarts is systemd's NRestarts: automatic restarts since the last manual start.
+	UnitRestarts int `json:"unitRestarts,omitempty"`
 
 	ContainerID    string `json:"containerId,omitempty"`
 	ContainerImage string `json:"containerImage,omitempty"`

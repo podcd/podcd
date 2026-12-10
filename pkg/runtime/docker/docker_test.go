@@ -242,6 +242,7 @@ func TestHealthVerdicts(t *testing.T) {
 		{"init failed", []containerInfo{c("web-seed", "exited", 1, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnhealthy, "init container failed: web-seed exited with code 1"},
 		{"init running", []containerInfo{c("web-seed", "running", 0, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnknown, "still running: web-seed"},
 		{"exited", []containerInfo{c("web-nginx", "exited", 1, "")}, nil, model.HealthUnhealthy, "web-nginx is exited"},
+		{"restarting", []containerInfo{c("web-nginx", "restarting", 0, "")}, nil, model.HealthUnhealthy, "web-nginx is restarting"},
 		{"unhealthy", []containerInfo{c("web-nginx", "running", 0, "unhealthy")}, nil, model.HealthUnhealthy, "healthcheck failing: web-nginx"},
 		{"starting", []containerInfo{c("web-nginx", "running", 0, "starting")}, nil, model.HealthUnknown, "not passed yet: web-nginx"},
 	} {
@@ -298,6 +299,107 @@ func TestHealthExplainsWithInspect(t *testing.T) {
 	}
 	if !f.has("inspect --format {{json .}} web-nginx") {
 		t.Fatalf("calls: %+v", f.calls)
+	}
+}
+
+// docker ps shows a crash-looping container running between two exits; the
+// restart count and last start come from inspect. The count is cumulative, so
+// an old start with restarts behind it is healthy.
+func TestHealthCallsARecentRestartRestarting(t *testing.T) {
+	for _, tc := range []struct {
+		started time.Time
+		status  model.HealthStatus
+	}{
+		{time.Now().Add(-2 * time.Second), model.HealthUnhealthy},
+		{time.Now().Add(-5 * time.Minute), model.HealthHealthy},
+	} {
+		r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "ps":
+				return `{"ID":"abc","Names":"chaos-a-main","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=chaos-a,io.podcd.managed=true"}` + "\n", nil
+			case "inspect":
+				return `{"Name":"/chaos-a-main","RestartCount":22,"State":{"StartedAt":"` + tc.started.UTC().Format(time.RFC3339Nano) + `"}}` + "\n", nil
+			}
+			return "", nil
+		})
+		h, err := r.Health(context.Background(), app("chaos-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Status != tc.status || tc.status == model.HealthUnhealthy && !strings.Contains(h.Message, "chaos-a-main is restarting (restarted 22 times)") {
+			t.Errorf("started %s ago: %+v", time.Since(tc.started).Round(time.Second), h)
+		}
+	}
+}
+
+// A container removed between docker ps and docker inspect fails the inspect; the others it printed still count.
+func TestHealthReadsRestartsOfAnInspectThatFailedForAnother(t *testing.T) {
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		switch args[0] {
+		case "ps":
+			return `{"ID":"a","Names":"web-gone","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n" +
+				`{"ID":"b","Names":"web-main","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n", nil
+		case "inspect":
+			return `{"Name":"/web-main","RestartCount":5,"State":{"StartedAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}}` + "\n",
+				errors.New("docker inspect: Error: No such object: web-gone")
+		}
+		return "", nil
+	})
+	h, err := r.Health(context.Background(), app("web"))
+	if err != nil || h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "web-main is restarting (restarted 5 times)") {
+		t.Fatalf("got %v %+v", err, h)
+	}
+}
+
+// A version that exits on start is running at first: the first verdict waits waitSettle.
+func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
+	waitSettle, waitRetries = 100*time.Millisecond, 0
+	t.Cleanup(func() { waitSettle, waitRetries = 2*time.Second, 15 })
+
+	var start time.Time // set right before the wait: building the runtime takes time too
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		if args[0] != "ps" {
+			return "", nil
+		}
+		if time.Since(start) < 50*time.Millisecond {
+			return `{"ID":"abc","Names":"api-web","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+		}
+		return `{"ID":"abc","Names":"api-web","State":"exited","Status":"Exited (3) 1 second ago","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+	})
+	start = time.Now()
+	if h := r.WaitHealthy(context.Background(), app("api")); h.OK() {
+		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
+	}
+}
+
+// An app container that crashes until a sidecar is ready restarts early in the wait, then runs: the wait
+// lasts until its restart window ends, so it reads healthy. A crash loop's window keeps moving: the wait
+// still ends, unhealthy, one window past its retries at most.
+func TestWaitHealthyWaitsOutAnEarlyRestartButNotACrashLoop(t *testing.T) {
+	waitSettle, waitInterval, waitRetries, restartWindow = 0, 20*time.Millisecond, 2, 500*time.Millisecond
+	t.Cleanup(func() {
+		waitSettle, waitInterval, waitRetries, restartWindow = 2*time.Second, 2*time.Second, 15, 30*time.Second
+	})
+	runtimeStartedAt := func(started func() time.Time) *Runtime {
+		r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "ps":
+				return `{"ID":"abc","Names":"api-web","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+			case "inspect":
+				return `{"Name":"/api-web","RestartCount":3,"State":{"StartedAt":"` + started().UTC().Format(time.RFC3339Nano) + `"}}` + "\n", nil
+			}
+			return "", nil
+		})
+		return r
+	}
+	settled := time.Now()
+	if h := runtimeStartedAt(func() time.Time { return settled }).WaitHealthy(context.Background(), app("api")); !h.OK() {
+		t.Fatalf("restarts before the sidecar was ready must not fail the wait: %+v", h)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h := runtimeStartedAt(time.Now).WaitHealthy(ctx, app("api")); h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "is restarting") {
+		t.Fatalf("a crash loop must end the wait unhealthy: %+v", h)
 	}
 }
 

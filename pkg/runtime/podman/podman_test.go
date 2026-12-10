@@ -129,3 +129,22 @@ func TestHealthForContainersTreatsVanishedInitContainerAsDone(t *testing.T) {
 		t.Fatalf("status = %q, want %q (%s)", got.Status, model.HealthHealthy, got.Message)
 	}
 }
+
+// Without a healthcheck, a container restarted and started moments ago is
+// crash-looping: podman shows it running between two exits. The restart count
+// is cumulative, so an old start with restarts behind it is healthy.
+func TestHealthForContainersCallsARecentRestartRestarting(t *testing.T) {
+	now := time.Now()
+	got := healthForContainers("chaos-a", []containerInfo{
+		{name: "chaos-a-main", state: "running", restarts: 22, started: now.Add(-2 * time.Second)},
+	}, nil, now)
+	if got.Status != model.HealthUnhealthy || !strings.Contains(got.Message, "chaos-a-main is restarting (restarted 22 times)") {
+		t.Fatalf("got %+v", got)
+	}
+	got = healthForContainers("chaos-a", []containerInfo{
+		{name: "chaos-a-main", state: "running", restarts: 22, started: now.Add(-5 * time.Minute)},
+	}, nil, now)
+	if got.Status != model.HealthHealthy {
+		t.Fatalf("an old start is healthy: %+v", got)
+	}
+}
