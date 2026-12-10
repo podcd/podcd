@@ -309,7 +309,7 @@ func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
 	waitSettle, waitRetries = 100*time.Millisecond, 0
 	t.Cleanup(func() { waitSettle, waitRetries = 2*time.Second, 15 })
 
-	start := time.Now()
+	var start time.Time // set right before the wait: building the runtime takes time too
 	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
 		if args[0] != "ps" {
 			return "", nil
@@ -319,6 +319,7 @@ func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
 		}
 		return `{"ID":"abc","Names":"api-web","State":"exited","Status":"Exited (3) 1 second ago","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
 	})
+	start = time.Now()
 	if h := r.WaitHealthy(context.Background(), app("api")); h.OK() {
 		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
 	}
