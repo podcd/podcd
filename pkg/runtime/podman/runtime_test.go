@@ -49,6 +49,17 @@ func (f *fake) has(bin, argSub string) bool {
 	return false
 }
 
+// of returns the calls made to bin.
+func (f *fake) of(bin string) []call {
+	var calls []call
+	for _, c := range f.calls {
+		if c.bin == bin {
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
 func (f *fake) count(bin string) int {
 	n := 0
 	for _, c := range f.calls {
@@ -425,7 +436,7 @@ func TestApplyWritesFilesThenReloadsThenRestarts(t *testing.T) {
 			t.Errorf("%s has mode %v, want %v", path, info.Mode().Perm(), perm)
 		}
 	}
-	if len(f.calls) != 2 || f.calls[0].args != "--user daemon-reload" || f.calls[1].args != "--user restart podcd-api.service" {
+	if sys := f.of("systemctl"); len(sys) != 2 || sys[0].args != "--user daemon-reload" || sys[1].args != "--user restart podcd-api.service" {
 		t.Fatalf("want daemon-reload then restart, got %+v", f.calls)
 	}
 }
@@ -451,7 +462,7 @@ func TestApplyStopsWithTheOldManifestBeforeReplacingIt(t *testing.T) {
 	if manifestAtStop != string(old.Manifest) {
 		t.Errorf("stopped with manifest %q, want the old one", manifestAtStop)
 	}
-	if len(f.calls) != 4 || f.calls[1].args != "--user stop podcd-api.service" || f.calls[3].args != "--user restart podcd-api.service" {
+	if sys := f.of("systemctl"); len(sys) != 4 || sys[1].args != "--user stop podcd-api.service" || sys[3].args != "--user restart podcd-api.service" {
 		t.Fatalf("want show, stop, daemon-reload, restart; got %+v", f.calls)
 	}
 }

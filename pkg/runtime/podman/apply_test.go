@@ -34,6 +34,7 @@ type systemdModel struct {
 	autoRestart                  bool   // failed, waiting RestartSec to start again
 	restartSecWaits              int    // starts that waited out RestartSec
 	downed                       []byte // the manifest kube down took down at the last stop of a live unit
+	pulledAfterStops             int    // the stops issued before the last pull
 }
 
 // failing counts a call to step and reports whether this one fails.
@@ -43,6 +44,20 @@ func (m *systemdModel) failing(step string) bool {
 }
 
 func (m *systemdModel) run(bin string, args []string) (string, error) {
+	if bin == "podman" && len(args) > 0 {
+		switch args[0] {
+		case "image": // image exists
+			if m.failing("exists") {
+				return "", errors.New("exit status 1")
+			}
+		case "pull":
+			m.pulledAfterStops = m.calls["stop-refused"]
+			if m.failing("pull") {
+				return "", errors.New("initializing source: manifest unknown")
+			}
+		}
+		return "", nil
+	}
 	if bin != "systemctl" || len(args) < 2 {
 		return "", nil
 	}
@@ -181,6 +196,7 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 	}{
 		{"staging the manifest", map[string][]int{"stage": {1}}, "writing manifest"},
 		{"staging the unit", map[string][]int{"stage": {2}}, "writing unit"},
+		{"pulling a missing image", map[string][]int{"exists": {1}, "pull": {1}}, "pulling example.com/api@sha256:aaaa"},
 		{"the stop", map[string][]int{"stop": {1}}, "stopping podcd-api.service"},
 		{"putting the manifest in place", map[string][]int{"commit": {1}}, "writing manifest"},
 		{"putting the unit in place", map[string][]int{"commit": {2}}, "writing unit"},
@@ -198,11 +214,12 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 				if !running {
 					restored = "\nthe previous version is back, stopped as it was"
 				}
-				if staged := strings.HasPrefix(step.name, "staging"); staged == strings.HasSuffix(err.Error(), restored) {
+				early := strings.HasPrefix(step.name, "staging") || strings.HasPrefix(step.name, "pulling") // before the stop
+				if early == strings.HasSuffix(err.Error(), restored) {
 					t.Errorf("running %v: the error should end with %q exactly when a rollback ran: %v", running, restored, err)
 				}
-				if strings.HasPrefix(step.name, "staging") && m.calls["stop"] != 0 {
-					t.Error("the application was stopped although nothing could be staged")
+				if early && m.calls["stop-refused"] != 0 {
+					t.Error("the application was stopped although a step before the stop failed")
 				}
 			})
 		}
@@ -483,5 +500,19 @@ func TestARunningServiceWithoutItsFileIsNotReportedStopped(t *testing.T) {
 	err := r.Apply(context.Background(), next)
 	if err == nil || !strings.Contains(err.Error(), "\nputting the previous version back: ") {
 		t.Errorf("want the old version reported not back, got %v", err)
+	}
+}
+
+// A missing image is pulled before the stop, so the downtime holds no pull.
+func TestAMissingImageIsPulledBeforeTheStop(t *testing.T) {
+	_, m, err := applyFailing(t, true, map[string][]int{"exists": {1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.calls["pull"] != 1 || m.pulledAfterStops != 0 {
+		t.Errorf("pulls %d, after %d stop(s); want one, before any stop", m.calls["pull"], m.pulledAfterStops)
+	}
+	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
+		t.Errorf("the new version does not run: active %v, manifest\n%s", m.active, m.played)
 	}
 }

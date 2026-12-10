@@ -369,8 +369,8 @@ func parseShowBlocks(out string) map[string]map[string]string {
 
 // Apply writes the unit for one application and (re)starts it.
 //
-// Both files are staged beside their targets first, so a full disk or an unwritable folder fails before
-// anything stops. Quadlet's stop runs kube down on the manifest on disk, so the old version is stopped
+// Both files are staged beside their targets and missing images pulled first, so a full disk, an unwritable
+// folder or an image that cannot be pulled fails before anything stops. Quadlet's stop runs kube down on the manifest on disk, so the old version is stopped
 // before its manifest is replaced: what it played is taken down, its Secrets in podman's store included.
 // Applications that share a fixed host port cannot run side by side, so stop-and-replace is the update;
 // the downtime is the stop and the start. From the stop on, a failure at any step, the new version's start
@@ -395,6 +395,16 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
 	defer newUnit.Discard()
+	// Missing images are pulled before the stop: a pull that fails, or would run past the start's timeout,
+	// leaves the running version alone. kube play then pulls only what it pulls again anyway (:latest).
+	for _, image := range app.ImageList() {
+		if _, err := r.podmanRun(ctx, "image", "exists", image); err == nil {
+			continue
+		}
+		if _, err := r.podmanRun(ctx, "pull", "--quiet", image); err != nil {
+			return fmt.Errorf("pulling %s for %s: %w", image, app.Name, err)
+		}
+	}
 
 	var replaced replacedFiles
 	retiring, retired := false, false // a unit of this application under an older file name: being retired, or stopped and removed
