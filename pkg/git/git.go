@@ -93,10 +93,7 @@ func (r *Repository) Fetch(ctx context.Context) error {
 	}
 	remote, err := r.run(ctx, "config", "--get", "remote.origin.url")
 	if err == nil && strings.TrimSpace(remote) != r.URL {
-		// Remote URL changed. The checkout is just a cache, throw it away.
-		if err := os.RemoveAll(r.Dir); err != nil {
-			return fmt.Errorf("repository %s: removing stale checkout: %w", r.Name, err)
-		}
+		// Remote URL changed. The checkout is just a cache: replace it once the new URL cloned.
 		return r.clone(ctx)
 	}
 	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {
@@ -114,18 +111,31 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
 }
 
+// clone clones into a sibling folder and swaps it in only on success: the checkout on disk stays usable
+// until then, whatever the remote does.
 func (r *Repository) clone(ctx context.Context) error {
+	parent, base := filepath.Split(r.Dir)
+	fresh, old := filepath.Join(parent, ".clone-"+base), filepath.Join(parent, ".old-"+base)
 	if err := os.MkdirAll(filepath.Dir(r.Dir), 0o755); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(r.Dir); err != nil {
-		return err
+	for _, dir := range []string{fresh, old} { // leftovers of a run killed mid-clone or mid-swap
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
-	args := []string{"clone", "--quiet", "--", r.URL, r.Dir} // "--": a URL starting with "-" is not an option
-	if _, err := r.runIn(ctx, filepath.Dir(r.Dir), args...); err != nil {
+	args := []string{"clone", "--quiet", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
+	if _, err := r.runIn(ctx, parent, args...); err != nil {
+		_ = os.RemoveAll(fresh)
 		return r.fetchErr(ctx, "cloning "+r.Name, err)
 	}
-	return nil
+	if err := os.Rename(r.Dir, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("repository %s: moving the old checkout aside: %w", r.Name, err)
+	}
+	if err := os.Rename(fresh, r.Dir); err != nil {
+		return fmt.Errorf("repository %s: putting the new checkout in place: %w", r.Name, err)
+	}
+	return os.RemoveAll(old)
 }
 
 // Resolve turns the revision into a commit sha, from the local checkout only.

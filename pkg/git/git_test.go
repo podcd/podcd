@@ -319,3 +319,30 @@ func TestADeletedRemoteBranchIsMissingNotTheFirstClone(t *testing.T) {
 		t.Fatalf("a deleted branch must be reported missing, got %s, %v", sha, err)
 	}
 }
+
+// #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
+func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	sha, err := repo.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repo.URL = filepath.Join(t.TempDir(), "typo.git")
+	if _, err := repo.Sync(ctx); err == nil {
+		t.Fatal("a URL that does not exist must fail")
+	}
+	if head, err := repo.Head(ctx); err != nil || head != sha {
+		t.Fatalf("the old checkout must survive a failed clone: head %s, %v; want %s", head, err, sha)
+	}
+
+	repo.URL = upstream
+	if got, err := repo.Sync(ctx); err != nil || got != sha {
+		t.Fatalf("Sync() = %s, %v; want %s", got, err, sha)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(repo.Dir), ".*-infra")); len(left) != 0 {
+		t.Fatalf("clone folders left behind: %v", left)
+	}
+}
