@@ -883,3 +883,22 @@ func TestJournalTailsAreTheLastRuns(t *testing.T) {
 		t.Errorf("a gone pod should quote its last run only: %s", h.Message)
 	}
 }
+
+// A marker under a unit without podcd's header is read too: the refusal says its recovery is pending. The unit stays
+// foreign.
+func TestInspectReadsAMarkerUnderAForeignUnit(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	if err := os.WriteFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")), []byte("[Kube]\nYaml=/srv/api.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(r.markerPath("api")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.Inspect(context.Background())
+	if a := st.Apps["api"]; err != nil || a.Managed || !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate) {
+		t.Errorf("want api foreign, its update cut short: %v %+v", err, a)
+	}
+}

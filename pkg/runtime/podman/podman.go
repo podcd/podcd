@@ -178,12 +178,13 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				}
 				cur.ManifestContent = data
 			}
-			// An update cut short: the next apply puts the previous version back first.
-			if _, err := os.Stat(r.markerPath(name)); err == nil {
-				cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
-				if old, err := readMarker(r.markerPath(name)); err == nil && old != nil {
-					cur.PreviousUnit = old.Unit
-				}
+		}
+		// An update cut short: the next apply puts the previous version back first. Under a foreign unit it is
+		// only reported: nothing touches a foreign unit.
+		if _, err := os.Stat(r.markerPath(name)); err == nil {
+			cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
+			if old, err := readMarker(r.markerPath(name)); err == nil && old != nil {
+				cur.PreviousUnit = old.Unit
 			}
 		}
 		state.Apps[name] = cur
