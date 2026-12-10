@@ -304,6 +304,25 @@ func TestHealthCallsARecentRestartRestarting(t *testing.T) {
 	}
 }
 
+// A container removed between docker ps and docker inspect fails the inspect; the others it printed still count.
+func TestHealthReadsRestartsOfAnInspectThatFailedForAnother(t *testing.T) {
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		switch args[0] {
+		case "ps":
+			return `{"ID":"a","Names":"web-gone","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n" +
+				`{"ID":"b","Names":"web-main","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n", nil
+		case "inspect":
+			return `{"Name":"/web-main","RestartCount":5,"State":{"StartedAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}}` + "\n",
+				errors.New("docker inspect: Error: No such object: web-gone")
+		}
+		return "", nil
+	})
+	h, err := r.Health(context.Background(), app("web"))
+	if err != nil || h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "web-main is restarting (restarted 5 times)") {
+		t.Fatalf("got %v %+v", err, h)
+	}
+}
+
 // A version that exits on start is running at first: the first verdict waits waitSettle.
 func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
 	waitSettle, waitRetries = 100*time.Millisecond, 0

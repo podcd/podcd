@@ -495,7 +495,8 @@ func (r *Runtime) health(ctx context.Context, app model.Application) (model.Heal
 }
 
 // readStarts fills restarts and started of running containers without a healthcheck from one docker inspect.
-// A failed inspect leaves them zero: the verdict is then the one before restarts were read.
+// A container gone since docker ps fails the inspect, but docker still prints the others: the output is read
+// all the same. A container not in it keeps zero: the verdict is then the one before restarts were read.
 func (r *Runtime) readStarts(ctx context.Context, containers []containerInfo) {
 	var names []string
 	for _, c := range containers {
@@ -506,10 +507,7 @@ func (r *Runtime) readStarts(ctx context.Context, containers []containerInfo) {
 	if len(names) == 0 {
 		return
 	}
-	out, err := r.dockerRun(ctx, append([]string{"inspect", "--format", "{{json .}}"}, names...)...)
-	if err != nil {
-		return
-	}
+	out, _ := r.dockerRun(ctx, append([]string{"inspect", "--format", "{{json .}}"}, names...)...)
 	for _, line := range strings.Split(out, "\n") {
 		var c struct {
 			Name         string `json:"Name"`
