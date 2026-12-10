@@ -166,8 +166,8 @@ func TestApplyWritesTheProjectAndBringsItUp(t *testing.T) {
 		t.Fatalf("unexpected compose file:\n%s", data)
 	}
 	want := []string{
-		"image inspect --format {{.Id}} docker.io/library/nginx:alpine",
 		"image inspect --format {{.Id}} pause:1",
+		"image inspect --format {{.Id}} docker.io/library/nginx:alpine",
 		"compose --project-name podcd-web --file " + compose + " up --detach --force-recreate --remove-orphans --quiet-pull",
 	}
 	if got := callArgs(f); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -191,6 +191,12 @@ func appImage(name, image string) model.Application {
 	a := app(name)
 	a.Image = image
 	a.SetManifest([]byte(strings.ReplaceAll(string(a.Manifest), "docker.io/library/nginx:alpine", image)))
+	return a
+}
+
+// withPullPolicy sets imagePullPolicy on the application's container.
+func withPullPolicy(a model.Application, policy string) model.Application {
+	a.SetManifest([]byte(strings.Replace(string(a.Manifest), "    image: "+a.Image+"\n", "    image: "+a.Image+"\n    imagePullPolicy: "+policy+"\n", 1)))
 	return a
 }
 
@@ -351,12 +357,19 @@ func TestApplyFailsBeforeTouchingTheOldVersion(t *testing.T) {
 	}{
 		{"pull fails", "pulling docker.io/library/nginx:2 for web: no such image", appImage("web", "docker.io/library/nginx:2"),
 			func(_ string, args []string) (string, error) {
-				if args[0] == "image" || args[0] == "pull" {
+				if slices.Contains(args, "docker.io/library/nginx:2") {
 					return "", errors.New("no such image")
 				}
 				return "", nil
 			}},
 		{"manifest refused", "needs podman", refused, nil},
+		{"always image pull fails", "pulling docker.io/library/nginx:2 for web: registry down", withPullPolicy(appImage("web", "docker.io/library/nginx:2"), "Always"),
+			func(_ string, args []string) (string, error) {
+				if args[0] == "pull" {
+					return "", errors.New("registry down")
+				}
+				return "", nil // present here
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, tc.respond)

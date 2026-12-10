@@ -357,7 +357,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	for _, path := range []string{unit.ManifestPath, unit.Path, r.composePath(app.Name)} {
 		_ = atomicfile.Sweep(path)
 	}
-	data, files, err := r.project(app.Name, app.Manifest)
+	cf, data, files, err := r.project(app.Name, app.Manifest)
 	if err != nil {
 		return err
 	}
@@ -371,13 +371,17 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
 	defer newUnit.Discard()
-	// Missing images are pulled first: a pull that fails leaves the old version as it was.
-	for _, image := range slices.Concat(app.ImageList(), []string{r.pauseImage}) {
-		if _, err := r.dockerRun(ctx, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
-			continue
+	// Images are pulled first, missing ones and those with pullPolicy Always: a pull that fails leaves the old
+	// version as it was.
+	for _, name := range slices.Sorted(maps.Keys(cf.Services)) {
+		s := cf.Services[name]
+		if s.PullPolicy != "always" {
+			if _, err := r.dockerRun(ctx, "image", "inspect", "--format", "{{.Id}}", s.Image); err == nil {
+				continue
+			}
 		}
-		if _, err := r.dockerRun(ctx, "pull", "--quiet", image); err != nil {
-			return fmt.Errorf("pulling %s for %s: %w", image, app.Name, err)
+		if _, err := r.dockerRun(ctx, "pull", "--quiet", s.Image); err != nil {
+			return fmt.Errorf("pulling %s for %s: %w", s.Image, app.Name, err)
 		}
 	}
 
@@ -467,28 +471,28 @@ func (r *Runtime) settled(ctx context.Context, app string, manifest []byte) erro
 
 // play builds the Compose project from the manifest alone and brings it up.
 func (r *Runtime) play(ctx context.Context, app string, manifest []byte) error {
-	data, files, err := r.project(app, manifest)
+	_, data, files, err := r.project(app, manifest)
 	if err != nil {
 		return err
 	}
 	return r.up(ctx, app, data, files)
 }
 
-// project translates a manifest into the compose file and the files beside it, touching nothing.
-func (r *Runtime) project(app string, manifest []byte) ([]byte, []file, error) {
+// project translates a manifest into the compose project, its file and the files beside it, touching nothing.
+func (r *Runtime) project(app string, manifest []byte) (composeFile, []byte, []file, error) {
 	m, err := parseManifest(manifest)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
 	cf, files, err := compose(app, m, r.projectDir(app), r.pauseImage)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
 	data, err := marshalCompose(cf)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: rendering compose file: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: rendering compose file: %w", app, err)
 	}
-	return data, files, nil
+	return cf, data, files, nil
 }
 
 // up lays out the project's files and recreates its containers.
