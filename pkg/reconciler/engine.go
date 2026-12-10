@@ -261,8 +261,8 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 		}
 	}
 	for _, app := range desired.Applications {
-		if a, ok := actual.Apps[app.Name]; ok && !a.Managed {
-			refused[app.Name] = errors.Join(refused[app.Name], foreignUnit(a.UnitFile))
+		if a, ok := actual.Apps[app.Name]; ok && !a.Managed && a.Conflict == "" {
+			refused[app.Name] = errors.Join(refused[app.Name], adoptionConflict(a))
 		}
 		for _, n := range app.Networks {
 			if c := actual.Networks[n].Conflict; c != "" {
@@ -361,6 +361,14 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 		protected[app] = true
 	}
 	return protected, failed
+}
+
+// adoptionConflict: Git names an application podcd's ownership of is not established.
+func adoptionConflict(a model.ActualApp) error {
+	if a.Unverified() {
+		return errors.New("adoption conflict: " + model.NotVerified + "; remove it by hand before reconciling")
+	}
+	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
 }
 
 func foreignUnit(path string) error {

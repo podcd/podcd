@@ -64,7 +64,7 @@ func TestRemoveAllRemovesEveryManagedApplication(t *testing.T) {
 func TestRemoveNeverTouchesAnUnmanagedUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
-	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitState: model.UnitActive}
+	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube", UnitState: model.UnitActive}
 
 	res, err := e.Remove(context.Background(), []string{"theirs"}, false)
 	if err != nil {
@@ -86,6 +86,35 @@ func TestRemoveNeverTouchesAnUnmanagedUnit(t *testing.T) {
 		if name == "theirs" {
 			t.Fatal("--all removed a unit podcd does not manage")
 		}
+	}
+}
+
+// Labels name no podcd instance: remove, remove --all and prune report an application only they name, and never
+// remove it.
+func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.apps["old"] = model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
+
+	named, err := e.Remove(context.Background(), []string{"old"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := e.Remove(context.Background(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := e.Prune(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range []RemoveResult{named, all, pruned} {
+		if strings.Join(res.Unverified, ",") != "old" || slices.Contains(res.Removed, "old") {
+			t.Fatalf("want old reported as not verified, got %+v", res)
+		}
+	}
+	if slices.Contains(rt.removed, "old") {
+		t.Fatalf("runtime.Remove was called for an application only labels name: %v", rt.removed)
 	}
 }
 
@@ -241,7 +270,7 @@ func TestPruneLeavesEverythingStillInGitAlone(t *testing.T) {
 func TestPruneNeverTouchesAnUnmanagedUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
-	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitState: model.UnitActive}
+	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube", UnitState: model.UnitActive}
 
 	names, _, _, err := e.PruneCandidates(context.Background())
 	if err != nil {

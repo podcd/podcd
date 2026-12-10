@@ -192,7 +192,8 @@ func TestReconcileFailsWhenSystemdCannotStartTheUnit(t *testing.T) {
 
 func TestReconcileRemovesWhatGitDroppedUnlessNoPrune(t *testing.T) {
 	h := newFakeHost(t, hostWith("api", "web"))
-	h.reply("podman.ps", psRunning("api", "web"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api", "web"))
 	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nLoadState=loaded\n\nId=podcd-web.service\nActiveState=active\nLoadState=loaded\n")
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
@@ -222,7 +223,8 @@ func TestReconcileRemovesWhatGitDroppedUnlessNoPrune(t *testing.T) {
 
 func TestReconcileRestartsAContainerThatDied(t *testing.T) {
 	h := newFakeHost(t, hostWith("api"))
-	h.reply("podman.ps", psRunning("api"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api"))
 	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nLoadState=loaded\n")
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
@@ -249,7 +251,8 @@ func TestReconcileRestartsAContainerThatDied(t *testing.T) {
 // systemd restarts a unit that keeps failing; between two starts it is activating, auto-restart.
 func TestAUnitCrashLoopIsNotReportedAsStarting(t *testing.T) {
 	h := newFakeHost(t, hostWith("api"))
-	h.reply("podman.ps", psRunning("api"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api"))
 	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nSubState=running\nLoadState=loaded\n")
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
@@ -323,7 +326,8 @@ func TestLogsDefaultToTheAgentAndTakeAnApplication(t *testing.T) {
 
 func TestRemoveByNameAndPruneAgainstGit(t *testing.T) {
 	h := newFakeHost(t, hostWith("api", "web"))
-	h.reply("podman.ps", psRunning("api", "web"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api", "web"))
 	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nLoadState=loaded\n\nId=podcd-web.service\nActiveState=active\nLoadState=loaded\n")
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
@@ -366,7 +370,8 @@ func TestRemoveByNameAndPruneAgainstGit(t *testing.T) {
 
 func TestRemoveAllTakesEveryManagedUnitAndNothingElse(t *testing.T) {
 	h := newFakeHost(t, hostWith("api", "web"))
-	h.reply("podman.ps", psRunning("api", "web"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api", "web"))
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
 	}
@@ -397,7 +402,8 @@ func TestCommandsFailCleanlyWithoutAConfig(t *testing.T) {
 
 func TestTeardownRemovesEveryApplicationThenTheAgent(t *testing.T) {
 	h := newFakeHost(t, hostWith("api", "web"))
-	h.reply("podman.ps", psRunning("api", "web"))
+	h.reply("podman.ps", "[]") // no containers before the first apply: labels alone establish no ownership
+	h.then("podman.ps", psRunning("api", "web"))
 	if out, code := run(t, "reconcile"); code != 0 {
 		t.Fatal(out)
 	}

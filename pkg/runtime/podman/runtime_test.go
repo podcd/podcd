@@ -255,7 +255,8 @@ func TestInspectReadsUnitsContainersAndSystemdTogether(t *testing.T) {
 	}
 }
 
-func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
+// Labels name no podcd instance: a labelled container with no unit is reported, never podcd's.
+func TestInspectSeesAContainerWithNoUnitAsUnverified(t *testing.T) {
 	r, f := newRuntime(t, nil)
 	f.respond = func(bin string, args []string) (string, error) {
 		if bin == "podman" {
@@ -270,8 +271,8 @@ func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	}
 	for _, name := range []string{"vault-dev", "demo-app"} {
 		a := st.Apps[name]
-		if !a.Managed || a.UnitState != model.UnitMissing {
-			t.Fatalf("%s: a labelled container with no unit is ours to clean up: %+v", name, a)
+		if a.Managed || !a.Unverified() || a.UnitState != model.UnitMissing {
+			t.Fatalf("%s: a labelled container with no unit establishes no ownership: %+v", name, a)
 		}
 	}
 }

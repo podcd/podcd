@@ -19,6 +19,8 @@ type RemoveResult struct {
 	Networks []string
 	// Skipped are on the host but not managed by podcd; never touched.
 	Skipped []string
+	// Unverified are named only by container labels or a set-aside update marker; never touched.
+	Unverified []string
 	// NotFound were asked for by name but are not on this host at all.
 	NotFound []string
 	// Failed maps name (networks as "network <name>") to its error; removal continues past failures.
@@ -56,7 +58,11 @@ func (e *Engine) Remove(ctx context.Context, names []string, all bool) (RemoveRe
 	if err != nil {
 		return RemoveResult{Failed: map[string]error{}}, err
 	}
-	return e.removeApps(ctx, apps, networks, actual), nil
+	res := e.removeApps(ctx, apps, networks, actual)
+	if all {
+		res.Unverified = Unverified(actual)
+	}
+	return res, nil
 }
 
 // PruneCandidates returns what a reconcile would delete: managed items Git no longer declares.
@@ -109,7 +115,9 @@ func (e *Engine) Prune(ctx context.Context) (RemoveResult, error) {
 	if err != nil {
 		return RemoveResult{Failed: map[string]error{}}, err
 	}
-	return e.removeApps(ctx, apps, networks, actual), nil
+	res := e.removeApps(ctx, apps, networks, actual)
+	res.Unverified = Unverified(actual)
+	return res, nil
 }
 
 // removeApps removes the named managed applications, then networks; caller holds the lock.
@@ -135,6 +143,8 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 		switch {
 		case !exists:
 			res.NotFound = append(res.NotFound, name)
+		case app.Unverified():
+			res.Unverified = append(res.Unverified, name)
 		case !app.Managed:
 			res.Skipped = append(res.Skipped, name)
 		case app.Conflict != "":
@@ -178,6 +188,7 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 	sort.Strings(res.Removed)
 	sort.Strings(res.Networks)
 	sort.Strings(res.Skipped)
+	sort.Strings(res.Unverified)
 	sort.Strings(res.NotFound)
 
 	if len(res.Removed) > 0 {
@@ -208,6 +219,17 @@ func managedNames(actual model.ActualState) []string {
 	var out []string
 	for _, n := range actual.Names() {
 		if actual.Apps[n].Managed {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Unverified names the applications only container labels or a set-aside update marker name: never removed.
+func Unverified(actual model.ActualState) []string {
+	var out []string
+	for _, n := range actual.Names() {
+		if actual.Apps[n].Unverified() {
 			out = append(out, n)
 		}
 	}

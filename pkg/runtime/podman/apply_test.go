@@ -3,6 +3,7 @@ package podman
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -518,12 +519,14 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	}
 }
 
-// A marker whose application has no unit and no container left is still listed, so a prune removes it.
+// A valid marker whose application has no unit and no container left is listed as podcd's, so a prune removes it.
+// A marker set aside or unreadable is listed, but establishes no ownership.
 func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true) // creates the kube directory
-	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
-		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+	valid, _ := json.Marshal(previousVersion{Version: markerVersion, Manifest: []byte("kind: Pod\n"), Unit: []byte("[Kube]\n"), HadUnit: true})
+	for path, data := range map[string][]byte{r.markerPath("gone"): valid, r.markerPath("bad") + ".bad": []byte("{}"), r.markerPath("corrupt"): []byte("{}")} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -531,18 +534,19 @@ func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, app := range []string{"gone", "bad"} {
-		if a, ok := state.Apps[app]; !ok || !a.Managed {
-			t.Fatalf("the orphan marker of %s is not listed as ours: %+v", app, state.Apps)
-		}
-		if err := r.Remove(context.Background(), app); err != nil {
-			t.Fatal(err)
+	if a, ok := state.Apps["gone"]; !ok || !a.Managed {
+		t.Fatalf("the orphan marker of gone is not listed as podcd's: %+v", state.Apps)
+	}
+	for _, app := range []string{"bad", "corrupt"} {
+		if a, ok := state.Apps[app]; !ok || a.Managed || !a.Unverified() {
+			t.Fatalf("%s: a marker set aside or unreadable establishes no ownership: %+v", app, a)
 		}
 	}
-	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s is still there: %v", path, err)
-		}
+	if err := r.Remove(context.Background(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.markerPath("gone")); !os.IsNotExist(err) {
+		t.Errorf("the marker is still there: %v", err)
 	}
 }
 

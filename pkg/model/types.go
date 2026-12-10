@@ -307,7 +307,9 @@ func CrashLooping(restarts int) string {
 type ActualApp struct {
 	Name string `json:"name"`
 
-	// Managed is false for units podcd did not write. podcd never touches those.
+	// Managed: podcd's ownership is established, by a unit file in this config's unit directory whose header names
+	// the application, or by a valid update marker in its state directory. Container labels alone are not. podcd
+	// never touches an application whose ownership is not established.
 	Managed bool `json:"managed"`
 
 	UnitFile     string `json:"unitFile,omitempty"`
@@ -335,6 +337,12 @@ type ActualApp struct {
 	// Conflict says why the application is refused on its own, e.g. two unit files name it; empty when none.
 	Conflict string `json:"conflict,omitempty"`
 }
+
+// Unverified: only container labels, or an update marker set aside, name the application. podcd never touches it.
+func (a ActualApp) Unverified() bool { return !a.Managed && a.UnitFile == "" && a.Conflict == "" }
+
+// NotVerified says why podcd leaves an Unverified application alone.
+const NotVerified = "ownership not verified: only container labels or a set-aside update marker name it, no podcd unit file"
 
 // ContainerStatus is what the runtime reports about one container.
 type ContainerStatus struct {

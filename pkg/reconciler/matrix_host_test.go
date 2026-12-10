@@ -175,9 +175,19 @@ func (h *mxHost) stop(name string) {
 	a.ctr = nil
 }
 
+// owned: podcd's ownership is established, by its own unit file or a valid update marker; labels alone are not.
+func (a *mxApp) owned() bool {
+	return !a.foreign && a.unit2 == nil && (a.unit != nil || a.marker != nil && !a.marker.corrupt)
+}
+
+// unowned: something of the app is on the host, but podcd's ownership of it is not established.
+func (a *mxApp) unowned() bool {
+	return a != nil && !a.owned() && (a.unit != nil || a.ctr != nil || a.marker != nil || a.bad)
+}
+
 func (h *mxHost) untouchable(op, name string) error {
-	if a := h.apps[name]; a != nil && (a.foreign || a.unit2 != nil) {
-		h.violations = append(h.violations, fmt.Sprintf("inv2: %s touched %s, whose unit is foreign or conflicting", op, name))
+	if a := h.apps[name]; a.unowned() {
+		h.violations = append(h.violations, fmt.Sprintf("inv2: %s touched %s, whose ownership is not established", op, name))
 		return fmt.Errorf("%s %s: refused by the fake host", op, name)
 	}
 	return nil
@@ -194,7 +204,7 @@ func (h *mxHost) Logs(context.Context, string, int) (string, error) { return "",
 func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 	st := model.ActualState{Runtime: h.Name(), Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{}}
 	for name, a := range h.apps {
-		cur := model.ActualApp{Name: name, Managed: true, UnitName: renderer.ServiceName(name), UnitState: model.UnitMissing}
+		cur := model.ActualApp{Name: name, Managed: a.marker != nil && !a.marker.corrupt && !h.docker, UnitName: renderer.ServiceName(name), UnitState: model.UnitMissing}
 		if a.unit != nil {
 			m := renderer.ParseMarkers(a.unit)
 			cur = model.ActualApp{Name: name, Managed: m.Managed, UnitFile: "/units/" + renderer.KubeFileName(name), UnitFileHash: model.HashBytes(a.unit),
@@ -455,8 +465,8 @@ func (h *mxHost) stopDependents(net string) []string {
 	var stopped []string
 	for _, name := range h.runningOn(net) {
 		if a := h.apps[name]; !a.ctr.orphan {
-			if a.foreign || a.unit2 != nil {
-				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose unit is foreign or conflicting", net, name))
+			if a.unowned() {
+				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
 			}
 			h.stop(name)
 			stopped = append(stopped, name)
@@ -470,6 +480,9 @@ func (h *mxHost) stopLabelled(net string) []string {
 	var stopped []string
 	for _, name := range h.runningOn(net) {
 		if a := h.apps[name]; !a.foreign {
+			if a.unowned() {
+				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
+			}
 			a.ctr.state = "exited"
 			stopped = append(stopped, name)
 		}

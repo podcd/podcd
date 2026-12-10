@@ -35,13 +35,13 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; podman containers whose unit is gone keep it and its subnet",
+	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again",
 		func(c mxCell) bool {
-			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") && c.host != "interrupted-conflict" || c.host == "unit-gone")
+			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") && c.host != "interrupted-conflict")
 		},
 		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
-	{"a network recreate with no runnable version on disk (empty manifest; podman: containers whose unit is gone) leaves its pods down",
-		func(c mxCell) bool { return c.net == "subnet" && (c.host == "unit-gone" || c.host == "manifest-empty") },
+	{"a network recreate with no runnable version on disk (an empty manifest) leaves its pods down",
+		func(c mxCell) bool { return c.net == "subnet" && c.host == "manifest-empty" },
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
 }
 
@@ -220,7 +220,7 @@ func (fx *mxFixture) updating(c mxCell) bool {
 }
 
 // mxRefused are the host states podcd must refuse rather than touch.
-var mxRefused = []string{"conflict", "foreign", "foreign-net", "interrupted-conflict"}
+var mxRefused = []string{"conflict", "foreign", "foreign-net", "interrupted-conflict", "unit-gone", "marker-bad"}
 
 // possible prunes impossible and redundant cells.
 func (fx *mxFixture) possible(c mxCell) bool {
@@ -627,6 +627,7 @@ func (r *mxRun) checkEnd() {
 			r.violate("inv1: network %s does not run Git's version, and the error does not say why: %s", n.Name, firstLine(r.lastErr))
 		}
 	}
+	r.checkVisible()
 	recs := r.records()
 	for _, name := range []string{"api", "cache", "web"} {
 		_, wanted := r.target(name)
@@ -638,14 +639,35 @@ func (r *mxRun) checkEnd() {
 		case !wanted:
 		case r.runsGit(name):
 		case recs[name].Attempts > r.c.limit:
-		case name == "api" && slices.Contains(mxRefused, r.c.host) &&
-			(strings.Contains(r.lastErr, "two unit files") || strings.Contains(r.lastErr, "not managed by podcd")):
+		case name == "api" && slices.Contains(mxRefused, r.c.host) && regexp.MustCompile(`two unit files|adoption conflict|ownership conflict|recovery conflict`).MatchString(r.lastErr):
 		case untouchable && regexp.MustCompile(`application "`+name+`": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
 		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
 			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
 		case name == "api" && r.settled && strings.Contains(r.lastErr, "injected"):
 		default:
 			r.stuck(name, "does not run Git's version")
+		}
+	}
+}
+
+// inv8: an app podcd's ownership of is not established is never reported as converged: one Git names is refused
+// with the conflict, one Git does not name and only labels or a set-aside marker name is reported by the plan.
+func (r *mxRun) checkVisible() {
+	res, _ := r.e.Plan(context.Background())
+	for _, name := range slices.Sorted(maps.Keys(r.h.apps)) {
+		a := r.h.apps[name]
+		if !a.unowned() {
+			continue
+		}
+		_, wanted := r.target(name)
+		if unverified := a.unit == nil && a.unit2 == nil && !a.foreign; wanted || !unverified && !a.foreign {
+			if !regexp.MustCompile(`application "` + name + `": (two unit files|adoption conflict|ownership conflict|recovery conflict)`).MatchString(r.lastErr) {
+				r.violate("inv8: %s's ownership is not established, Git names it or its evidence conflicts, and the error does not say so: %s", name, firstLine(r.lastErr))
+			}
+			continue
+		}
+		if !a.foreign && !slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool { return x.App == name && strings.Contains(x.Reason, model.NotVerified) }) {
+			r.violate("inv8: the plan does not report %s, named only by labels or a set-aside marker", name)
 		}
 	}
 }

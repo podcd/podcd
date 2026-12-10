@@ -197,7 +197,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 	}
 
-	// Labelled containers are ours with or without a record.
+	// Labelled containers without a record are reported, but labels name no podcd instance: they establish no
+	// ownership.
 	containers, err := r.listContainers(ctx, "")
 	if err != nil {
 		return state, err
@@ -205,7 +206,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	for app, all := range containers {
 		cur, ok := state.Apps[app]
 		if !ok {
-			cur = model.ActualApp{Name: app, Managed: true, UnitName: projectName(app), UnitState: model.UnitMissing}
+			cur = model.ActualApp{Name: app, UnitName: projectName(app), UnitState: model.UnitMissing}
 		}
 		cur.UnitState, cur.SubState = unitStateOf(all)
 		if c := workload(all); len(c) > 0 {

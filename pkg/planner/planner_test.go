@@ -212,12 +212,24 @@ func TestUnmanagedUnitIsRefused(t *testing.T) {
 }
 
 func TestForeignUnmanagedOrphanIsLeftAlone(t *testing.T) {
-	p, err := Build(desired(), actual(model.ActualApp{Name: "theirs", Managed: false}), rend(), Options{Prune: true})
+	p, err := Build(desired(), actual(model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube"}), rend(), Options{Prune: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Actions) != 0 {
 		t.Fatalf("a unit podcd does not own must not appear in the plan, got %+v", p.Actions)
+	}
+}
+
+// Labels name no podcd instance: an application only they name is reported, never pruned.
+func TestALabelledAppWithoutAUnitIsReportedNotPruned(t *testing.T) {
+	cur := model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
+	p, err := Build(desired(), actual(cur), rend(), Options{Prune: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || !strings.Contains(p.Actions[0].Reason, "ownership not verified") {
+		t.Fatalf("want old reported as not verified, never deleted, got %+v", p.Actions)
 	}
 }
 

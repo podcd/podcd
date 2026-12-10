@@ -100,10 +100,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 
 	for _, name := range actual.Names() {
-		if seen[name] || opts.Protected[name] || !actual.Apps[name].Managed {
+		cur := actual.Apps[name]
+		if !seen[name] && cur.Unverified() {
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: model.NotVerified + "; never pruned"})
+			continue
+		}
+		if seen[name] || opts.Protected[name] || !cur.Managed || cur.Conflict != "" {
 			continue // ours and still wanted, or not ours at all
 		}
-		cur := actual.Apps[name]
 		if !opts.Prune && strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
 			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "no longer declared in Git, but pruning is disabled; an update was cut short, its previous version goes back"})
 			continue

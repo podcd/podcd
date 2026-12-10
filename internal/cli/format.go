@@ -61,7 +61,10 @@ func printStatus(env *environment, st reconciler.Status) {
 			a := st.Actual.Apps[name]
 			rec := st.State.Applications[name]
 			owner := ""
-			if !a.Managed {
+			switch {
+			case a.Unverified():
+				owner = " (ownership not verified)"
+			case !a.Managed:
 				owner = " (not managed by podcd)"
 			}
 			if a.Conflict != "" {

@@ -190,7 +190,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		state.Apps[name] = cur
 	}
 
-	// Labelled containers without a unit (half-removed app, unit deleted by hand) are still ours.
+	// Labelled containers without a unit (half-removed app, unit deleted by hand, another podcd's) are reported, but
+	// labels name no podcd instance: they establish no ownership.
 	containers, err := r.listContainers(ctx, "")
 	if err != nil {
 		return state, err
@@ -198,7 +199,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	for app, all := range containers {
 		cur, ok := state.Apps[app]
 		if !ok {
-			cur = model.ActualApp{Name: app, Managed: true, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+			cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 		}
 		// One container stands for the workload in the reporting fields.
 		if c := workload(all); len(c) > 0 {
@@ -213,19 +214,25 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		state.Apps[app] = cur
 	}
-	// A marker (or one moved aside as bad) with neither unit nor container left: still ours, so a prune removes it
-	// and its secrets. One moved aside is no update cut short: nothing of it goes back.
+	// A marker without a unit: an update cut short. Only a valid one establishes ownership, so a prune removes it and
+	// its secrets. One moved aside is no update cut short: nothing of it goes back, and it establishes nothing.
 	if pattern := r.markerPath("*"); pattern != "" {
 		markers, _ := filepath.Glob(pattern)
 		bad, _ := filepath.Glob(pattern + ".bad")
 		for _, path := range append(markers, bad...) {
 			app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
-			if _, ok := state.Apps[app]; ok {
+			cur, ok := state.Apps[app]
+			if ok && (cur.UnitFile != "" || strings.HasSuffix(path, ".bad")) {
 				continue
 			}
-			cur := model.ActualApp{Name: app, Managed: true, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+			if !ok {
+				cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
+			}
 			if !strings.HasSuffix(path, ".bad") {
 				cur.UnitFileHash = model.InterruptedUpdate
+				if old, err := readMarker(path); err == nil && old != nil {
+					cur.Managed, cur.PreviousUnit = true, old.Unit
+				}
 			}
 			state.Apps[app] = cur
 		}
