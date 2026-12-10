@@ -35,11 +35,6 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again",
-		func(c mxCell) bool {
-			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") && c.host != "interrupted-conflict")
-		},
-		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"a network recreate with no runnable version on disk (an empty manifest) leaves its pods down",
 		func(c mxCell) bool { return c.net == "subnet" && c.host == "manifest-empty" },
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
@@ -685,6 +680,7 @@ func (r *mxRun) checkEnd() {
 		}
 	}
 	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ") &&
+		!(a.marker.corrupt && strings.Contains(r.lastErr, "its update marker cannot be read: it is set aside")) &&
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
@@ -865,10 +861,6 @@ func runMxCell(t *testing.T, fx *mxFixture, c mxCell, sum *mxSummary) {
 	prune := c.git != "delete-keep"
 	e.cfg.Prune = &prune
 	r := &mxRun{c: c, e: e, h: h, store: e.store.(*mxStore), desired: fx.after[branch], retriedAt: map[string]time.Duration{}}
-	h.subnets = map[string]bool{}
-	for _, n := range r.desired.Networks {
-		h.subnets[n.Subnet] = true
-	}
 	fx.seed(t, c, h, r.store)
 	r.log = append(r.log, "seed: "+h.snapshot())
 

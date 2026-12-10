@@ -31,10 +31,6 @@ func TestADroppedAppIsLeftAlone(t *testing.T) {
 				prune := false
 				e.cfg.Prune = &prune
 				r.e, r.store, r.desired = e, e.store.(*mxStore), fx.after[branch]
-				h.subnets = map[string]bool{}
-				for _, n := range r.desired.Networks {
-					h.subnets[n.Subnet] = true
-				}
 			}
 			use("none")
 			fx.seed(t, c, h, r.store)

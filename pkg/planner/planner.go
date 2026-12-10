@@ -131,19 +131,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 
 	// A network an update moves an application off goes after that update: the old version runs on it until then.
-	// One whose subnet a network of this plan takes goes first all the same: that network cannot start before.
-	updated, subnets := map[string]bool{}, map[string]bool{}
+	updated := map[string]bool{}
 	for _, a := range plan.Actions {
 		if a.Kind == model.KindApplication && a.Type == model.ActionUpdate {
 			updated[a.App] = true
 		}
-		if a.Kind == model.KindNetwork && a.Type != model.ActionDelete && a.Type != model.ActionNoOp && a.Network.Subnet != "" {
-			subnets[a.Network.Subnet] = true
-		}
 	}
 	order := func(a model.Action) int {
-		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) &&
-			!subnets[OnDiskSubnet(actual.Networks[a.App].UnitContent)] {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) {
 			return 6
 		}
 		return rank(a)

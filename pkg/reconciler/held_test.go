@@ -18,10 +18,6 @@ func newMxRun(t *testing.T, fx *mxFixture, c mxCell) *mxRun {
 	e := newMxEngine(t, fx, h, branch)
 	e.cfg.RetryLimit = c.limit
 	r := &mxRun{c: c, e: e, h: h, store: e.store.(*mxStore), desired: fx.after[branch], retriedAt: map[string]time.Duration{}}
-	h.subnets = map[string]bool{}
-	for _, n := range r.desired.Networks {
-		h.subnets[n.Subnet] = true
-	}
 	fx.seed(t, c, h, r.store)
 	return r
 }
@@ -151,6 +147,45 @@ func TestAFailedRecreateOfAnotherSettingStaysPending(t *testing.T) {
 			r.pass("reconcile")
 			if r.lastErr != "" || !h.nets["front"].internal || !r.runsGit("api") || !r.runsGit("cache") {
 				t.Fatalf("want front recreated as Git has it and its apps running: %s\n%s", r.lastErr, strings.Join(r.log, "\n"))
+			}
+		})
+	}
+}
+
+// A network of Git that needs the subnet of a network in use is held: the network in use stays, nothing on it is
+// stopped, and its applications keep their running version. Another subnet for the new network clears it.
+func TestANetworkNeverTakesTheSubnetOfANetworkInUse(t *testing.T) {
+	fx := newMxFixture(t)
+	why := `it needs subnet 10.89.1.0/24, which network "front" keeps while "api" uses it; give "front2" another subnet`
+	held := `network "front2" is held: ` + why
+	for _, rt := range mxRuntimes {
+		t.Run(rt, func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "rename-same", host: "running", git: "none", out: "ok", limit: 1})
+			h := r.h
+			api, cache := h.apps["api"].ctr, h.apps["cache"].ctr
+			for pass := range 2 {
+				r.pass("reconcile")
+				if len(h.netStops) > 0 || strings.Contains(strings.Join(h.calls, ","), "network front") || h.apps["api"].ctr != api || h.apps["cache"].ctr != cache {
+					t.Fatalf("pass %d: want front and what runs on it untouched, got stops %v, calls %v", pass, h.netStops, h.calls)
+				}
+				if !strings.Contains(r.lastErr, held) || !strings.Contains(r.lastErr, `application "api": `+held) {
+					t.Fatalf("pass %d: want front2 held and api waiting on it, got %s", pass, r.lastErr)
+				}
+			}
+			if len(r.violations) > 0 || !r.runsGit("web") || h.nets["front2"] != nil || !heldInPlan(r, "front2", why) {
+				t.Fatalf("want web updated, front2 absent and held in the plan: %v\n%s", r.violations, strings.Join(r.log, "\n"))
+			}
+			if s, _ := r.e.Status(context.Background()); s.State.LastFailure == nil || !strings.Contains(s.State.LastFailure.Error, held) {
+				t.Errorf("status: want the hold as the last failure, got %+v", s.State.LastFailure)
+			}
+
+			e := newMxEngine(t, fx, h, mxBranch("rename-new", "none")) // Git gives front2 its own subnet
+			e.store = r.store
+			r.e, r.desired = e, fx.after[mxBranch("rename-new", "none")]
+			r.pass("reconcile")
+			if r.lastErr != "" || h.nets["front"] != nil || h.nets["front2"] == nil || h.nets["front2"].subnet != "10.89.4.0/24" ||
+				!r.runsGit("api") || !r.runsGit("cache") || len(r.violations) > 0 {
+				t.Fatalf("want front2 created, both apps moved and front removed: %s, %v\n%s", r.lastErr, r.violations, strings.Join(r.log, "\n"))
 			}
 		})
 	}

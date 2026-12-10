@@ -293,6 +293,53 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	}
 }
 
+// A network Git dropped hands its subnet to a network of Git only while nothing is on it: an application of any
+// class or a container that is not podcd's holds the new network.
+func TestASubnetIsHandedOverOnlyByANetworkNothingIsOn(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	front, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	network := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+		UnitFileHash: model.HashBytes(front.Content), UnitContent: front.Content, Exists: true}
+	for name, tc := range map[string]struct {
+		app      model.ActualApp
+		attached []string
+		want     string
+	}{
+		"nothing on it":  {},
+		"managed":        {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"recovering":     {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", PreviousUnit: on}, want: `"api" uses it`},
+		"foreign":        {app: model.ActualApp{Name: "api", UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"only labelled":  {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}, want: `"api" uses it`},
+		"a container":    {attached: []string{"stray"}, want: `container "stray" is attached`},
+		"both":           {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, attached: []string{"stray"}, want: `"api" uses it and container "stray" is attached`},
+		"on another one": {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: []byte("Network=podcd-back.network\n")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			network.Attached = tc.attached
+			actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": network}}
+			if tc.app.Name != "" {
+				actual.Apps[tc.app.Name] = tc.app
+			}
+			desired := model.DesiredState{Networks: []model.Network{{Name: "front2", Subnet: "10.89.1.0/24"}}}
+			_, err := refuseConflicts(&desired, actual, rend, true, nil, nil)
+			if tc.want == "" {
+				if err != nil || len(desired.Networks) != 1 {
+					t.Fatalf("want front2 planned, got %v, %v", err, desired.Networks)
+				}
+				return
+			}
+			want := `network "front2" is held: it needs subnet 10.89.1.0/24, which network "front" keeps while ` + tc.want + `; give "front2" another subnet`
+			if err == nil || !strings.Contains(err.Error(), want) || len(desired.Networks) != 0 {
+				t.Fatalf("want %s\ngot  %v, %v", want, err, desired.Networks)
+			}
+		})
+	}
+}
+
 // A held network whose applications of Git were all refused already stays as it is, and says why on its own.
 func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}

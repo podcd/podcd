@@ -34,12 +34,11 @@ type mxHost struct {
 	cancel   func()            // cancels the running pass
 	onNet    func(name string) // called as a network change starts, after the pass inspected the host
 
-	subnets    map[string]bool // the subnets of Git's networks
-	calls      []string        // this pass's runtime calls, for the pass log
-	probed     []string        // this pass's health probes
-	applies    []mxApplyRec    // this pass's applies
-	netStops   []mxStop        // this pass's stops by a network operation: nothing planned them for the app itself
-	violations []string        // what the host saw that breaks an invariant
+	calls      []string     // this pass's runtime calls, for the pass log
+	probed     []string     // this pass's health probes
+	applies    []mxApplyRec // this pass's applies
+	netStops   []mxStop     // this pass's stops by a network operation: nothing planned them for the app itself
+	violations []string     // what the host saw that breaks an invariant
 }
 
 type mxApp struct {
@@ -604,9 +603,6 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 		stopped = h.stopLabelled(name)
 	}
 	for _, app := range stopped {
-		if h.subnets[n.subnet] { // accepted: a network handing its subnet to another of Git's goes before that one starts
-			continue
-		}
 		h.violations = append(h.violations, fmt.Sprintf("inv4: removing network %s stopped %s's running version, which uses it", name, app))
 	}
 	if users := h.runningOn(name); len(users) > 0 && n.exists { // the unit stays until the network is gone

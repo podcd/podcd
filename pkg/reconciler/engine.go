@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -242,8 +243,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
 // pruned. A network is held, left as it is, while something podcd may not stop is on it: a refused or foreign
 // application, or a container that is not podcd's. Held: a network Git changes, so that it would be recreated, with
-// every application of Git on it refused too; a network of Git that needs the subnet of a network such a user keeps;
-// and, when pruning, a network Git dropped that such a container is attached to. A foreign application is protected:
+// every application of Git on it refused too; and, when pruning, a network Git dropped that such a container is
+// attached to. A network of Git that needs the subnet of a network anything is on is held as well: the network in use
+// stays, with what runs on it. A foreign application is protected:
 // no network it uses is removed. An application Git dropped while pruning is off counts as foreign once any
 // interrupted update of it is put back.
 func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, prune bool, protected map[string]bool, err error) (map[string]bool, error) {
@@ -290,6 +292,22 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 		}
 		return strings.Join(why, "; ")
 	}
+	// Everything on a network: the applications of any class whose unit names it, and the containers that are not podcd's.
+	consumers := func(network string) string {
+		var apps, why []string
+		for _, name := range actual.Names() {
+			if planner.UsedBy(network, actual, map[string]bool{name: true}) {
+				apps = append(apps, strconv.Quote(name))
+			}
+		}
+		if len(apps) > 0 {
+			why = append(why, strings.Join(apps, ", ")+" "+map[bool]string{true: "uses", false: "use"}[len(apps) == 1]+" it")
+		}
+		if c := actual.Networks[network].Attached; len(c) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached", strings.Join(c, `", "`)))
+		}
+		return strings.Join(why, " and ")
+	}
 	wanted := map[string]bool{}
 	for _, n := range desired.Networks {
 		wanted[n.Name] = true
@@ -307,10 +325,10 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			case cur.UnitFile != "" && rerr == nil && (cur.UnitFileHash != model.HashBytes(u.Content) || planner.SubnetDiffers(cur, n)) && users(n.Name) != "":
 				hold(n.Name, "it must be recreated, but "+users(n.Name))
 			default:
-				// A network Git dropped stays while such a user is on it, and keeps its subnet.
+				// A network in use never hands its subnet over: what runs on it could not go back to it.
 				for _, m := range actual.NetworkNames() {
-					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && users(m) != "" {
-						hold(n.Name, fmt.Sprintf("it needs subnet %s, but network %q keeps it while %s", n.Subnet, m, users(m)))
+					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && consumers(m) != "" {
+						hold(n.Name, fmt.Sprintf("it needs subnet %s, which network %q keeps while %s; give %q another subnet", n.Subnet, m, consumers(m), n.Name))
 						break
 					}
 				}
@@ -335,8 +353,12 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 	// Untouched, its marker kept: the version the marker holds goes back once the refusal is cleared. A marker that
 	// cannot be read holds none.
 	for name, why := range refused {
-		if a := actual.Apps[name]; strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate) && len(a.PreviousUnit) > 0 {
+		switch a := actual.Apps[name]; {
+		case !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate):
+		case len(a.PreviousUnit) > 0:
 			refused[name] = errors.Join(why, errors.New("recovery pending: the interrupted update's previous version goes back once this is cleared"))
+		case a.Managed:
+			refused[name] = errors.Join(why, errors.New("its update marker cannot be read: it is set aside, and Git's version applied, once this is cleared"))
 		}
 	}
 	for name, a := range actual.Apps {
