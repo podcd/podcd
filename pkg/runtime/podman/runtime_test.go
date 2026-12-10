@@ -79,6 +79,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 		t.Fatal(err)
 	}
 	r.exec = f.run
+	r.settle = 0 // a rollback reads the state once; TestAPreviousVersionThatDiesRightAfterItsStartIsReported waits
 	return r, f
 }
 

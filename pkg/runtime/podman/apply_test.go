@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/internal/atomicfile"
 	"github.com/podcd/podcd/internal/subprocess"
@@ -35,6 +36,8 @@ type systemdModel struct {
 	restartSecWaits              int    // starts that waited out RestartSec
 	downed                       []byte // the manifest kube down took down at the last stop of a live unit
 	pulledAfterStops             int    // the stops issued before the last pull
+	diesLate                     bool   // the running version exits cleanly after systemd's next answer
+	settle                       time.Duration
 }
 
 // failing counts a call to step and reports whether this one fails.
@@ -66,6 +69,9 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 		switch {
 		case m.showFails:
 			return "", errors.New("Failed to connect to bus")
+		case m.active && m.diesLate: // exits with status 0: inactive, and Restart=always does not fire
+			m.active, m.diesLate = false, false
+			return "active\n", nil
 		case m.active:
 			return "active\n", nil
 		case m.pending || m.autoRestart:
@@ -121,6 +127,7 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 		m.playedUnit, m.played = m.loaded, manifest
 		m.active = !m.failing("dies") // started, then exited at once
 		m.autoRestart = !m.active
+		m.diesLate = m.active && m.failing("dies-late")
 	}
 	return "", nil
 }
@@ -135,6 +142,7 @@ func applyFailing(t *testing.T, running bool, fail map[string][]int) (renderer.U
 func applyFailingWith(t *testing.T, running bool, m *systemdModel) (renderer.Unit, *systemdModel, error) {
 	t.Helper()
 	r, _ := newRuntime(t, m.run)
+	r.settle = m.settle
 	r.stage = func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error) {
 		if m.failing("stage") {
 			return nil, errors.New("no space left on device")
@@ -284,6 +292,18 @@ func TestAPreviousVersionThatDoesNotComeBackIsReported(t *testing.T) {
 		if m.active {
 			t.Errorf("%s: the model says it runs", name)
 		}
+	}
+}
+
+// A previous version that exits a moment after its restart, while systemd still said active, is reported.
+func TestAPreviousVersionThatDiesRightAfterItsStartIsReported(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-fails": {1}, "dies-late": {1}}, calls: map[string]int{}, settle: 300 * time.Millisecond}
+	_, m, err := applyFailingWith(t, true, m)
+	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: podcd-api.service is inactive after its start") {
+		t.Errorf("want the old version's exit reported, got %v", err)
+	}
+	if m.active {
+		t.Error("the model says it runs")
 	}
 }
 

@@ -59,6 +59,8 @@ type Runtime struct {
 	// stage and commit write an application's files; tests replace them to fail a step.
 	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
 	commit func(*atomicfile.Staged) error
+	// settle is how long a rollback watches the previous version after its restart before it reports it running.
+	settle time.Duration
 }
 
 // New returns a Podman runtime writing units into opts.UnitDir.
@@ -72,6 +74,7 @@ func New(opts Options) *Runtime {
 		exec:       subprocess.Run,
 		stage:      atomicfile.Stage,
 		commit:     (*atomicfile.Staged).Commit,
+		settle:     2 * time.Second,
 	}
 	r.rend = &renderer.Renderer{UnitDir: opts.UnitDir, KubeDir: opts.KubeDir}
 	return r
@@ -483,6 +486,19 @@ func (r *Runtime) activeState(ctx context.Context, service string) (string, erro
 	return strings.TrimSpace(out), err
 }
 
+// settledState reads the service's state until it has stayed active (or reloading) for r.settle, and returns
+// the first other state it sees: a version that exits right after its start shows as active at first.
+func (r *Runtime) settledState(ctx context.Context, service string) (string, error) {
+	deadline := time.Now().Add(r.settle)
+	for {
+		state, err := r.activeState(ctx, service)
+		if err != nil || !slices.Contains([]string{"active", "reloading"}, state) || !time.Now().Before(deadline) {
+			return state, err
+		}
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
+	}
+}
+
 // previousVersion is what an apply found on disk and running before it stopped the application.
 type previousVersion struct {
 	manifest, unit []byte
@@ -499,8 +515,8 @@ type replacedFiles struct{ manifest, unit bool }
 // or waiting to restart (Restart=always). So restore first stops the service with the new files still on disk:
 // the job ends, and kube down takes down what the new version played. Then it puts the unit back (or removes
 // it), then the manifest, reloads, and restarts the old version if it was running; a restart, unlike a start,
-// is never folded into a start job the stop could not end. It requires the old version active afterwards when
-// systemd tells its state.
+// is never folded into a start job the stop could not end. It requires the old version active afterwards, and
+// still active r.settle later, when systemd tells its state.
 // Before the unit was replaced nothing new ran, so a start suffices. It does not start anything when a file
 // could not be put back: the pair on disk would be neither version. When the reload fails, the restart plays
 // whatever unit systemd still has loaded with the old manifest, as systemd's own restart would.
@@ -549,7 +565,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		}
 		if _, err := r.systemctlRun(ctx, verb, unit.ServiceName); err != nil {
 			errs = append(errs, fmt.Errorf("starting %s: %w", unit.ServiceName, err))
-		} else if state, err := r.activeState(ctx, unit.ServiceName); err == nil && !slices.Contains([]string{"active", "reloading"}, state) {
+		} else if state, err := r.settledState(ctx, unit.ServiceName); err == nil && !slices.Contains([]string{"active", "reloading"}, state) {
 			// activating, after the start returned, is a version that exited and waits to restart.
 			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, state))
 		}
