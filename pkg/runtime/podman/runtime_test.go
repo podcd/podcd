@@ -282,7 +282,7 @@ func TestInspectMarksTwoUnitFilesForOneApp(t *testing.T) {
 	// A second file whose header claims the same app.
 	other := filepath.Join(r.unitDir, "podcd-api2.kube") // read second
 	content, _ := os.ReadFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")))
-	if err := os.WriteFile(other, append(content, "Network=podcd-extra.network\n"...), 0o600); err != nil {
+	if err := os.WriteFile(other, append(content, "Network=podcd-extra.network\n"...), 0o600); err != nil { //nolint:gosec // a test temp directory
 		t.Fatal(err)
 	}
 	// The application is refused on its own, not guessed at; the rest of the host still reads.
