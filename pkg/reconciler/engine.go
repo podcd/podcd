@@ -376,7 +376,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if !opts.SkipHealth {
-		health, unhealthy := e.checkHealth(ctx, desired, applied, &st)
+		health, unhealthy := e.checkHealth(ctx, desired, actual, applied, &st)
 		res.Health = health
 		if unhealthy != nil {
 			e.recordFailure(&st, started, offline, desired.Revisions, unhealthy)
@@ -651,7 +651,7 @@ func (e *Engine) applyNetwork(ctx context.Context, action model.Action) error {
 }
 
 // checkHealth probes every desired application, waiting only on the ones that just changed.
-func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, applied []model.Action, st *state.State) ([]model.Health, error) {
+func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, actual model.ActualState, applied []model.Action, st *state.State) ([]model.Health, error) {
 	changed := map[string]bool{}
 	for _, a := range applied {
 		if a.Kind == model.KindApplication {
@@ -663,6 +663,7 @@ func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, ap
 	var results []model.Health
 	var bad []string
 	for _, app := range desired.Applications {
+		app = onDisk(app, *st, actual)
 		var h model.Health
 		if changed[app.Name] && canWait {
 			h = waiter.WaitHealthy(ctx, app)
@@ -689,6 +690,15 @@ func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, ap
 	return results, nil
 }
 
+// onDisk is the application health judges: while Git's version is out of sync, the one on disk runs, with its own
+// init containers.
+func onDisk(app model.Application, st state.State, actual model.ActualState) model.Application {
+	if st.Applications[app.Name].OutOfSync != nil {
+		app.InitContainers = planner.OnDiskInitContainers(actual.Apps[app.Name].ManifestContent)
+	}
+	return app
+}
+
 // Index fetches the repository and returns its documents, unresolved.
 func (e *Engine) Index(ctx context.Context, only ...string) (*config.Index, config.Values, map[string]string, []string, error) {
 	return e.source.LoadIndex(ctx, only...)
@@ -700,9 +710,19 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := e.store.Load()
+	if err != nil {
+		e.log.Warn("local state could not be read", "error", err)
+	}
+	var actual model.ActualState
+	if slices.ContainsFunc(desired.Applications, func(a model.Application) bool { return st.Applications[a.Name].OutOfSync != nil }) {
+		if actual, err = e.rt.Inspect(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var out []model.Health
 	for _, app := range desired.Applications {
-		h, err := e.rt.Health(ctx, app)
+		h, err := e.rt.Health(ctx, onDisk(app, st, actual))
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}

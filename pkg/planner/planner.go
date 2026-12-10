@@ -61,7 +61,7 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			degraded = ""
 		}
 		if degraded != "" {
-			running = model.Application{InitContainers: onDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
+			running = model.Application{InitContainers: OnDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
 		}
 		switch {
 		case !exists:
@@ -177,8 +177,8 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	return recreated, nil
 }
 
-// onDiskInitContainers names the init containers of a pod manifest on disk.
-func onDiskInitContainers(manifest []byte) []string {
+// OnDiskInitContainers names the init containers of a pod manifest on disk.
+func OnDiskInitContainers(manifest []byte) []string {
 	var names []string
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {

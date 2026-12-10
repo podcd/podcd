@@ -130,6 +130,13 @@ func (f *fakeRuntime) Health(_ context.Context, app model.Application) (model.He
 	if f.unhealthy[app.Name] {
 		return model.Health{App: app.Name, Status: model.HealthUnhealthy, Message: "it is broken"}, nil
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.apps[app.Name].Containers { // as podman judges them: init containers may have exited
+		if c.State != "running" && !model.IsInitContainer(app.InitContainers, c.Name) {
+			return model.Health{App: app.Name, Status: model.HealthUnhealthy, Message: c.Name + " is " + c.State}, nil
+		}
+	}
 	return model.Health{App: app.Name, Status: model.HealthHealthy}, nil
 }
 
@@ -1029,5 +1036,23 @@ func TestARolledBackUpdateAtTheSameSpecHashIsCounted(t *testing.T) {
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
 	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
 		t.Fatalf("applies tried %d, %v; want 2 and the degraded version skipped", rt.tried, err)
+	}
+}
+
+// A degraded application's health is judged by its version on disk: an init container only it has may have exited.
+func TestADegradedApplicationsHealthIsJudgedByItsVersionOnDisk(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: "previous", UnitState: model.UnitActive,
+		ManifestContent: []byte("kind: Pod\nspec:\n  initContainers:\n    - name: setup\n  containers:\n    - name: api\n"),
+		Containers:      []model.ContainerStatus{{Name: "api-setup", State: "exited"}, {Name: "api-api", State: "running"}}}
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatalf("a pass over the degraded version: %v", err)
+	}
+	if hs, err := e.Health(context.Background()); err != nil || len(hs) != 1 || !hs[0].OK() {
+		t.Fatalf("health %+v, %v; want api healthy", hs, err)
 	}
 }
