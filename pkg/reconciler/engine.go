@@ -223,9 +223,11 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	var res Result
 	res.Started = time.Now()
 
-	desired, offline, _, _, err := e.desiredState(ctx)
-	if err != nil {
-		return res, err
+	// As in Reconcile: applications that failed on their own are left out and not pruned, and the plan for
+	// the others is returned with the error.
+	desired, offline, _, protected, resolveErr := e.desiredState(ctx)
+	if resolveErr != nil && len(protected) == 0 {
+		return res, resolveErr
 	}
 	res.Offline = offline
 	res.Desired = desired
@@ -236,13 +238,13 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	}
 	res.Actual = actual
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil)})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected})
 	if err != nil {
 		return res, err
 	}
 	res.Plan = plan
 	res.Elapsed = time.Since(res.Started)
-	return res, nil
+	return res, resolveErr
 }
 
 // Reconcile makes the host match Git and checks health, under the reconcile lock.

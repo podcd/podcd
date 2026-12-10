@@ -65,7 +65,7 @@ func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
 		in("keys", "id"), in("token", "git"), in("secrets", "secret-id"), in("secrets", "registry"), in("secrets"), in("ca", "ca.pem"),
 		in("home"), in("home", ".ssh"), in("home", ".docker", "config.json"), in("home", ".config", "systemd", "user"),
 		in("run", "bus"), in("run", "containers", "auth.json"), in("run", "podman", "podman.sock"), in("sock", "docker.sock"),
-		"/proc", "/var/run/docker.sock", "/run/podman/podman.sock", root, "/", link, in("data", "..", "env"),
+		"/proc", "/var/run/docker.sock", "/run/podman/podman.sock", root, "/", in("data", "..", "env"),
 	} {
 		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "can take the agent's access") {
 			t.Errorf("host path %s was allowed: %v", path, err)
@@ -76,6 +76,53 @@ func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
 			t.Errorf("host path %s: %v", path, err)
 		}
 	}
+	if err := mount(cfg, link); err == nil || !strings.Contains(err.Error(), "passes through the symlink "+link) {
+		t.Errorf("a link to the agent's envFile: %v", err)
+	}
+}
+
+// A symlink a pod could have made is never followed on trust: it may point at a file that does not exist
+// yet, for the runtime to create, or be changed after the check. Links root owns are out of a rootless
+// pod's reach; with docker, or a root agent, no link is.
+func TestAHostPathDoesNotPassThroughAPlantedLink(t *testing.T) {
+	cfg, root := hostPathFixture(t)
+	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	for link, target := range map[string]string{
+		in("data", "dangling"): in("home", ".ssh", "authorized_keys"), // the target does not exist
+		in("data", "dir"):      in("data", "sub"),
+		in("data", "loop"):     in("data", "loop"),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{in("data", "dangling"), in("data", "dir"), in("data", "dir", "file"), in("data", "loop")} {
+		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "passes through the symlink") {
+			t.Errorf("host path %s through a link a pod could have made: %v", path, err)
+		}
+	}
+	// The dangling link is resolved all the same: it leads into the agent's home.
+	if real, links, planted := resolvePath(in("data", "dangling"), false); real != in("home", ".ssh", "authorized_keys") || len(links) != 1 || planted != links[0] {
+		t.Errorf("dangling link resolved to %s through %v (planted %s)", real, links, planted)
+	}
+	// Naming the real path is the way out, and it is in the message.
+	if err := mount(cfg, in("data", "dir")); err == nil || !strings.Contains(err.Error(), "name the real path, "+in("data", "sub")) {
+		t.Errorf("the message does not name the real path: %v", err)
+	}
+
+	// A link root owns, such as /var/run on most hosts, is trusted with rootless podman only.
+	if fi, err := os.Lstat("/var/run"); err == nil && fi.Mode()&os.ModeSymlink != 0 && ownedByRoot(fi) && os.Getuid() != 0 {
+		if _, _, planted := resolvePath("/var/run/x", false); planted != "" {
+			t.Errorf("root's own link %s counted as planted under rootless podman", planted)
+		}
+		if _, _, planted := resolvePath("/var/run/x", true); planted != "/var/run" {
+			t.Errorf("with pods running as root, /var/run is not beyond them: planted %q", planted)
+		}
+		cfg.Runtime = "docker"
+		if err := mount(cfg, "/var/run/some-app"); err == nil || !strings.Contains(err.Error(), "passes through the symlink /var/run") {
+			t.Errorf("docker: a path through root's link: %v", err)
+		}
+	}
 }
 
 // allowHostPaths closes every path outside its folders and never opens a protected one; allowAgentPaths
@@ -83,10 +130,9 @@ func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
 func TestTheAllowListsDecideWhatPodsMount(t *testing.T) {
 	cfg, root := hostPathFixture(t)
 	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
-	for link, target := range map[string]string{in("data", "etc"): "/etc", in("data-link"): in("data")} {
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
+	// The administrator's own link in allowHostPaths is followed.
+	if err := os.Symlink(in("data"), in("data-link")); err != nil {
+		t.Fatal(err)
 	}
 	// A list of / is the same as no list: everything but the agent's files.
 	cfg.PodPolicy = &config.PodPolicy{AllowHostPaths: []string{"/", root}}
@@ -110,7 +156,7 @@ func TestTheAllowListsDecideWhatPodsMount(t *testing.T) {
 			t.Errorf("host path %s was allowed by an entry for another path", path)
 		}
 	}
-	for _, path := range []string{"/etc/machine-id", in("data", "etc"), in("data", "etc", "ssh"), in("secrets", "other")} {
+	for _, path := range []string{"/etc/machine-id", in("secrets", "other")} {
 		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "is not inside a folder listed") {
 			t.Errorf("host path %s outside the allow-list: %v", path, err)
 		}
@@ -137,6 +183,18 @@ func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
 	}
 	if got := check(ro, []model.HostPath{{Path: sub, Writable: true}}); len(got) != 0 {
 		t.Errorf("a path beneath a read-only mount: %v", got)
+	}
+	// A path that only passes through a link inside the writable folder is as open to the swap, wherever
+	// the link leads today. Tested as docker would see it, since the link here is not root's.
+	if err := os.Symlink(filepath.Join(root, "token"), filepath.Join(data, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	real, links, _ := resolvePath(filepath.Join(data, "elsewhere", "x"), false)
+	if within(data, real) || len(links) != 1 {
+		t.Fatalf("fixture: resolved to %s through %v", real, links)
+	}
+	if swappable([]string{data}, []string{real}) >= 0 || swappable([]string{data}, append(links, real)) != 0 || swappable([]string{data}, []string{data}) >= 0 {
+		t.Errorf("a link inside a writable mount must count, where it leads must not, and neither must the mount's own root")
 	}
 	// allowAgentPaths does not lift it: the link could lead anywhere.
 	cfg.PodPolicy = &config.PodPolicy{AllowAgentPaths: []string{sub}}
@@ -258,6 +316,11 @@ func TestAReconcileRefusesAPodMountingTheAgentsState(t *testing.T) {
 	}
 	if !slices.Equal(rt.applied, []string{"other"}) {
 		t.Fatalf("applied %v; want only the pod the policy allows", rt.applied)
+	}
+	// plan shows the same: the refused pod's error, and the plan for the others with it.
+	planned, err := e.Plan(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "host path "+e.cfg.StateDir+" reaches") || !slices.Contains(planned.Desired.Names(), "other") || slices.Contains(planned.Desired.Names(), "api") {
+		t.Fatalf("plan: desired %v, error %v", planned.Desired.Names(), err)
 	}
 	e.cfg.PodPolicy = &config.PodPolicy{AllowAgentPaths: []string{filepath.Clean(parent), e.cfg.StateDir}}
 	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err != nil {
