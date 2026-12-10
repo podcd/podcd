@@ -252,6 +252,33 @@ func TestHealthVerdicts(t *testing.T) {
 	}
 }
 
+// A second record naming an application or network marks it, to be refused on its own; the rest still reads.
+func TestInspectMarksTwoRecordsForOneName(t *testing.T) {
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) { return "", nil })
+	writeRecord(t, r, app("web"), true)
+	web, err := r.rend.Render(app("web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := r.rend.RenderNetwork(model.Network{Name: "backend"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string][]byte{
+		filepath.Join(r.unitDir, "podcd-web-old.kube"): web.Content,
+		backend.Path: backend.Content,
+		filepath.Join(r.unitDir, "podcd-backend-old.network"): backend.Content,
+	} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil || !strings.Contains(st.Apps["web"].Conflict, "two unit files") || !strings.Contains(st.Networks["backend"].Conflict, "two unit files") {
+		t.Fatalf("want web and backend marked, got %v %+v %+v", err, st.Apps["web"], st.Networks["backend"])
+	}
+}
+
 func TestHealthExplainsWithInspect(t *testing.T) {
 	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
 		switch args[0] {

@@ -275,7 +275,7 @@ func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	}
 }
 
-func TestInspectRefusesTwoUnitFilesForOneApp(t *testing.T) {
+func TestInspectMarksTwoUnitFilesForOneApp(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true)
 	// A second file whose header claims the same app.
@@ -284,8 +284,10 @@ func TestInspectRefusesTwoUnitFilesForOneApp(t *testing.T) {
 	if err := os.WriteFile(other, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "two unit files") {
-		t.Fatalf("two files claiming one service must be refused, not guessed at: %v", err)
+	// The application is refused on its own, not guessed at; the rest of the host still reads.
+	state, err := r.Inspect(context.Background())
+	if err != nil || !strings.Contains(state.Apps["api"].Conflict, "two unit files") {
+		t.Fatalf("two files claiming one service must mark it: %v %+v", err, state.Apps["api"])
 	}
 }
 

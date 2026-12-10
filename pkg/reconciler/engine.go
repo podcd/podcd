@@ -233,6 +233,41 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 	return desired, offline, revisions, protected, failed
 }
 
+// refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict, and
+// every application that joins a network whose unit files do; the others reconcile. Nothing refused is pruned.
+func refuseConflicts(desired *model.DesiredState, actual model.ActualState, protected map[string]bool, err error) (map[string]bool, error) {
+	refused := map[string]error{}
+	for name, a := range actual.Apps {
+		if a.Conflict != "" {
+			refused[name] = errors.New(a.Conflict)
+		}
+	}
+	for _, app := range desired.Applications {
+		for _, n := range app.Networks {
+			if c := actual.Networks[n].Conflict; c != "" {
+				refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("network %q: %s", n, c))
+			}
+		}
+	}
+	if len(refused) == 0 {
+		return protected, err
+	}
+	var failed *config.ProvisioningError
+	if !errors.As(err, &failed) {
+		failed = &config.ProvisioningError{Applications: map[string]error{}}
+	}
+	maps.Copy(failed.Applications, refused)
+	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
+	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool { return actual.Networks[n.Name].Conflict != "" })
+	if protected == nil {
+		protected = map[string]bool{}
+	}
+	for app := range refused {
+		protected[app] = true
+	}
+	return protected, failed
+}
+
 // Plan returns what would change, changing nothing.
 func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	var res Result
@@ -252,6 +287,8 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
+	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
+	res.Desired = desired
 
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected})
 	if err != nil {
@@ -294,6 +331,8 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
+	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
+	res.Desired = desired
 
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected})
 	if err != nil {

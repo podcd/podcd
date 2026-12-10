@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -308,10 +309,20 @@ spec:
         - containerPort: 80
           hostPort: 8080
 `
+	files["apps/worker.yaml"] = "apiVersion: v1\nkind: Pod\nmetadata: {name: worker}\nspec: {containers: [{name: worker, image: example.com/worker" + digest + "}]}\n"
+	files["groups/web.yaml"] = strings.Replace(files["groups/web.yaml"], "[api, frontend]", "[api, frontend, worker]", 1)
 	ix := loadIndex(t, files)
-	_, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
+	desired, err := ix.Resolve(context.Background(), ResolveOptions{Host: "prod-web-01"})
 	if err == nil || !strings.Contains(err.Error(), "both publish host port 8080") {
 		t.Fatalf("want a port conflict error, got: %v", err)
+	}
+	// Both applications are refused on their own; the others still compile.
+	var refused *ProvisioningError
+	if !errors.As(err, &refused) || len(refused.Applications) != 2 || refused.Applications["api"] == nil || refused.Applications["frontend"] == nil {
+		t.Fatalf("want api and frontend refused on their own, got %#v", err)
+	}
+	if len(desired.Applications) != 1 || desired.Applications[0].Name != "worker" {
+		t.Fatalf("want worker alone in the desired state, got %+v", desired.Applications)
 	}
 }
 
