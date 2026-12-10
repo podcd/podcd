@@ -431,9 +431,9 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
 				// application stays stopped until an apply succeeds.
-				err = fmt.Errorf("%w\nthe previous version ran under an older unit name and stays stopped until an apply succeeds", err)
+				err = fmt.Errorf("%w\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds", err)
 			case retiring:
-				err = fmt.Errorf("%w\nthe previous version's files are back; its unit under an older name may still run", err)
+				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
 			default:
 				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
 			}

@@ -451,7 +451,7 @@ func TestARetiredUnitIsReportedStopped(t *testing.T) {
 	for step, fail := range map[string]map[string][]int{"the start": {"start-fails": {1}}, "the manifest": {"commit": {1}}} {
 		m := &systemdModel{fail: fail, calls: map[string]int{}}
 		old, err := applyOverLegacy(t, false, m)
-		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version ran under an older unit name and stays stopped until an apply succeeds") {
+		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds") {
 			t.Errorf("%s failing: want the retired unit reported, got %v", step, err)
 		}
 		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
@@ -466,7 +466,7 @@ func TestARefusedRetireIsNotReportedStopped(t *testing.T) {
 	for refused, extra := range map[int][]string{2: nil, 3: {"podcd-zz-api.kube"}} {
 		m := &systemdModel{fail: map[string][]int{"stop-refused": {refused}}, calls: map[string]int{}}
 		old, err := applyOverLegacy(t, false, m, extra...)
-		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's files are back; its unit under an older name may still run") {
+		if err == nil || !strings.HasSuffix(err.Error(), "\na unit of the previous version under an older name could not be stopped and removed: it may still run") {
 			t.Errorf("stop %d refused: want the refused retire reported, got %v", refused, err)
 		}
 		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
