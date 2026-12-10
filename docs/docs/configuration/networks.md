@@ -99,7 +99,7 @@ The rendered `.network` unit is compared with the one on disk, as for pods:
 - the unit is right but podman has no such network, or the service is not active -> **restart**: run the service again
 - a managed network no pod on this host names any more -> **delete**: stop the service, remove the unit, `podman network rm`
 
-Order within a reconcile: application deletes, network deletes, network creates and updates, then application restarts, updates and creates; an application on a recreated network is restarted before its own update too. A network an update moves an application off, or the version an interrupted update puts back joins, is deleted after that update (after any update whose unit file is gone, its containers left), and not at all in a pass where an update rolled back. A network whose subnet another network of the pass takes is deleted first all the same: its pods stop until their update.
+Order within a reconcile: application deletes, network deletes, network creates and updates, then application restarts, updates and creates; an application on a recreated network is restarted before its own update too, and one Git dropped while pruning is off is restarted as well. A network an update moves an application off, or the version an interrupted update puts back joins, is deleted after that update (after any update whose unit file is gone, its containers left), and not at all in a pass where an update rolled back. A network whose subnet another network of the pass takes is deleted first all the same: its pods stop until their update.
 
 ### Changing a network
 

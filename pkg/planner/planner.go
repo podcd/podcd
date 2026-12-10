@@ -101,6 +101,12 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		if seen[name] || opts.Protected[name] || !actual.Apps[name].Managed {
 			continue // ours and still wanted, or not ours at all
 		}
+		cur := actual.Apps[name]
+		if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); !opts.Prune && len(nets) > 0 &&
+			(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) {
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "no longer declared in Git, but pruning is disabled; network " + strings.Join(nets, ", ") + " is recreated"})
+			continue
+		}
 		if !opts.Prune {
 			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "no longer declared in Git, but pruning is disabled"})
 			continue

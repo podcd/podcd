@@ -41,8 +41,6 @@ var mxKnown = []mxKnownBug{
 		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"a network recreate stops a refused (conflicting) app, and podcd never restarts it",
 		func(c mxCell) bool { return c.host == "conflict" && c.net == "subnet" }, `foreign or conflicting|api ran before the pass and is down`},
-	{"a network recreate stops an app Git dropped with prune: false, and podcd never restarts it",
-		func(c mxCell) bool { return c.git == "delete-keep" && c.net == "subnet" }, `api ran before the pass and is down`},
 	{"a network recreate with no runnable version on disk (empty manifest; podman: containers whose unit is gone) leaves its pods down",
 		func(c mxCell) bool { return c.net == "subnet" && (c.host == "unit-gone" || c.host == "manifest-empty") },
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
