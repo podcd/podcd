@@ -58,7 +58,7 @@ func TestADroppedAppIsLeftAlone(t *testing.T) {
 				r.pass("reconcile")
 			}
 
-			if variant == "unit-and-labels-gone" { // a container like any other: seen on front, held for it
+			if strings.HasPrefix(variant, "unit-") { // no unit says what it joins: its container is seen on front
 				held = `network "front" is held: it must be recreated, but container "api" is attached and podcd does not manage it; remove it from the network to continue`
 			}
 			if api.ctr == nil || api.ctr.state != "running" || len(r.violations) > 0 {

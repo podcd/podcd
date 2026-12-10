@@ -309,14 +309,15 @@ func TestASubnetIsHandedOverOnlyByANetworkNothingIsOn(t *testing.T) {
 		attached []string
 		want     string
 	}{
-		"nothing on it":  {},
-		"managed":        {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
-		"recovering":     {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", PreviousUnit: on}, want: `"api" uses it`},
-		"foreign":        {app: model.ActualApp{Name: "api", UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
-		"only labelled":  {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}, want: `"api" uses it`},
-		"a container":    {attached: []string{"stray"}, want: `container "stray" is attached`},
-		"both":           {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, attached: []string{"stray"}, want: `"api" uses it and container "stray" is attached`},
-		"on another one": {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: []byte("Network=podcd-back.network\n")}},
+		"nothing on it":       {},
+		"managed":             {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"recovering":          {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", PreviousUnit: on}, want: `"api" uses it`},
+		"foreign":             {app: model.ActualApp{Name: "api", UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"only labelled":       {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}, attached: []string{"c"}, want: `container "c" is attached`},
+		"labelled, not on it": {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}},
+		"a container":         {attached: []string{"stray"}, want: `container "stray" is attached`},
+		"both":                {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, attached: []string{"stray"}, want: `"api" uses it and container "stray" is attached`},
+		"on another one":      {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: []byte("Network=podcd-back.network\n")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			network.Attached = tc.attached

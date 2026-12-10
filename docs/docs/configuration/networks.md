@@ -99,7 +99,7 @@ The rendered `.network` unit is compared with the one on disk, as for pods:
 - the unit is right but podman has no such network, or the service is not active -> **restart**: run the service again
 - a managed network no pod on this host names any more -> **delete**: stop the service, remove the unit, `podman network rm`
 
-Order within a reconcile: application deletes, network deletes, network creates and updates, then application restarts, updates and creates; an application on a recreated network is restarted before its own update too. A network an update moves an application off, or the version an interrupted update puts back joins, is deleted after that update (after any update whose unit file is gone, its containers left), and not at all in a pass where an update rolled back.
+Order within a reconcile: application deletes, network deletes, network creates and updates, then application restarts, updates and creates; an application on a recreated network is restarted before its own update too. A network an update moves an application off, or the version an interrupted update puts back joins, is deleted after that update, and not at all in a pass where an update rolled back.
 
 ### Changing a network
 
@@ -155,7 +155,7 @@ spec:
 
 ## What podcd will not touch
 
-A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is, nothing on it stopped, while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, extraneous with pruning off (once an interrupted update of it is put back), or only labelled, whose networks are unknown and count as all. The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it. `podcd plan` shows such a network as `held: <why>`.
+A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is, nothing on it stopped, while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, or extraneous with pruning off (once an interrupted update of it is put back). The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it. `podcd plan` shows such a network as `held: <why>`.
 
 A network with a container on it that no application of this config owns (no unit, no podcd label, or another agent's) is held as well, before anything is stopped: `container "x" is attached and podcd does not manage it; remove it from the network to continue`. `podcd status` lists the container beside the network. Limits: a container that shares another's network namespace (`network_mode: container:X`) is not seen, and goes down with X; one attached after the pass inspected the host is not seen either.
 

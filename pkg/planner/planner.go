@@ -278,14 +278,12 @@ func OnDiskSubnet(unit []byte) string {
 }
 
 // UsedBy reports whether the on-disk unit of one of these applications, or the one an interrupted update of it
-// puts back, names this network.
+// puts back, names this network. An application without a unit names none: Inspect lists its containers on a
+// network as attached.
 func UsedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
 	ref := "Network=" + renderer.NetworkFileName(network)
 	for app := range apps {
 		cur := actual.Apps[app]
-		if cur.UnitFile == "" && len(cur.Containers) > 0 {
-			return true // unit file gone, containers left: their networks are unknown
-		}
 		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true

@@ -95,7 +95,7 @@ func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
 	rt.apps["old"] = model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
-	rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true}
+	rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true, Attached: []string{"old"}}
 
 	named, err := e.Remove(context.Background(), []string{"old"}, false)
 	if err != nil {
