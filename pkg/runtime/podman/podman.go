@@ -148,7 +148,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		if prev, ok := state.Apps[name]; ok {
 			// One file's header names an app another file is named after; don't guess which systemd picked.
-			return state, fmt.Errorf("application %q has two unit files: %s and %s; remove one", name, prev.UnitFile, path)
+			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			state.Apps[name] = prev
+			continue
 		}
 		cur := model.ActualApp{
 			Name:         name,

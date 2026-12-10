@@ -131,7 +131,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				name = m.App
 			}
 			if prev, ok := state.Apps[name]; ok {
-				return state, fmt.Errorf("application %q has two unit files: %s and %s; remove one", name, prev.UnitFile, path)
+				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				state.Apps[name] = prev
+				continue
 			}
 			cur := model.ActualApp{
 				Name:         name,
@@ -164,7 +166,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				name = m.Network
 			}
 			if prev, ok := state.Networks[name]; ok {
-				return state, fmt.Errorf("network %q has two unit files: %s and %s; remove one", name, prev.UnitFile, path)
+				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				state.Networks[name] = prev
+				continue
 			}
 			state.Networks[name] = model.ActualNetwork{
 				Name:         name,

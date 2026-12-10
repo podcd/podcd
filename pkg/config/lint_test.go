@@ -59,17 +59,25 @@ apiVersion: gitops.podcd.io/v1
 kind: Host
 metadata: {name: vm-2}
 spec: {applications: [web, api, missing]}
+---
+apiVersion: gitops.podcd.io/v1
+kind: Host
+metadata: {name: vm-3}
+spec: {applications: [web, api]}
 `,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var vm1, vm2 []string
+	var vm1, vm2, vm3 []string
 	for _, f := range findings {
-		if f.Host == "vm-1" {
+		switch f.Host {
+		case "vm-1":
 			vm1 = append(vm1, f.Err)
-		} else {
+		case "vm-2":
 			vm2 = append(vm2, f.Err)
+		default:
+			vm3 = append(vm3, f.Err)
 		}
 	}
 	if len(vm1) != 0 {
@@ -78,6 +86,10 @@ spec: {applications: [web, api, missing]}
 	joined := strings.Join(vm2, "\n")
 	if len(vm2) != 2 || !strings.Contains(joined, `"missing"`) || !strings.Contains(joined, "both publish host port 8080") {
 		t.Errorf("vm-2 should have exactly the undefined reference and the port clash, got %v", vm2)
+	}
+	// A clash alone refuses both applications: one finding each.
+	if len(vm3) != 2 || !strings.HasPrefix(vm3[0], `application "api": `) || !strings.HasPrefix(vm3[1], `application "web": `) {
+		t.Errorf("vm-3 should have one port clash finding per application, got %q", vm3)
 	}
 }
 

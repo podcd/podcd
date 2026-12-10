@@ -62,6 +62,26 @@ func TestPlanOnAFreshHostCreatesEverything(t *testing.T) {
 	}
 }
 
+// Two unit files for one application: status still shows the host, names the conflict, and fails.
+func TestStatusShowsAUnitFileConflictAndFails(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", "[]")
+	h.then("podman.ps", psRunning("api"))
+	h.reply("systemctl.show", "Id=podcd-api.service\nActiveState=active\nSubState=running\nLoadState=loaded\n")
+	if out, code := run(t, "reconcile"); code != 0 {
+		t.Fatal(out)
+	}
+	if err := os.Link(filepath.Join(h.unitDir(), "podcd-api.kube"), filepath.Join(h.unitDir(), "podcd-api-old.kube")); err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{"status": "(two unit files: ", "status -o json": `"conflict": "two unit files: `} {
+		out, code := run(t, strings.Fields(args)...)
+		if code == 0 || !strings.Contains(out, want) || !strings.Contains(out, `application "api" has two unit files`) {
+			t.Errorf("%s: want %q in the output, the error and a failure, got %d:\n%s", args, want, code, out)
+		}
+	}
+}
+
 func TestReconcileAppliesThenReportsHealthThenIsIdle(t *testing.T) {
 	h := newFakeHost(t, hostWith("api"))
 	h.reply("podman.ps", "[]")

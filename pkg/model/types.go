@@ -311,6 +311,9 @@ type ActualApp struct {
 
 	// Containers excludes infra; lets the planner see one that died inside an active unit.
 	Containers []ContainerStatus `json:"containers,omitempty"`
+
+	// Conflict says why the application is refused on its own, e.g. two unit files name it; empty when none.
+	Conflict string `json:"conflict,omitempty"`
 }
 
 // ContainerStatus is what the runtime reports about one container.
@@ -347,6 +350,9 @@ type ActualNetwork struct {
 
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`
+
+	// Conflict says why the network is left alone, e.g. two unit files name it; empty when none.
+	Conflict string `json:"conflict,omitempty"`
 
 	// Exists reports whether podman has a network of this name right now.
 	Exists bool `json:"exists"`

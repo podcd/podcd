@@ -139,7 +139,7 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	// Managed networks no longer needed, unless a protected application still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || usedByProtected(name, actual, opts.Protected) {
+		if seen[name] || !cur.Managed || cur.Conflict != "" || usedByProtected(name, actual, opts.Protected) {
 			continue
 		}
 		if !opts.Prune {
