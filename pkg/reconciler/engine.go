@@ -240,9 +240,10 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 
 // refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
-// pruned. A network Git changes, so that it would be recreated, is left as it is while a refused application uses
-// it, and every application of Git on it is refused too, until the refused one leaves: a recreate would stop it. So
-// is a network of Git that needs the subnet of a network a refused application keeps.
+// pruned. A network Git changes, so that it would be recreated, is left as it is while a refused or foreign
+// application uses it, and every application of Git on it is refused too, until that one leaves: a recreate would stop
+// it. So is a network of Git that needs the subnet of a network such an application keeps. A foreign application is
+// protected: no network it uses is removed.
 func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, protected map[string]bool, err error) (map[string]bool, error) {
 	refused := map[string]error{}
 	for name, a := range actual.Apps {
@@ -268,10 +269,11 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			refused[name] = errors.Join(why, errors.New("recovery pending: ownership conflict; the interrupted update's previous version goes back once it clears"))
 		}
 	}
+	// The refused and foreign applications on the host that use a network. One podcd manages is not foreign, in Git or not.
 	users := func(network string) string {
 		var names []string
-		for _, name := range slices.Sorted(maps.Keys(refused)) {
-			if planner.UsedBy(network, actual, map[string]bool{name: true}) {
+		for _, name := range actual.Names() {
+			if (refused[name] != nil || !actual.Apps[name].Managed) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
 				names = append(names, name)
 			}
 		}
@@ -291,13 +293,13 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			switch {
 			case held[n.Name]:
 				continue
-			case cur.UnitFile != "" && rerr == nil && cur.UnitFileHash != model.HashBytes(u.Content) && planner.UsedBy(n.Name, actual, refused):
-				why = fmt.Sprintf("network %q must be recreated, but refused application %s uses it", n.Name, users(n.Name))
+			case cur.UnitFile != "" && rerr == nil && cur.UnitFileHash != model.HashBytes(u.Content) && users(n.Name) != "":
+				why = fmt.Sprintf("network %q must be recreated, but refused or foreign application %s uses it", n.Name, users(n.Name))
 			default:
-				// A network Git dropped stays while a refused application uses it, and keeps its subnet.
+				// A network Git dropped stays while a refused or foreign application uses it, and keeps its subnet.
 				for _, m := range actual.NetworkNames() {
-					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && planner.UsedBy(m, actual, refused) {
-						why = fmt.Sprintf("network %q needs subnet %s, but network %q keeps it while refused application %s uses it", n.Name, n.Subnet, m, users(m))
+					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && users(m) != "" {
+						why = fmt.Sprintf("network %q needs subnet %s, but network %q keeps it while refused or foreign application %s uses it", n.Name, n.Subnet, m, users(m))
 						break
 					}
 				}
@@ -307,11 +309,19 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 			held[n.Name] = true
 			for _, app := range desired.Applications {
-				if refused[app.Name] == nil && slices.Contains(app.Networks, n.Name) {
-					refused[app.Name] = fmt.Errorf("%s; waiting until it leaves", why)
-					changed = true
+				if slices.Contains(app.Networks, n.Name) {
+					changed = changed || refused[app.Name] == nil
+					refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("%s; waiting until it leaves", why))
 				}
 			}
+		}
+	}
+	for name, a := range actual.Apps {
+		if !a.Managed && refused[name] == nil {
+			if protected == nil {
+				protected = map[string]bool{}
+			}
+			protected[name] = true
 		}
 	}
 	if len(refused) == 0 {

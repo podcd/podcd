@@ -20,6 +20,7 @@ import (
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/secrets"
 	"github.com/podcd/podcd/pkg/state"
@@ -65,7 +66,7 @@ var (
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
-		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad"}
+		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
 	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
@@ -247,6 +248,7 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
 	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad"}, c.host):
 	case c.host == "foreign" && c.net != "none" && c.net != "subnet": // the whole plan is refused, whatever else changes
+	case c.host == "foreign-on-net" && c.git != "none" && c.git != "update":
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
 		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict"}, c.host)):
@@ -336,6 +338,13 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		h.nets["front"].foreign, h.nets["front"].unit = true, []byte("[Network]\nNetworkName=front\n")
 	case "conflict":
 		install(v1, true)
+	case "foreign-on-net": // and a hand-made unit Git does not declare, on front
+		install(v1, true)
+		legacy := &mxApp{foreign: true, unit: []byte("[Kube]\nYaml=/srv/legacy.yaml\nNetwork=" + renderer.NetworkFileName("front") + "\n"), manifest: []byte("kind: Pod\n")}
+		h.apps["legacy"] = legacy
+		if err := h.start("legacy", legacy.unit, legacy.manifest); err != nil {
+			t.Fatal(err)
+		}
 	case "foreign": // a hand-made unit of that name, on none of podcd's networks
 		a := install(v1, true)
 		a.unit, a.ctr.nets = []byte("[Kube]\nYaml=/srv/api.yaml\n"), nil
@@ -609,6 +618,15 @@ func (r *mxRun) checkEnd() {
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
+	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net"
+	if strings.Contains(r.lastErr, "waiting until it leaves") && !untouchable {
+		r.violate("inv1: a network waits for a refused or foreign app, but there is none: %s", firstLine(r.lastErr))
+	}
+	for _, n := range r.desired.Networks {
+		if got := r.h.nets[n.Name]; (got == nil || !got.exists || got.subnet != n.Subnet) && !strings.Contains(r.lastErr, fmt.Sprintf("network %q", n.Name)) {
+			r.violate("inv1: network %s does not run Git's version, and the error does not say why: %s", n.Name, firstLine(r.lastErr))
+		}
+	}
 	recs := r.records()
 	for _, name := range []string{"api", "cache", "web"} {
 		_, wanted := r.target(name)
@@ -622,6 +640,7 @@ func (r *mxRun) checkEnd() {
 		case recs[name].Attempts > r.c.limit:
 		case name == "api" && slices.Contains(mxRefused, r.c.host) &&
 			(strings.Contains(r.lastErr, "two unit files") || strings.Contains(r.lastErr, "not managed by podcd")):
+		case untouchable && regexp.MustCompile(`application "` + name + `": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
 		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
 			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
 		case name == "api" && r.settled && strings.Contains(r.lastErr, "injected"):
