@@ -237,8 +237,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 	return desired, offline, revisions, protected, failed
 }
 
-// refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict, and
-// every application that joins a network whose unit files do; the others reconcile. Nothing refused is pruned.
+// refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
+// podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
+// pruned.
 func refuseConflicts(desired *model.DesiredState, actual model.ActualState, protected map[string]bool, err error) (map[string]bool, error) {
 	refused := map[string]error{}
 	for name, a := range actual.Apps {
@@ -247,9 +248,14 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 		}
 	}
 	for _, app := range desired.Applications {
+		if a, ok := actual.Apps[app.Name]; ok && !a.Managed {
+			refused[app.Name] = errors.Join(refused[app.Name], foreignUnit(a.UnitFile))
+		}
 		for _, n := range app.Networks {
 			if c := actual.Networks[n].Conflict; c != "" {
 				refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("network %q: %s", n, c))
+			} else if net, ok := actual.Networks[n]; ok && !net.Managed {
+				refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("network %q: %w", n, foreignUnit(net.UnitFile)))
 			}
 		}
 	}
@@ -264,7 +270,10 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 		failed.Applications[app] = errors.Join(failed.Applications[app], why) // keep a secret or policy refusal
 	}
 	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
-	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool { return actual.Networks[n.Name].Conflict != "" })
+	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool {
+		cur, ok := actual.Networks[n.Name]
+		return cur.Conflict != "" || ok && !cur.Managed
+	})
 	if protected == nil {
 		protected = map[string]bool{}
 	}
@@ -272,6 +281,10 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 		protected[app] = true
 	}
 	return protected, failed
+}
+
+func foreignUnit(path string) error {
+	return fmt.Errorf("unit %s exists but is not managed by podcd; remove it by hand or restore its podcd header before reconciling", path)
 }
 
 // Plan returns what would change, changing nothing.

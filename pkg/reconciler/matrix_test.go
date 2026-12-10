@@ -54,8 +54,6 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool { return c.rt == "docker" && (c.host == "crash-loop" || c.out == "exits") }, `repeats \[restart api\]`},
 	{"podman: a crash-looping unit caught deactivating between attempts is restarted every pass",
 		func(c mxCell) bool { return c.host == "crash-loop-deactivating" }, `repeats \[restart api\]`},
-	{"an unmanaged unit file for one declared app or network fails the whole plan: no other app updates",
-		func(c mxCell) bool { return c.host == "foreign" || c.host == "foreign-net" }, `not managed by podcd`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",
