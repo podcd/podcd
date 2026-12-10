@@ -155,6 +155,23 @@ func TestUnreachableRemoteFallsBackToTheLocalCommit(t *testing.T) {
 	}
 }
 
+// An interrupted fetch or clone is not an unreachable remote: it reports the interrupt, not ErrOffline.
+func TestAnInterruptedFetchIsNotOffline(t *testing.T) {
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := repo.Sync(ctx); errors.Is(err, ErrOffline) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("an interrupted clone: want the interrupt, not ErrOffline, got %v", err)
+	}
+	if _, err := repo.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Sync(ctx); errors.Is(err, ErrOffline) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("an interrupted fetch: want the interrupt, not ErrOffline, got %v", err)
+	}
+}
+
 func TestUnknownRevisionIsAnError(t *testing.T) {
 	ctx := context.Background()
 	repo := New("infra", newUpstream(t), "no-such-branch", "", t.TempDir())
