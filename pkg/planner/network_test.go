@@ -333,3 +333,14 @@ func TestANetworkWithTheWrongSubnetIsRecreated(t *testing.T) {
 		t.Fatalf("want front recreated, got %+v", p.Actions)
 	}
 }
+
+// The runtime reports a subnet masked: one Git writes with host bits set is the same subnet.
+func TestASubnetWithHostBitsIsTheSameSubnet(t *testing.T) {
+	cur := model.ActualNetwork{Exists: true, Subnets: []string{"10.89.1.0/24", "fd00::/64"}}
+	if SubnetDiffers(cur, model.Network{Subnet: "10.89.1.5/24"}) {
+		t.Fatal("10.89.1.5/24 is 10.89.1.0/24")
+	}
+	if !SubnetDiffers(cur, model.Network{Subnet: "10.89.2.0/24"}) {
+		t.Fatal("10.89.2.0/24 is another subnet")
+	}
+}
