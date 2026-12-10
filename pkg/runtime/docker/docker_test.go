@@ -16,6 +16,7 @@ import (
 	"github.com/podcd/podcd/internal/atomicfile"
 	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 )
 
 type call struct {
@@ -333,7 +334,14 @@ func TestApplyCommitFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			failWrites(r, func(step, path string, _ []byte) bool { return step == "commit" && strings.HasSuffix(path, tc.fails) })
+			failed := false // the new file's commit only; the rollback's own succeeds
+			failWrites(r, func(step, path string, _ []byte) bool {
+				if failed || step != "commit" || !strings.HasSuffix(path, tc.fails) {
+					return false
+				}
+				failed = true
+				return true
+			})
 			if err := r.Apply(context.Background(), next); err == nil || err.Error() != tc.want {
 				t.Fatalf("want %q, got %v", tc.want, err)
 			}
@@ -733,5 +741,64 @@ func TestApplyUsesAPresentNeverImage(t *testing.T) {
 	}
 	if f.has("pull --quiet") || !f.has("up --detach") {
 		t.Fatalf("calls: %+v", f.calls)
+	}
+}
+
+// A failure between the files and compose up, or while putting the old files back.
+func TestApplyWriteFailuresAroundTheRollback(t *testing.T) {
+	old, next := app("web"), appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct {
+		name, want string
+		ups        int
+		fail       func(r *Runtime, u renderer.Unit, path string, data []byte) bool
+	}{
+		{"compose file", "web: writing compose file: no space left on device\nthe previous version runs again", 1,
+			func(r *Runtime, _ renderer.Unit, path string, data []byte) bool {
+				return path == r.composePath("web") && strings.Contains(string(data), "nginx:2")
+			}},
+		{"old record", "\nputting the previous version back: unit: no space left on device", 1,
+			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
+				return strings.HasSuffix(path, ".kube") && string(data) == string(u.Content)
+			}},
+		{"old manifest", "\nputting the previous version back: manifest: no space left on device", 1,
+			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
+				return strings.HasSuffix(path, ".yaml") && string(data) == string(u.Manifest)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				return "", nil
+			})
+			writeRecord(t, r, old, true)
+			u, err := r.rend.Render(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var played []string
+			f.respond = func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				if slices.Contains(args, "up") {
+					compose, _ := os.ReadFile(r.composePath("web"))
+					played = append(played, string(compose))
+					if strings.Contains(string(compose), "nginx:2") {
+						return "", errors.New("new broken")
+					}
+				}
+				return "", nil
+			}
+			failWrites(r, func(step, path string, data []byte) bool { return step == "stage" && tc.fail(r, u, path, data) })
+			err = r.Apply(context.Background(), next)
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if len(played) != tc.ups {
+				t.Fatalf("want %d up, got %q", tc.ups, played)
+			}
+		})
 	}
 }

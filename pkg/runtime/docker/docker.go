@@ -418,10 +418,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 // containers running r.settle later. It plays nothing when a file could not be put back: the pair on disk
 // would be neither version.
 func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte) error {
-	if err := atomicfile.Write(unit.Path, oldUnit, 0o644); err != nil {
+	if err := r.put(unit.Path, oldUnit, 0o644); err != nil {
 		return fmt.Errorf("unit: %w", err)
 	}
-	if err := atomicfile.Write(unit.ManifestPath, oldManifest, 0o600); err != nil {
+	if err := r.put(unit.ManifestPath, oldManifest, 0o600); err != nil {
 		return fmt.Errorf("manifest: %w", err)
 	}
 	if err := r.play(ctx, app, oldManifest); err != nil {
@@ -517,13 +517,23 @@ func (r *Runtime) up(ctx context.Context, app string, data []byte, files []file)
 		}
 	}
 	// The compose file carries resolved secrets: agent user only.
-	if err := atomicfile.Write(r.composePath(app), data, 0o600); err != nil {
+	if err := r.put(r.composePath(app), data, 0o600); err != nil {
 		return fmt.Errorf("%s: writing compose file: %w", app, err)
 	}
 	if _, err := r.composeRun(ctx, app, "up", "--detach", "--force-recreate", "--remove-orphans", "--quiet-pull"); err != nil {
 		return fmt.Errorf("starting %s: %w%s", projectName(app), err, r.diagnose(ctx, app))
 	}
 	return nil
+}
+
+// put writes a file in place through the stage and commit seams.
+func (r *Runtime) put(path string, data []byte, mode os.FileMode) error {
+	s, err := r.stage(path, data, mode)
+	if err != nil {
+		return err
+	}
+	defer s.Discard()
+	return r.commit(s)
 }
 
 // writeFile writes a key's content, or a mount point docker expects to exist.
