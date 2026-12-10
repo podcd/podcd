@@ -190,8 +190,16 @@ func TestRemoveAllAndPruneTakeNetworksWithThem(t *testing.T) {
 		t.Fatalf("a named removal must not touch networks: %v", nets)
 	}
 
-	// Prune sees the orphan network once Git drops the pods on it.
+	// Prune sees the orphan network once Git drops the pods on it, and none of their versions on disk joins it.
 	writeRepo(t, repoDir, oneApp)
+	if _, nets, _, _ := e.PruneCandidates(context.Background()); len(nets) != 0 {
+		t.Fatalf("api's version on disk still joins backend: %v", nets)
+	}
+	off := false
+	e.cfg.Prune = &off
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
 	apps, nets, _, err = e.PruneCandidates(context.Background())
 	if err != nil || strings.Join(apps, ",") != "web" || strings.Join(nets, ",") != "backend" {
 		t.Fatalf("prune candidates: %v %v %v", apps, nets, err)

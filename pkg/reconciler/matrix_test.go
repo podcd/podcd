@@ -42,8 +42,6 @@ var mxKnown = []mxKnownBug{
 	{"unit file gone, containers running: a network they use is removed or recreated first and fails every pass",
 		func(c mxCell) bool { return c.host == "unit-gone" && c.net != "none" && c.net != "add" },
 		`is being used|active endpoints|stopped api.s running version|ran before the pass and is down after it \(apply network front\)`},
-	{"podcd prune removes a network the running version of a degraded app still uses",
-		func(c mxCell) bool { return c.op == "prune" && c.host == "degraded" }, `network front`},
 	{"a conflict keeps the first unit file's content: a network only the second, running file names is removed under it",
 		func(c mxCell) bool {
 			return c.host == "conflict" && c.net != "none" && c.net != "add" && c.net != "subnet"
