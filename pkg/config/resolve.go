@@ -29,12 +29,16 @@ type SecretProvisioner interface {
 // unit files on the host conflict, or the host's pod policy refused it. The other applications can still reconcile.
 type ProvisioningError struct {
 	Applications map[string]error
+	Networks     map[string]error // networks of Git left as they are, each error naming its network
 }
 
 func (e *ProvisioningError) Error() string {
 	var errs []error
 	for _, app := range slices.Sorted(maps.Keys(e.Applications)) {
 		errs = append(errs, fmt.Errorf("application %q: %w", app, e.Applications[app]))
+	}
+	for _, n := range slices.Sorted(maps.Keys(e.Networks)) {
+		errs = append(errs, e.Networks[n])
 	}
 	return errors.Join(errs...).Error()
 }

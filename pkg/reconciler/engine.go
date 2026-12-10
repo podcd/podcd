@@ -286,7 +286,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 	for _, n := range desired.Networks {
 		wanted[n.Name] = true
 	}
-	held := map[string]bool{}
+	held := map[string]error{} // why a network Git changes is left as it is
 	for changed := true; changed; {
 		changed = false
 		for _, n := range desired.Networks {
@@ -294,7 +294,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			u, rerr := rend.RenderNetwork(n)
 			var why string
 			switch {
-			case held[n.Name]:
+			case held[n.Name] != nil:
 				continue
 			case cur.UnitFile != "" && rerr == nil && cur.UnitFileHash != model.HashBytes(u.Content) && users(n.Name) != "":
 				why = fmt.Sprintf("network %q must be recreated, but refused or foreign application %s uses it", n.Name, users(n.Name))
@@ -310,11 +310,11 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			if why == "" {
 				continue
 			}
-			held[n.Name] = true
+			held[n.Name] = fmt.Errorf("%s; waiting until it leaves", why)
 			for _, app := range desired.Applications {
 				if slices.Contains(app.Networks, n.Name) {
 					changed = changed || refused[app.Name] == nil
-					refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("%s; waiting until it leaves", why))
+					refused[app.Name] = errors.Join(refused[app.Name], held[n.Name])
 				}
 			}
 		}
@@ -333,7 +333,9 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			protected[name] = true
 		}
 	}
-	if len(refused) == 0 {
+	// Held even when no application of Git is left on it: it says why on its own.
+	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool { return held[n.Name] != nil })
+	if len(refused) == 0 && len(held) == 0 {
 		return protected, err
 	}
 	var failed *config.ProvisioningError
@@ -343,10 +345,14 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 	for app, why := range refused {
 		failed.Applications[app] = errors.Join(failed.Applications[app], why) // keep a secret or policy refusal
 	}
+	if len(held) > 0 && failed.Networks == nil {
+		failed.Networks = map[string]error{}
+	}
+	maps.Copy(failed.Networks, held)
 	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
 	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool {
 		cur, ok := actual.Networks[n.Name]
-		return cur.Conflict != "" || ok && !cur.Managed || held[n.Name]
+		return cur.Conflict != "" || ok && !cur.Managed
 	})
 	if protected == nil {
 		protected = map[string]bool{}

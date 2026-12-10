@@ -2,10 +2,12 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
@@ -278,5 +280,27 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
 		!strings.Contains(err.Error(), "recovery pending: ownership conflict") {
 		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)
+	}
+}
+
+// A held network whose applications of Git were all refused already stays as it is, and says why on its own.
+func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	before, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := model.ActualState{
+		Apps: map[string]model.ActualApp{"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube",
+			UnitContent: []byte("Network=" + renderer.NetworkFileName("front") + "\n")}},
+		Networks: map[string]model.ActualNetwork{"front": {Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+			UnitFileHash: model.HashBytes(before.Content), UnitContent: before.Content, Exists: true}},
+	}
+	desired := model.DesiredState{Networks: []model.Network{{Name: "front", Subnet: "10.89.5.0/24"}}} // api refused by the pod policy
+	policy := &config.ProvisioningError{Applications: map[string]error{"api": errors.New("refused by the pod policy")}}
+	_, err = refuseConflicts(&desired, actual, rend, true, map[string]bool{"api": true}, policy)
+	if len(desired.Networks) != 0 || !errors.As(err, new(*config.ProvisioningError)) ||
+		!strings.Contains(fmt.Sprint(err), `network "front" must be recreated, but refused or foreign application legacy uses it; waiting until it leaves`) {
+		t.Errorf("want front held with its reason, api still refused; got networks %v, error %v", desired.Networks, err)
 	}
 }
