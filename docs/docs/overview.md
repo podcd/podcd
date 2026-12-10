@@ -24,6 +24,8 @@ Per application of the `Host`, desired against actual:
 | unchanged, unit not active | restart |
 | on the host, no longer in Git | delete if `prune` is on (default), else nothing |
 
+"On the host" means a unit file in this agent's `unitDir`, or labelled containers whose manifest this agent still has. Other agents of the same user label their containers the same way, so podcd's label alone does not make an application this agent's to delete.
+
 [Networks](configuration/networks.md) are compared the same way. Deletes run before creates, so a renamed application frees its host port first.
 
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.

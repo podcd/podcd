@@ -65,22 +65,19 @@ func TestInspectReadsNetworkUnitsAndPodmanTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(st.NetworkNames(), ","); got != "backend,foreign,orphan" {
-		t.Fatalf("want the managed unit, the foreign unit and the labelled orphan, got %s", got)
+	if got := strings.Join(st.NetworkNames(), ","); got != "backend,foreign" {
+		t.Fatalf("want the managed unit and the foreign unit, got %s", got)
 	}
 	b := st.Networks["backend"]
 	if !b.Managed || b.Exists || b.UnitState != model.UnitInactive || b.UnitName != "podcd-backend-network.service" {
 		t.Fatalf("backend: %+v", b)
 	}
-	if o := st.Networks["orphan"]; !o.Managed || !o.Exists || o.UnitFile != "" || o.UnitState != model.UnitMissing {
-		t.Fatalf("a labelled network with no unit is ours and missing its unit: %+v", o)
-	}
 	if st.Networks["foreign"].Managed {
 		t.Fatal("a .network unit without podcd's header must not be claimed")
 	}
-	for _, not := range []string{"podman", "byhand"} {
+	for _, not := range []string{"podman", "byhand", "orphan"} {
 		if _, ok := st.Networks[not]; ok {
-			t.Errorf("%q is neither ours by unit nor by label and must not appear", not)
+			t.Errorf("%q has no unit here and must not appear, labelled or not (another agent's)", not)
 		}
 	}
 }
