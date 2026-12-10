@@ -9,12 +9,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +40,29 @@ type fakeVault struct {
 	// noDefaultPolicy: tokens may not look themselves up, as with token_no_default_policy.
 	noDefaultPolicy bool
 	revokeDelay     time.Duration // how long revoke-self takes to answer
+	// revoked are AppRole tokens Vault no longer knows; granted makes secret/demo/denied readable.
+	mu      sync.Mutex
+	revoked map[string]bool
+	granted bool
+}
+
+// approleToken is the token the nth login hands out.
+func approleToken(n int32) string { return fmt.Sprintf("approle-token-%d", n) }
+
+// valid reports whether Vault knows the token.
+func (f *fakeVault) valid(tok string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return tok == f.token || strings.HasPrefix(tok, "approle-token-") && !f.revoked[tok]
+}
+
+// revokeAll forgets every AppRole token handed out so far, as an expiry or an operator would.
+func (f *fakeVault) revokeAll() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for n := int32(1); n <= f.logins.Load(); n++ {
+		f.revoked[approleToken(n)] = true
+	}
 }
 
 func (f *fakeVault) serve(t *testing.T) string {
@@ -50,27 +75,33 @@ func (f *fakeVault) serve(t *testing.T) string {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		f.logins.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": "approle-token", "lease_duration": 3600}})
+		n := f.logins.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": approleToken(n), "lease_duration": 3600}})
 	})
 	mux.HandleFunc("GET /v1/auth/token/lookup-self", func(w http.ResponseWriter, r *http.Request) {
-		if tok := r.Header.Get("X-Vault-Token"); f.noDefaultPolicy || tok != f.token && tok != "approle-token" {
+		if f.noDefaultPolicy || !f.valid(r.Header.Get("X-Vault-Token")) {
 			w.WriteHeader(http.StatusForbidden)
 		}
 	})
 	mux.HandleFunc("POST /v1/auth/token/revoke-self", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(f.revokeDelay)
+		f.mu.Lock()
+		f.revoked[r.Header.Get("X-Vault-Token")] = true
+		f.mu.Unlock()
 		f.revokes.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/", func(w http.ResponseWriter, r *http.Request) {
 		f.lastNS = r.Header.Get("X-Vault-Namespace")
-		if tok := r.Header.Get("X-Vault-Token"); tok != f.token && tok != "approle-token" {
+		if !f.valid(r.Header.Get("X-Vault-Token")) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		path := strings.Replace(strings.TrimPrefix(r.URL.Path, "/v1/"), "/data/", "/", 1)
-		if path == "secret/demo/denied" { // a valid token whose policy does not cover the path
+		f.mu.Lock()
+		granted := f.granted
+		f.mu.Unlock()
+		if path == "secret/demo/denied" && !granted { // a valid token whose policy does not cover the path
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -89,9 +120,10 @@ func (f *fakeVault) serve(t *testing.T) string {
 
 func newFakeVault(t *testing.T) (*fakeVault, string) {
 	f := &fakeVault{token: "root-token", roleID: "rid", secretID: "sid", data: map[string]map[string]any{
-		"secret/demo/db":  {"username": "app", "password": "hunter2", "port": 5432},
-		"secret/demo/tls": {"certificate": "CERT", "private_key": "KEY"},
-	}}
+		"secret/demo/db":     {"username": "app", "password": "hunter2", "port": 5432},
+		"secret/demo/tls":    {"certificate": "CERT", "private_key": "KEY"},
+		"secret/demo/denied": {"p": "v"},
+	}, revoked: map[string]bool{}}
 	return f, f.serve(t)
 }
 
@@ -533,5 +565,85 @@ func TestParseKVPairs(t *testing.T) {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
+	}
+}
+
+// A path refused once is checked again: a token revoked underneath is replaced even while the path is still
+// refused, and a path that became readable leaves the refused set, so a later refusal is checked too.
+func TestARefusedPathDoesNotHideARevokedToken(t *testing.T) {
+	f, url := newFakeVault(t)
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	stores := newStoreCache()
+	fetcher, err := stores.fetcher("by-approle", ix.SecretStores["by-approle"].Spec.Provider, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	read := func() error {
+		fetcher.(*vaultSecretFetcher).forgetReads()
+		_, err := fetcher.fetch(ctx, "secret/demo/denied", "p")
+		return err
+	}
+	if err := read(); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("want the refusal, got %v", err)
+	}
+	f.revokeAll()
+	if err := read(); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("want the refusal again, got %v", err)
+	}
+	if got := f.logins.Load(); got != 2 {
+		t.Errorf("a token revoked while its path stayed refused: want a new login, got %d logins", got)
+	}
+
+	f.mu.Lock()
+	f.granted = true
+	f.mu.Unlock()
+	if err := read(); err != nil {
+		t.Fatalf("a granted path: %v", err)
+	}
+	f.mu.Lock()
+	f.granted = false
+	f.mu.Unlock()
+	f.revokeAll()
+	if err := read(); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("want the refusal, got %v", err)
+	}
+	if got := f.logins.Load(); got != 3 {
+		t.Errorf("a path refused, granted, then refused under a revoked token: want a new login, got %d logins", got)
+	}
+}
+
+// A token that may not look itself up remembers a refused path; once the path is readable it is forgotten,
+// so a refusal after a revocation leads to a new login again.
+func TestAGrantedPathLeavesTheRefusedSet(t *testing.T) {
+	f, url := newFakeVault(t)
+	f.noDefaultPolicy = true
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	stores := newStoreCache()
+	fetcher, err := stores.fetcher("by-approle", ix.SecretStores["by-approle"].Spec.Provider, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() error {
+		fetcher.(*vaultSecretFetcher).forgetReads()
+		_, err := fetcher.fetch(context.Background(), "secret/demo/denied", "p")
+		return err
+	}
+	setGranted := func(g bool) {
+		f.mu.Lock()
+		f.granted = g
+		f.mu.Unlock()
+	}
+	_ = read() // refused; without lookup-self it costs one more login, then the path is remembered
+	setGranted(true)
+	if err := read(); err != nil {
+		t.Fatalf("a granted path: %v", err)
+	}
+	setGranted(false)
+	f.revokeAll()
+	before := f.logins.Load()
+	_ = read()
+	if got := f.logins.Load(); got != before+1 {
+		t.Errorf("a refusal after the path was readable: want a new login, got %d more", got-before)
 	}
 }

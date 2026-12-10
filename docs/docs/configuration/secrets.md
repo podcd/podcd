@@ -212,7 +212,7 @@ spec:
         key: secret/prod/db     # all fields become Secret keys
 ```
 
-The agent logs in once per SecretStore on first use, again when its token expires or Vault no longer knows it or when the store's `provider` or its `caCert` file changes, and keeps the login across reconciles. A 403 for a path the role may not read keeps the token: the agent asks Vault whether the token is still valid (`auth/token/lookup-self`, allowed by the `default` policy), and a token without that policy is replaced once and the refused path remembered for the new token. A login the agent drops, because the store changed or left Git or the agent stops, is revoked; a token given with `tokenSecretRef` is never revoked. Within one reconcile it reads each path once, so many keys from one path cost one round trip; every reconcile reads afresh, so a value rotated in Vault reaches the next one.
+The agent logs in once per SecretStore on first use, again when its token expires or Vault no longer knows it or when the store's `provider` or its `caCert` file changes, and keeps the login across reconciles. A 403 for a path the role may not read keeps the token: the agent asks Vault whether the token is still valid (`auth/token/lookup-self`, allowed by the `default` policy), and a token without that policy is replaced once and the refused path remembered for the new token until a read of it succeeds. A login the agent drops, because the store changed or left Git or the agent stops, is revoked; a token given with `tokenSecretRef` is never revoked. Within one reconcile it reads each path once, so many keys from one path cost one round trip; every reconcile reads afresh, so a value rotated in Vault reaches the next one.
 
 ---
 

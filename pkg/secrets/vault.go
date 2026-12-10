@@ -75,9 +75,13 @@ type VaultProvider struct {
 	token       string
 	tokenExpiry time.Time
 	cache       map[string]cacheEntry
-	// refused holds the paths the current token was refused on, so a policy refusal costs one check, not a
-	// login every time. Reset with the token.
+	// refused holds the paths the current token was refused on while it could not look itself up, so such a
+	// refusal costs one login, not a login every time. A path leaves it when a read of it succeeds; it is
+	// reset with the token.
 	refused map[string]bool
+	// canLookup is set once the current token has looked itself up: its refusals are told apart from a
+	// revoked token by asking again, every time. Reset with the token.
+	canLookup bool
 }
 
 type cacheEntry struct {
@@ -208,7 +212,7 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 
 	data, status, err := v.readOnce(ctx, ref)
-	if status == http.StatusForbidden && !v.refused[cacheKey] && !v.tokenValid(ctx) {
+	if status == http.StatusForbidden && (v.canLookup || !v.refused[cacheKey]) && !v.tokenValid(ctx) {
 		// The token expired or was revoked underneath us: log in again, once. A 403 for a token that is
 		// still valid is a policy refusal; logging in again would only add a token. A token that may not
 		// look itself up (no default policy) cannot tell, so a refusal it meets again after a fresh login
@@ -218,6 +222,8 @@ func (v *VaultProvider) read(ctx context.Context, ref VaultRef) (map[string]stri
 	}
 	if status == http.StatusForbidden {
 		v.refused[cacheKey] = true
+	} else if err == nil {
+		delete(v.refused, cacheKey)
 	}
 	if err != nil {
 		return nil, err
@@ -239,7 +245,11 @@ func (v *VaultProvider) tokenValid(ctx context.Context) bool {
 		return false
 	}
 	_, status, err := v.do(ctx, http.MethodGet, v.opts.Address+"/v1/auth/token/lookup-self", nil)
-	return err == nil && status == http.StatusOK
+	if err == nil && status == http.StatusOK {
+		v.canLookup = true
+		return true
+	}
+	return false
 }
 
 // readOnce performs one authenticated read. The caller holds the mutex.
@@ -306,7 +316,7 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 			return fmt.Errorf("vault: token: %w", err)
 		}
 		if t != v.token {
-			v.refused = map[string]bool{}
+			v.refused, v.canLookup = map[string]bool{}, false
 		}
 		v.token, v.tokenExpiry = t, time.Time{}
 		return nil
@@ -340,7 +350,7 @@ func (v *VaultProvider) ensureToken(ctx context.Context) error {
 	}
 	v.token = login.Auth.ClientToken
 	v.tokenExpiry = time.Time{}
-	v.refused = map[string]bool{}
+	v.refused, v.canLookup = map[string]bool{}, false
 	if login.Auth.LeaseDuration > 0 {
 		// Renew a little early rather than racing the expiry.
 		ttl := time.Duration(login.Auth.LeaseDuration) * time.Second
