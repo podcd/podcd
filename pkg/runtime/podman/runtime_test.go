@@ -536,8 +536,8 @@ func TestRemoveStopsCleansAndTakesThePodDown(t *testing.T) {
 	}
 	want := []string{
 		"systemctl --user stop podcd-api.service",
+		"podman pod rm --force --ignore --time 10 api",
 		"systemctl --user daemon-reload",
-		"podman pod rm --force --time 10 api",
 	}
 	var got []string
 	for _, c := range f.calls {
@@ -545,6 +545,26 @@ func TestRemoveStopsCleansAndTakesThePodDown(t *testing.T) {
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("want %v\n got %v", want, got)
+	}
+}
+
+// A pod that cannot be removed fails the remove and keeps the unit: the application stays podcd's, the next remove
+// tries again, and no labelled container is left without a unit.
+func TestRemoveKeepsTheUnitWhileThePodIsNotGone(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if bin == "podman" && args[0] == "pod" {
+			return "", errors.New("Error: container state improper")
+		}
+		return "", nil
+	})
+	u := writeUnit(t, r, app("api"), true)
+	if err := r.Remove(context.Background(), "api"); err == nil || !strings.Contains(err.Error(), "removing pod api") {
+		t.Fatalf("want the failed pod removal reported, got %v", err)
+	}
+	for _, p := range []string{u.Path, u.ManifestPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s should still be there: %v", p, err)
+		}
 	}
 }
 

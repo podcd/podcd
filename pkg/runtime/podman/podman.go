@@ -794,7 +794,8 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 	return note, nil
 }
 
-// Remove stops an application and deletes its unit and manifest. Volumes (data) are kept.
+// Remove stops an application and deletes its unit and manifest. Volumes (data) are kept. The unit stays until the
+// pod is gone: a remove that fails is tried again, and no container is left behind without a unit.
 func (r *Runtime) Remove(ctx context.Context, app string) error {
 	// Match by header as Inspect does, so older file names are removed too.
 	files := r.unitFilesFor(app)
@@ -808,7 +809,16 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 		if content, err := os.ReadFile(path); err == nil && yamlPathOf(content) != "" {
 			_ = atomicfile.Sweep(yamlPathOf(content))
 		}
-		if err := r.stopUnitFile(ctx, path); err != nil {
+		if err := r.stopService(ctx, path); err != nil {
+			return err
+		}
+	}
+	// Quadlet normally plays the pod down on stop; force it in case that was interrupted.
+	if _, err := r.podmanRun(ctx, "pod", "rm", "--force", "--ignore", "--time", "10", app); err != nil {
+		return fmt.Errorf("removing pod %s: %w", app, err)
+	}
+	for _, path := range files {
+		if err := removeUnitFile(path); err != nil {
 			return err
 		}
 	}
@@ -819,12 +829,7 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 		_ = removeIfExists(marker + ".bad")
 	}
 	_ = atomicfile.Sweep(r.markerPath(app))
-	if err := r.daemonReload(ctx); err != nil {
-		return err
-	}
-	// Quadlet normally plays the pod down on stop; force it in case that was interrupted.
-	_, _ = r.podmanRun(ctx, "pod", "rm", "--force", "--time", "10", app)
-	return nil
+	return r.daemonReload(ctx)
 }
 
 // unitFilesFor returns unit files named after app or naming it in their header.
@@ -856,10 +861,23 @@ func (r *Runtime) unitFilesFor(app string) []string {
 
 // stopUnitFile stops a unit's service and deletes the unit and its manifest.
 func (r *Runtime) stopUnitFile(ctx context.Context, path string) error {
+	if err := r.stopService(ctx, path); err != nil {
+		return err
+	}
+	return removeUnitFile(path)
+}
+
+// stopService stops the service of a unit file.
+func (r *Runtime) stopService(ctx context.Context, path string) error {
 	service := renderer.ServiceNameOfFile(filepath.Base(path))
 	if _, err := r.systemctlRun(ctx, "stop", service); err != nil && !unitUnknown(err) {
 		return fmt.Errorf("stopping %s: %w", service, err)
 	}
+	return nil
+}
+
+// removeUnitFile deletes a unit and its manifest.
+func removeUnitFile(path string) error {
 	if content, err := os.ReadFile(path); err == nil {
 		_ = removeIfExists(yamlPathOf(content))
 	}
