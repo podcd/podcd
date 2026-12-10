@@ -65,11 +65,11 @@ podcd_repository_offline{repository="infra"} 0
 # TYPE podcd_application_healthy gauge
 podcd_application_healthy{application="api"} 1
 podcd_application_healthy{application="web"} 0
-# HELP podcd_application_out_of_sync 1 if the last update failed and the previous version runs again.
+# HELP podcd_application_out_of_sync 1 while the application does not run Git's version, for that reason: rolled_back (its update failed, the previous version runs again).
 # TYPE podcd_application_out_of_sync gauge
-podcd_application_out_of_sync{application="api"} 1
-podcd_application_out_of_sync{application="fresh"} 0
-podcd_application_out_of_sync{application="web"} 1
+podcd_application_out_of_sync{application="api",reason="rolled_back"} 1
+podcd_application_out_of_sync{application="fresh",reason="rolled_back"} 0
+podcd_application_out_of_sync{application="web",reason="rolled_back"} 1
 # HELP podcd_application_degraded 1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.
 # TYPE podcd_application_degraded gauge
 podcd_application_degraded{application="api"} 0
@@ -105,6 +105,24 @@ func TestMetricsStayBehindWhileAnApplicationIsOutOfSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	behind("0")
+}
+
+// Each out-of-sync reason is its own series: a record for another reason is 0 for rolled_back.
+func TestOutOfSyncIsLabelledWithItsReason(t *testing.T) {
+	store := state.NewFileStore(filepath.Join(t.TempDir(), "state.json"))
+	e := &Engine{store: store, log: slog.New(slog.DiscardHandler)}
+	if err := store.Save(state.State{Applications: map[string]state.AppRecord{
+		"api": {Name: "api", OutOfSync: &state.OutOfSync{Reason: "conflict"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := e.WriteMetrics(&b, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if line := `podcd_application_out_of_sync{application="api",reason="rolled_back"} 0` + "\n"; !strings.Contains(b.String(), line) {
+		t.Errorf("missing %q in:\n%s", line, b.String())
+	}
 }
 
 // The offline list must reach state.json for the metric to see it.

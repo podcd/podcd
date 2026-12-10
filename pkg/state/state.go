@@ -58,14 +58,22 @@ type AppRecord struct {
 	OutOfSync *OutOfSync `json:"outOfSync,omitempty"`
 }
 
-// OutOfSync is a desired version whose updates were rolled back.
+// OutOfSync is a desired version that does not run, and why.
 type OutOfSync struct {
+	// Reason is one of OutOfSyncReasons.
+	Reason   string `json:"reason"`
 	SpecHash string `json:"specHash"`
 	Revision string `json:"revision,omitempty"`
 	Attempts int    `json:"attempts"`
 	Error    string `json:"error"`
 	At       string `json:"at"`
 }
+
+// ReasonRolledBack: updates to the version failed and were rolled back.
+const ReasonRolledBack = "rolled_back"
+
+// OutOfSyncReasons lists every OutOfSync.Reason, one metric series each.
+var OutOfSyncReasons = []string{ReasonRolledBack}
 
 // RecordRolledBack counts a failed update to app's version and returns the attempts at it so far.
 func (s *State) RecordRolledBack(app model.Application, revision string, cause error, at time.Time) int {
@@ -76,7 +84,7 @@ func (s *State) RecordRolledBack(app model.Application, revision string, cause e
 	rec.Name = app.Name
 	hash := app.SpecHash()
 	if rec.OutOfSync == nil || rec.OutOfSync.SpecHash != hash {
-		rec.OutOfSync = &OutOfSync{SpecHash: hash}
+		rec.OutOfSync = &OutOfSync{Reason: ReasonRolledBack, SpecHash: hash}
 	}
 	rec.OutOfSync.Revision = revision
 	rec.OutOfSync.Attempts++
@@ -167,6 +175,11 @@ func (f *FileStore) Load() (State, error) {
 	}
 	if s.Applications == nil {
 		s.Applications = map[string]AppRecord{}
+	}
+	for _, rec := range s.Applications {
+		if o := rec.OutOfSync; o != nil && o.Reason == "" {
+			o.Reason = ReasonRolledBack // written before reasons existed
+		}
 	}
 	s.Version = Version
 	return s, nil

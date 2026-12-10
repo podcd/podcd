@@ -73,7 +73,7 @@ Agent files, under its user's home:
 | `podcd_repository_behind{repository}` | 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync |
 | `podcd_repository_offline{repository}` | 1 if the last reconcile used the commit on disk because the remote was unreachable |
 | `podcd_application_healthy{application}` | 1 if the application's last health check passed |
-| `podcd_application_out_of_sync{application}` | 1 if the last update failed and the previous version runs again |
+| `podcd_application_out_of_sync{application,reason}` | 1 while the application does not run Git's version, per reason. `rolled_back`: its update failed, the previous version runs again |
 | `podcd_application_degraded{application}` | 1 once that version used up `retryLimit` |
 
 Degraded: retried every `degradedRetryInterval` (default `1h`; `0s`: never, like Argo CD).

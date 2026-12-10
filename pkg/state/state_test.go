@@ -116,8 +116,26 @@ func TestRolledBackAttemptsCountPerVersion(t *testing.T) {
 			t.Errorf("step %d: %d attempts, want %d", i, got, step.want)
 		}
 	}
+	if r := s.Applications["api"].OutOfSync.Reason; r != ReasonRolledBack {
+		t.Errorf("reason %q, want %q", r, ReasonRolledBack)
+	}
 	s.RecordApplied(b, "rev", time.Now())
 	if s.Applications["api"].OutOfSync != nil {
 		t.Error("a successful apply left the record")
+	}
+}
+
+// A record written before reasons existed loads as rolled_back, the only reason then.
+func TestAnOutOfSyncRecordWithoutReasonLoadsAsRolledBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte(`{"applications":{"api":{"name":"api","outOfSync":{"specHash":"x","attempts":2}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewFileStore(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := s.Applications["api"].OutOfSync; o == nil || o.Reason != ReasonRolledBack || o.Attempts != 2 {
+		t.Fatalf("record %+v, want reason %q", o, ReasonRolledBack)
 	}
 }

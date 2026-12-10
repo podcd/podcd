@@ -69,9 +69,12 @@ func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 		}
 	}
 
-	gauge("podcd_application_out_of_sync", "1 if the last update failed and the previous version runs again.")
+	gauge("podcd_application_out_of_sync", "1 while the application does not run Git's version, for that reason: rolled_back (its update failed, the previous version runs again).")
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
-		fmt.Fprintf(&b, "podcd_application_out_of_sync{application=%s} %d\n", label(name), bit(st.Applications[name].OutOfSync != nil))
+		o := st.Applications[name].OutOfSync
+		for _, reason := range state.OutOfSyncReasons {
+			fmt.Fprintf(&b, "podcd_application_out_of_sync{application=%s,reason=%s} %d\n", label(name), label(reason), bit(o != nil && o.Reason == reason))
+		}
 	}
 	gauge("podcd_application_degraded", "1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.")
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {

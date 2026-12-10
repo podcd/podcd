@@ -513,7 +513,7 @@ func TestARolledBackVersionIsRetriedThenDegraded(t *testing.T) {
 			t.Errorf("metrics lack %q:\n%s", wantMetrics, b.String())
 		}
 	}
-	const outOfSync, degraded, inSync = "out_of_sync{application=\"api\"} 1\n", "degraded{application=\"api\"} 1\n", "out_of_sync{application=\"api\"} 0\n"
+	const outOfSync, degraded, inSync = "out_of_sync{application=\"api\",reason=\"rolled_back\"} 1\n", "degraded{application=\"api\"} 1\n", "out_of_sync{application=\"api\",reason=\"rolled_back\"} 0\n"
 	pass(Options{}, 1, 1, "applying api", outOfSync)
 	pass(Options{}, 2, 2, "applying api", degraded) // the retry
 	pass(Options{}, 2, 2, "", degraded)             // skipped, the pass does not fail
