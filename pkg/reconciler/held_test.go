@@ -190,3 +190,60 @@ func TestANetworkNeverTakesTheSubnetOfANetworkInUse(t *testing.T) {
 		})
 	}
 }
+
+// A network recreate under an application that runs with no runnable version on disk, its manifest empty, is held:
+// nothing is stopped. The application's own update goes first, on the network as it is, and clears the hold: the
+// next pass recreates the network. An update that fails leaves the application running and the network held, and the
+// pass error names both.
+func TestANetworkUnderAnAppWithNoRunnableVersionIsHeld(t *testing.T) {
+	fx := newMxFixture(t)
+	why := `it must be recreated, but "api" runs with no runnable version on disk; its update goes first`
+	held := `network "front" is held: ` + why
+	for _, rt := range mxRuntimes {
+		t.Run(rt+"/the update clears it", func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "subnet", host: "manifest-empty", git: "none", out: "ok", limit: 1})
+			h := r.h
+			cache := h.apps["cache"].ctr
+			if !heldInPlan(r, "front", why) {
+				t.Fatal("plan: want front held, with why")
+			}
+			r.pass("reconcile")
+			if len(h.netStops) > 0 || strings.Contains(strings.Join(h.calls, ","), "network front") || h.apps["cache"].ctr != cache ||
+				!r.runsGit("api") || len(h.apps["api"].manifest) == 0 {
+				t.Fatalf("want api updated on front as it is and nothing else on front stopped, got stops %v, calls %v", h.netStops, h.calls)
+			}
+			if !strings.Contains(r.lastErr, held) || !strings.Contains(r.lastErr, `application "cache": `+held) || strings.Contains(r.lastErr, `application "api"`) {
+				t.Fatalf("want front held, cache waiting on it and api not refused, got %s", r.lastErr)
+			}
+			r.pass("reconcile")
+			if r.lastErr != "" || h.nets["front"].subnet != "10.89.5.0/24" || !r.runsGit("api") || !r.runsGit("cache") || len(r.violations) > 0 {
+				t.Fatalf("want front recreated with Git's subnet and its apps running: %s, %v\n%s", r.lastErr, r.violations, strings.Join(r.log, "\n"))
+			}
+		})
+		t.Run(rt+"/an unhealthy update says so beside the hold", func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "subnet", host: "manifest-empty", git: "none", out: "exits", limit: 1})
+			r.pass("reconcile")
+			if len(r.h.netStops) > 0 || !strings.Contains(r.lastErr, "unhealthy") || !strings.Contains(r.lastErr, held) {
+				t.Fatalf("want nothing on front stopped, and the health failure and the hold in the pass error, got stops %v, error %s", r.h.netStops, r.lastErr)
+			}
+		})
+		t.Run(rt+"/a failed update keeps it", func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "subnet", host: "manifest-empty", git: "none", out: "fail-pre", limit: 1})
+			h := r.h
+			api, cache := h.apps["api"].ctr, h.apps["cache"].ctr
+			for pass := range 3 {
+				r.pass("reconcile")
+				if len(h.netStops) > 0 || strings.Contains(strings.Join(h.calls, ","), "network front") || h.apps["api"].ctr != api ||
+					api.state != "running" || h.apps["cache"].ctr != cache || h.nets["front"].subnet != "10.89.1.0/24" {
+					t.Fatalf("pass %d: want front and what runs on it untouched, got stops %v, calls %v", pass, h.netStops, h.calls)
+				}
+				if !strings.Contains(r.lastErr, "applying api: ") || !strings.Contains(r.lastErr, held) {
+					t.Fatalf("pass %d: want the failed update and the hold in the pass error, got %s", pass, r.lastErr)
+				}
+			}
+			if len(r.violations) > 0 || !heldInPlan(r, "front", why) {
+				t.Fatalf("want no violation and front held in the plan: %v\n%s", r.violations, strings.Join(r.log, "\n"))
+			}
+		})
+	}
+}

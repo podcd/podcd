@@ -242,8 +242,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 // refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
 // pruned. A network is held, left as it is, while something podcd may not stop is on it: a refused or foreign
-// application, or a container that is not podcd's. Held: a network Git changes, so that it would be recreated, with
-// every application of Git on it refused too; and, when pruning, a network Git dropped that such a container is
+// application, a container that is not podcd's, or an application that runs with no version on disk to start again.
+// Held: a network Git changes, so that it would be recreated, with every application of Git on it refused too, but
+// one with no runnable version, whose update goes first; and, when pruning, a network Git dropped that such a container is
 // attached to. A network of Git that needs the subnet of a network anything is on is held as well: the network in use
 // stays, with what runs on it. A foreign application is protected:
 // no network it uses is removed. An application Git dropped while pruning is off counts as foreign once any
@@ -275,8 +276,13 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
+	// Podcd's, running, its manifest empty or gone: nothing starts it again after a stop but its own update.
+	unrunnable := func(name string) bool {
+		a := actual.Apps[name]
+		return a.Managed && len(a.Containers) > 0 && len(a.ManifestContent) == 0
+	}
 	// What podcd may not stop on a network, each with its next step: the refused and foreign applications that use it,
-	// and the containers on it that are not podcd's.
+	// the containers on it that are not podcd's, and the applications a stop would leave down.
 	users := func(network string) string {
 		var names, why []string
 		for _, name := range actual.Names() {
@@ -289,6 +295,11 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 		}
 		if c := actual.Networks[network].Attached; len(c) > 0 {
 			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(c, `", "`)))
+		}
+		for _, name := range actual.Names() {
+			if unrunnable(name) && !slices.Contains(names, name) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
+				why = append(why, fmt.Sprintf("%q runs with no runnable version on disk; its update goes first", name))
+			}
 		}
 		return strings.Join(why, "; ")
 	}
@@ -337,7 +348,8 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 				continue
 			}
 			for _, app := range desired.Applications {
-				if slices.Contains(app.Networks, n.Name) {
+				// One with no runnable version is updated on the network as it is: that clears its hold.
+				if slices.Contains(app.Networks, n.Name) && (cur.UnitFile == "" || !unrunnable(app.Name)) {
 					changed = changed || refused[app.Name] == nil
 					refused[app.Name] = errors.Join(refused[app.Name], held[n.Name])
 				}
@@ -526,7 +538,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	applied, retried, applyErr := e.apply(ctx, plan, desired, &st)
 	res.Applied = applied
 	if applyErr != nil {
-		applyErr = errors.Join(retried, applyErr)
+		applyErr = errors.Join(retried, applyErr, resolveErr) // what is refused or held stays in the pass error
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
 		return res, applyErr
 	}
@@ -535,7 +547,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		health, unhealthy := e.checkHealth(ctx, desired, actual, applied, &st)
 		res.Health = health
 		if unhealthy != nil {
-			unhealthy = errors.Join(retried, unhealthy)
+			unhealthy = errors.Join(retried, unhealthy, resolveErr)
 			e.recordFailure(&st, started, offline, desired.Revisions, unhealthy)
 			return res, unhealthy
 		}

@@ -34,11 +34,7 @@ import (
 // mxKnown are the failures on this commit: the cells each one covers and the violations it explains. A cell is
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
-var mxKnown = []mxKnownBug{
-	{"a network recreate with no runnable version on disk (an empty manifest) leaves its pods down",
-		func(c mxCell) bool { return c.net == "subnet" && c.host == "manifest-empty" },
-		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
-}
+var mxKnown = []mxKnownBug{}
 
 type mxKnownBug struct {
 	why   string
@@ -247,7 +243,7 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.out == "restore-failed" && !slices.Contains([]string{"running", "stopped", "unit-gone", "manifest-empty", "degraded-due"}, c.host):
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
 	case c.git == "update" && !slices.Contains([]string{"none", "subnet", "internal"}, c.net): // the network change already updates api
-	case c.net == "internal" && (c.op != "reconcile" || !slices.Contains([]string{"running", "foreign-on-net", "invisible-on-net"}, c.host)): // as subnet, on fewer hosts
+	case c.net == "internal" && (c.op != "reconcile" || !slices.Contains([]string{"running", "manifest-empty", "foreign-on-net", "invisible-on-net"}, c.host)): // as subnet, on fewer hosts
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
 	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "marker-stale"}, c.host):
 	case (c.host == "foreign" || c.host == "foreign-labelled") && c.net != "none" && c.net != "subnet": // api is refused, whatever else changes
