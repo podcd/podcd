@@ -87,13 +87,16 @@ func (r *Repository) Exists() bool {
 }
 
 // Fetch clones or fetches the remote's refs; network failures wrap ErrOffline, an interrupt does not.
+// The checkout is a cache: a broken one, or one of another URL, is cloned again,
+// into a sibling folder swapped in only once the clone succeeded, so a failure never loses the commit on disk.
 func (r *Repository) Fetch(ctx context.Context) error {
 	if !r.Exists() {
 		return r.clone(ctx)
 	}
-	remote, err := r.run(ctx, "config", "--get", "remote.origin.url")
-	if err == nil && strings.TrimSpace(remote) != r.URL {
-		// Remote URL changed. The checkout is just a cache: replace it once the new URL cloned.
+	// --git-dir: a broken .git must fail here, not be skipped for a repository in a parent folder.
+	origin, err := r.run(ctx, "--git-dir="+filepath.Join(r.Dir, ".git"), "config", "--get-regexp", `^remote\.origin\.(url|fetch)$`)
+	if err != nil || !strings.Contains(origin, "remote.origin.fetch ") || !strings.Contains(origin+"\n", "remote.origin.url "+r.URL+"\n") {
+		// Not a repository (a clone killed half-way, a deleted HEAD) or another URL.
 		return r.clone(ctx)
 	}
 	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {

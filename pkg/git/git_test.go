@@ -346,3 +346,40 @@ func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 		t.Fatalf("clone folders left behind: %v", left)
 	}
 }
+
+// #58: a checkout that is not a working repository is cloned again.
+func TestABrokenCheckoutIsClonedAgain(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, dir string){
+		"HEAD deleted": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"clone killed before the fetch line": func(t *testing.T, dir string) {
+			// git clone writes the origin URL before the fetch refspec: a kill between leaves this.
+			url := strings.TrimSpace(run(t, dir, "config", "--get", "remote.origin.url"))
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			run(t, filepath.Dir(dir), "init", "--quiet", dir)
+			run(t, dir, "config", "remote.origin.url", url)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			upstream := newUpstream(t)
+			repo := New("infra", upstream, "main", "", t.TempDir())
+			if _, err := repo.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			breakIt(t, repo.Dir)
+			writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+			run(t, upstream, "commit", "--quiet", "-am", "second")
+			want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+
+			if sha, err := repo.Sync(ctx); err != nil || sha != want {
+				t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", sha, err, want)
+			}
+		})
+	}
+}
