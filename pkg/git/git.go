@@ -24,7 +24,7 @@ var ErrOffline = errors.New("git remote unreachable")
 
 var shaRE = regexp.MustCompile(`^(?i)[0-9a-f]{7,40}$`)
 
-// stallSeconds: an http(s) transfer below 1000 bytes/s for this long is a stalled remote.
+// stallSeconds: a remote that sends nothing for this long, or an http(s) transfer below 1000 bytes/s, has stalled.
 var stallSeconds = 30
 
 // Repository is a local checkout of one remote repository.
@@ -104,10 +104,41 @@ func (r *Repository) Fetch(ctx context.Context) error {
 		// Not a repository (a clone killed half-way, a deleted HEAD) or another URL.
 		return r.clone(ctx)
 	}
-	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {
+	if _, err := r.remote(ctx, r.Dir, "fetch", "--progress", "--prune", "--tags", "--force", "origin"); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, subprocess.ErrStalled) && corrupt(err) {
+			return r.clone(ctx)
+		}
 		return r.fetchErr(ctx, "repository "+r.Name, err)
 	}
 	return nil
+}
+
+// corruptMarkers are git's own messages for objects the checkout cannot read.
+var corruptMarkers = []string{
+	"fatal: bad object ",                 // a ref names an unreadable object
+	") is corrupt",                       // fatal: loose|packed object <sha> (stored in <path>) is corrupt
+	"error: object file ",                // error: object file <path> is empty
+	"did not send all necessary objects", // the checkout lacks objects its refs need
+}
+
+// corrupt reports whether a failed fetch names a broken local object. Only that is worth a clone: a
+// remote error, a dropped link, a timeout or a full disk would fail the clone the same way, every pass.
+func corrupt(err error) bool {
+	msg := err.Error()
+	if strings.Contains(msg, "No space left on device") {
+		return false
+	}
+	for line := range strings.SplitSeq(msg, "\n") {
+		if strings.Contains(line, "remote: ") { // the server's own output
+			continue
+		}
+		for _, m := range corruptMarkers {
+			if strings.Contains(line, m) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fetchErr wraps a failed fetch or clone in ErrOffline, unless the caller cancelled it: an interrupted
@@ -116,8 +147,14 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("%s: interrupted: %w", what, ctx.Err())
 	}
-	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrOffline, what, redacted{err})
 }
+
+// redacted hides an http(s) URL's user and token in an error's text, as git's command line and output carry them.
+type redacted struct{ err error }
+
+func (e redacted) Error() string { return subprocess.RedactURLs(e.err.Error()) }
+func (e redacted) Unwrap() error { return e.err }
 
 // recover undoes what a killed run left: a checkout moved aside mid-swap, a half clone, git lock files.
 // Callers hold the checkout lock, so no other git runs in Dir.
@@ -164,8 +201,8 @@ func (r *Repository) clone(ctx context.Context) error {
 			return err
 		}
 	}
-	args := []string{"clone", "--quiet", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
-	if _, err := r.runIn(ctx, parent, args...); err != nil {
+	args := []string{"clone", "--progress", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
+	if _, err := r.remote(ctx, parent, args...); err != nil {
 		_ = os.RemoveAll(fresh)
 		return r.fetchErr(ctx, "cloning "+r.Name, err)
 	}
@@ -265,12 +302,56 @@ func (r *Repository) ShortLog(ctx context.Context, sha string) string {
 }
 
 func (r *Repository) run(ctx context.Context, args ...string) (string, error) {
-	return r.runIn(ctx, r.Dir, args...)
+	return r.runIn(ctx, r.Dir, r.env(), 0, args...)
 }
 
-func (r *Repository) runIn(ctx context.Context, dir string, args ...string) (string, error) {
+// remote runs a git command that talks to the remote, killed once it prints nothing for the stall time.
+// The low-speed limit misses a remote that never answers (a TLS handshake, git://), so commands that
+// transfer report --progress: a live transfer keeps printing, a silent remote does not.
+func (r *Repository) remote(ctx context.Context, dir string, args ...string) (string, error) {
+	env, stall := r.remoteEnv(ctx, dir)
+	out, err := r.runIn(ctx, dir, env, stall, args...)
+	if errors.Is(err, subprocess.ErrStalled) { // a healthy remote silent for longer shows up as offline
+		err = fmt.Errorf("%w; set GIT_HTTP_LOW_SPEED_TIME or http.lowSpeedTime to wait longer", err)
+	}
+	return out, err
+}
+
+// remoteEnv adds podcd's low-speed limit unless the user set one, in the environment or in gitconfig, and
+// returns the stall time: GIT_HTTP_LOW_SPEED_TIME if set, else the longer of http.lowSpeedTime and 30 s.
+func (r *Repository) remoteEnv(ctx context.Context, dir string) ([]string, time.Duration) {
+	env := r.env()
+	own := os.Getenv("GIT_HTTP_LOW_SPEED_TIME") != "" || os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT") != ""
+	stall := stallSeconds
+	args := []string{"config", "--get-urlmatch", "http", r.URL}
+	if !strings.Contains(r.URL, "://") { // a path or scp-like ssh: no URL to match
+		args = []string{"config", "--get-regexp", `^http\.lowspeed(time|limit)$`}
+	}
+	cfg, _ := r.runIn(ctx, dir, env, 0, args...) // exit 1: none set
+	for line := range strings.Lines(cfg) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch key {
+		case "http.lowspeedtime":
+			own = true
+			if s, err := strconv.Atoi(value); err == nil {
+				stall = max(stall, s)
+			}
+		case "http.lowspeedlimit":
+			own = true
+		}
+	}
+	if s, err := strconv.Atoi(os.Getenv("GIT_HTTP_LOW_SPEED_TIME")); err == nil && s > 0 {
+		stall = s
+	}
+	if !own { // an http(s) transfer that slows to a trickle fails in about 30 s, not at the end of Timeout
+		env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
+	}
+	return env, time.Duration(stall) * time.Second
+}
+
+func (r *Repository) runIn(ctx context.Context, dir string, env []string, stall time.Duration, args ...string) (string, error) {
 	return subprocess.Run(ctx, subprocess.Command{
-		Bin: "git", Args: args, Dir: dir, Env: r.env(), Timeout: cmp.Or(r.Timeout, 5*time.Minute),
+		Bin: "git", Args: args, Dir: dir, Env: env, Timeout: cmp.Or(r.Timeout, 5*time.Minute), Stall: stall,
 	})
 }
 
@@ -301,10 +382,6 @@ func (r *Repository) env() []string {
 		"LC_ALL=C",
 	)
 
-	// A remote that accepts and then stops answering fails in about 30 s, not at the end of Timeout.
-	if os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT") == "" && os.Getenv("GIT_HTTP_LOW_SPEED_TIME") == "" {
-		env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
-	}
 	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2"
 	if r.Auth.SSHKeyPath != "" {
 		ssh += " -o IdentitiesOnly=yes -i " + shellQuote(r.Auth.SSHKeyPath)

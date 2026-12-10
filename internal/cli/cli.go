@@ -159,14 +159,17 @@ func withEngineArgs(f *configFlags, body func(context.Context, *environment, *co
 	}
 }
 
-// interruptContext is canceled by the first SIGINT or SIGTERM. A second one gets the default action and ends
-// the process, so a slow shutdown (an apply putting the previous version back, logins being revoked) can be
-// cut short.
+// interruptContext is canceled by the first SIGINT, SIGTERM or SIGHUP. A second one gets the default action and
+// ends the process, so a slow shutdown (an apply putting the previous version back, logins being revoked) can be
+// cut short. SIGHUP: a closed terminal must also end git, which runs in its own process group.
 func interruptContext() (context.Context, context.CancelFunc) {
 	sigs := []os.Signal{syscall.SIGTERM}
-	// Started with SIGINT ignored (a background job of a script, nohup), it stays ignored: Notify would undo that.
-	if !signal.Ignored(os.Interrupt) {
-		sigs = append(sigs, os.Interrupt)
+	// Started with SIGINT or SIGHUP ignored (a background job of a script, nohup), it stays ignored: Notify would
+	// undo that.
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			sigs = append(sigs, sig)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	context.AfterFunc(ctx, stop)

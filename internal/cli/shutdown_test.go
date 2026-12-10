@@ -97,6 +97,42 @@ func TestASecondInterruptEndsTheProcess(t *testing.T) {
 	}
 }
 
+// A closed terminal (SIGHUP) cancels the command like an interrupt.
+func TestAHangupCancels(t *testing.T) {
+	if os.Getenv("PODCD_TEST_INTERRUPT_CHILD") == "hangup" {
+		ctx, stop := interruptContext()
+		defer stop()
+		fmt.Println("ready")
+		<-ctx.Done()
+		fmt.Println("cancelled")
+		os.Exit(0)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGHUP to send")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAHangupCancels$") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "PODCD_TEST_INTERRUPT_CHILD=hangup")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(stdout)
+	var seen []string
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
+		seen = append(seen, line)
+		if line == "ready" {
+			_ = cmd.Process.Signal(syscall.SIGHUP)
+		}
+	}
+	if err := cmd.Wait(); err != nil || !slices.Contains(seen, "cancelled") {
+		t.Fatalf("want the command cancelled, got %v, output %q", err, seen)
+	}
+}
+
 // A process started with SIGINT ignored keeps ignoring it.
 func TestAnIgnoredInterruptStaysIgnored(t *testing.T) {
 	if os.Getenv("PODCD_TEST_INTERRUPT_CHILD") == "ignored" {

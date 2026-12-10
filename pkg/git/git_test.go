@@ -1,15 +1,20 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/podcd/podcd/internal/subprocess"
 )
 
 // newUpstream creates a real local repository to clone from. A file:// remote
@@ -365,6 +370,119 @@ func TestABrokenCheckoutRecovers(t *testing.T) {
 	}
 }
 
+// A checkout with corrupt objects fails its fetch while the remote answers: it is cloned again, not offline.
+func TestACorruptCheckoutIsClonedAgain(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	// file://: a clone of its own objects, never hard links to upstream's.
+	repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := filepath.Glob(filepath.Join(repo.Dir, ".git", "objects", "pack", "*.pack"))
+	if len(packs) != 1 {
+		t.Fatalf("want one pack, got %v", packs)
+	}
+	pack, err := os.ReadFile(packs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(pack[20:], "corrupt corrupt corrupt")
+	if err := os.Chmod(packs[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, packs[0], string(pack))
+
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	if sha, err := repo.Sync(ctx); err != nil || sha != want {
+		t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", sha, err, want)
+	}
+}
+
+// A corrupt loose object is cloned again too.
+func TestACorruptLooseObjectIsClonedAgain(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	sha, err := repo.Sync(ctx) // a small fetch leaves loose objects
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := filepath.Join(repo.Dir, ".git", "objects", sha[:2], sha[2:])
+	if err := os.Chmod(loose, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, loose, "corrupt")
+
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "three\n")
+	run(t, upstream, "commit", "--quiet", "-am", "third")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	if got, err := repo.Sync(ctx); err != nil || got != want {
+		t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", got, err, want)
+	}
+}
+
+// A fetch that fails on the remote's side or runs out of time is offline, never a full clone, even while
+// the remote still answers.
+func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
+	for name, uploadPack := range map[string]string{
+		"the remote hangs up": `GIT_PROTOCOL= exec git upload-pack --advertise-refs`, // lists refs, sends no pack
+		"timeout":             `sleep 5; exec git upload-pack`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("sh"); err != nil {
+				t.Skip("no sh")
+			}
+			ctx := context.Background()
+			upstream := newUpstream(t)
+			repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+			sha, err := repo.Sync(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// git runs it through sh with the repository's path appended; a clone would not keep it.
+			run(t, repo.Dir, "config", "remote.origin.uploadpack", uploadPack)
+			repo.Timeout = 2 * time.Second
+			writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+			run(t, upstream, "commit", "--quiet", "-am", "second")
+
+			if got, err := repo.Sync(ctx); !errors.Is(err, ErrOffline) || got != sha {
+				t.Fatalf("Sync() = %s, %v; want offline on %s", got, err, sha)
+			}
+			if out := run(t, repo.Dir, "config", "remote.origin.uploadpack"); strings.TrimSpace(out) != uploadPack {
+				t.Fatalf("the checkout was cloned again")
+			}
+		})
+	}
+}
+
+// A token in the URL never reaches an error, from the clone's command line or from git's own output.
+func TestATokenInTheURLStaysOutOfErrors(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close() // nothing listens: the clone fails at once
+	for _, userinfo := range []string{"s3cret", "user:s3cret"} {
+		repo := New("infra", "http://"+userinfo+"@"+addr+"/infra.git", "main", "", t.TempDir())
+		_, err := repo.Sync(context.Background())
+		if !errors.Is(err, ErrOffline) || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "http://***@"+addr) {
+			t.Fatalf("want offline with the URL redacted, got %v", err)
+		}
+	}
+}
+
 // #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
 func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	ctx := context.Background()
@@ -392,7 +510,8 @@ func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	}
 }
 
-// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout.
+// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout:
+// over http, during a TLS handshake, and over git://, for a clone and for a fetch.
 func TestAStalledRemoteFailsFast(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -401,7 +520,7 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ln.Close() }()
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		var held []net.Conn // hold each connection open, say nothing
 		for {
@@ -415,18 +534,43 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 			held = append(held, c)
 		}
 	}()
-	defer func(s int) { stallSeconds = s }(stallSeconds)
+	t.Cleanup(func(s int) func() { return func() { stallSeconds = s } }(stallSeconds))
 	stallSeconds = 2
+	ownLimits(t)
 
-	repo := New("infra", "http://"+ln.Addr().String()+"/infra.git", "main", "", t.TempDir())
-	repo.Timeout = 40 * time.Second
-	start := time.Now()
-	_, err = repo.Sync(context.Background())
-	if !errors.Is(err, ErrOffline) {
-		t.Fatalf("a stalled remote is offline, got %v", err)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Fatalf("a stalled remote took %s to fail", took)
+	for _, scheme := range []string{"http", "https", "git"} {
+		url := scheme + "://" + ln.Addr().String() + "/infra.git"
+		for _, fetch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s fetch=%v", scheme, fetch), func(t *testing.T) {
+				t.Parallel()
+				repo := New("infra", url, "main", "", t.TempDir())
+				repo.Timeout = 40 * time.Second
+				var sha string
+				if fetch { // a checkout whose remote goes silent
+					repo.URL = newUpstream(t)
+					var err error
+					if sha, err = repo.Sync(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					run(t, repo.Dir, "remote", "set-url", "origin", url)
+					repo.URL = url
+				}
+				start := time.Now()
+				got, err := repo.Sync(context.Background())
+				if !errors.Is(err, ErrOffline) || got != sha {
+					t.Fatalf("a stalled remote is offline and keeps the commit %q, got %q, %v", sha, got, err)
+				}
+				// Over http, curl's own low-speed limit may fire first, with its own message.
+				stalled := errors.Is(err, subprocess.ErrStalled)
+				hint := "no output for 2s; set GIT_HTTP_LOW_SPEED_TIME or http.lowSpeedTime to wait longer"
+				if (scheme == "git" && !stalled) || (stalled && !strings.Contains(err.Error(), hint)) {
+					t.Fatalf("a stall must name its time and how to wait longer, got %v", err)
+				}
+				if took := time.Since(start); took > 20*time.Second {
+					t.Fatalf("a stalled remote took %s to fail", took)
+				}
+			})
+		}
 	}
 }
 
@@ -475,9 +619,55 @@ func TestRevisionFormsThatStillResolve(t *testing.T) {
 
 // A user's own stall limits win over podcd's.
 func TestStallLimitsKeepTheUsersOwn(t *testing.T) {
-	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "600")
-	env := strings.Join(New("infra", "https://example.com/r.git", "main", "", t.TempDir()).env(), "\n")
-	if strings.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000") || strings.Count(env, "GIT_HTTP_LOW_SPEED_TIME=") != 1 {
-		t.Fatalf("podcd overrode the user's stall limits:\n%s", env)
+	ctx := context.Background()
+	ownLimits(t)
+	upstream := newUpstream(t)
+	for _, scheme := range []string{"", "file://"} { // a path and a URL read gitconfig differently
+		repo := New("infra", scheme+upstream, "main", "", t.TempDir())
+		if _, err := repo.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(cmp.Or(scheme, "path"), func(t *testing.T) { stallLimitCases(t, repo) })
 	}
+}
+
+func stallLimitCases(t *testing.T, repo *Repository) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, key, value string
+		env              string
+		override         bool
+		stall            time.Duration
+	}{
+		{name: "none", override: true, stall: 30 * time.Second},
+		{name: "longer http.lowSpeedTime", key: "http.lowSpeedTime", value: "600", stall: 600 * time.Second},
+		{name: "shorter http.lowSpeedTime", key: "http.lowSpeedTime", value: "5", stall: 30 * time.Second},
+		{name: "http.lowSpeedLimit", key: "http.lowSpeedLimit", value: "10", stall: 30 * time.Second},
+		{name: "GIT_HTTP_LOW_SPEED_TIME", env: "600", stall: 600 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.key != "" {
+				run(t, repo.Dir, "config", c.key, c.value)
+				t.Cleanup(func() { run(t, repo.Dir, "config", "--unset", c.key) })
+			}
+			if c.env != "" {
+				t.Setenv("GIT_HTTP_LOW_SPEED_TIME", c.env)
+			}
+			env, stall := repo.remoteEnv(ctx, repo.Dir)
+			if got := slices.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000"); got != c.override || stall != c.stall {
+				t.Fatalf("podcd's limit set: %v, stall %s; want %v, %s", got, stall, c.override, c.stall)
+			}
+		})
+	}
+}
+
+// ownLimits clears the low-speed limits a developer or CI may have set, in the environment or in gitconfig.
+func ownLimits(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GIT_HTTP_LOW_SPEED_TIME", "GIT_HTTP_LOW_SPEED_LIMIT"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
