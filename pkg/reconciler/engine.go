@@ -243,8 +243,17 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 // pruned. A network Git changes, so that it would be recreated, is left as it is while a refused or foreign
 // application uses it, and every application of Git on it is refused too, until that one leaves: a recreate would stop
 // it. So is a network of Git that needs the subnet of a network such an application keeps. A foreign application is
-// protected: no network it uses is removed.
-func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, protected map[string]bool, err error) (map[string]bool, error) {
+// protected: no network it uses is removed. An application Git dropped while pruning is off counts as foreign once
+// any interrupted update of it is put back.
+func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, prune bool, protected map[string]bool, err error) (map[string]bool, error) {
+	inGit := map[string]bool{}
+	for _, app := range desired.Applications {
+		inGit[app.Name] = true
+	}
+	foreign := func(name string) bool {
+		a := actual.Apps[name]
+		return !a.Managed || !prune && !inGit[name] && !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate)
+	}
 	refused := map[string]error{}
 	for name, a := range actual.Apps {
 		if a.Conflict != "" {
@@ -263,11 +272,11 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
-	// The refused and foreign applications on the host that use a network. One podcd manages is not foreign, in Git or not.
+	// The refused and foreign applications on the host that use a network.
 	users := func(network string) string {
 		var names []string
 		for _, name := range actual.Names() {
-			if (refused[name] != nil || !actual.Apps[name].Managed) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
+			if (refused[name] != nil || foreign(name)) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
 				names = append(names, name)
 			}
 		}
@@ -371,7 +380,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, protected, resolveErr)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(nil), protected, resolveErr)
 	res.Desired = desired
 
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
@@ -421,7 +430,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, protected, resolveErr)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(opts.Prune), protected, resolveErr)
 	res.Desired = desired
 
 	clearOutOfSync(&st, desired, actual, protected, e.rend)

@@ -274,7 +274,7 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 		Applications: []model.Application{{Name: "api", Networks: []string{"front"}}},
 		Networks:     []model.Network{{Name: "front", Subnet: "10.89.5.0/24"}},
 	}
-	_, err = refuseConflicts(&desired, actual, rend, nil, nil)
+	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
 		!strings.Contains(err.Error(), "recovery pending: ownership conflict") {
 		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)

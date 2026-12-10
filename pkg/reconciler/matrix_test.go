@@ -489,16 +489,16 @@ func (r *mxRun) checkHost() {
 	}
 }
 
-// inv7: the recovery of an interrupted update of an app Git dropped (prune: false) is done once: afterwards podcd
-// neither restarts, updates nor probes it.
+// inv7: an app Git dropped (prune: false) is podcd's only for the recovery of its interrupted update, done once:
+// otherwise podcd neither restarts, updates nor probes it.
 func (r *mxRun) checkDropped(marked bool) {
 	if _, wanted := r.target("api"); wanted {
 		return
 	}
-	if r.recovered {
+	if r.recovered || r.c.git == "delete-keep" && !marked {
 		for _, call := range append(slices.Clone(r.h.calls), r.h.probed...) {
 			if call == "api" || strings.HasSuffix(call, " api") || strings.Contains(call, " api ") {
-				r.violate("inv7: api, no longer in Git, is touched after its interrupted update was put back: %s", call)
+				r.violate("inv7: api, no longer in Git, is touched after its interrupted update was put back, or without one: %s", call)
 			}
 		}
 	}
@@ -618,7 +618,7 @@ func (r *mxRun) checkEnd() {
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
-	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net"
+	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net" || r.c.git == "delete-keep" // api dropped, unpruned: foreign
 	if strings.Contains(r.lastErr, "waiting until it leaves") && !untouchable {
 		r.violate("inv1: a network waits for a refused or foreign app, but there is none: %s", firstLine(r.lastErr))
 	}
