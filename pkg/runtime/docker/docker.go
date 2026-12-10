@@ -66,6 +66,9 @@ type Runtime struct {
 
 	// exec runs one process: the seam a test replaces with recorded output.
 	exec func(context.Context, subprocess.Command) (string, error)
+	// stage and commit write an application's files; tests replace them to fail a step.
+	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
+	commit func(*atomicfile.Staged) error
 }
 
 // New returns a Docker runtime keeping its records under opts.UnitDir.
@@ -77,6 +80,8 @@ func New(opts Options) *Runtime {
 		timeout:    cmp.Or(opts.Timeout, 5*time.Minute),
 		rend:       &renderer.Renderer{UnitDir: opts.UnitDir, KubeDir: opts.KubeDir},
 		exec:       subprocess.Run,
+		stage:      atomicfile.Stage,
+		commit:     (*atomicfile.Staged).Commit,
 	}
 }
 
@@ -352,12 +357,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err != nil {
 		return err
 	}
-	newManifest, err := atomicfile.Stage(unit.ManifestPath, unit.Manifest, 0o600)
+	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
 	if err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
 	defer newManifest.Discard()
-	newUnit, err := atomicfile.Stage(unit.Path, unit.Content, 0o644)
+	newUnit, err := r.stage(unit.Path, unit.Content, 0o644)
 	if err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
@@ -374,6 +379,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 
 	oldManifest, manifestErr := os.ReadFile(unit.ManifestPath)
 	oldUnit, unitErr := os.ReadFile(unit.Path)
+	// A manifest that could not be put in place changed nothing.
+	if err := r.commit(newManifest); err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
 	// Without the record there is no previous version: a removal, or a first install, was cut short.
 	if manifestErr == nil && unitErr == nil {
 		defer func() {
@@ -388,10 +397,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			}
 		}()
 	}
-	if err := newManifest.Commit(); err != nil {
-		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
-	}
-	if err := newUnit.Commit(); err != nil {
+	if err := r.commit(newUnit); err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
 	return r.up(ctx, app.Name, data, files)

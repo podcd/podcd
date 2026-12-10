@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podcd/podcd/internal/atomicfile"
 	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/model"
 )
@@ -271,6 +272,56 @@ func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
 	}
 	fileIs(t, u.Path, u.Content)
 	fileIs(t, u.ManifestPath, u.Manifest)
+}
+
+// failWrites makes the runtime's staged writes fail where fail says so; step is "stage" or "commit".
+func failWrites(r *Runtime, fail func(step, path string, data []byte) bool) {
+	type staged struct {
+		path string
+		data []byte
+	}
+	seen := map[*atomicfile.Staged]staged{}
+	r.stage = func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error) {
+		if fail("stage", path, data) {
+			return nil, errors.New("no space left on device")
+		}
+		s, err := atomicfile.Stage(path, data, mode)
+		seen[s] = staged{path, data}
+		return s, err
+	}
+	r.commit = func(s *atomicfile.Staged) error {
+		if fail("commit", seen[s].path, seen[s].data) {
+			return errors.New("rename: input/output error")
+		}
+		return s.Commit()
+	}
+}
+
+// A manifest that cannot be put in place changes nothing; a record that cannot follow it puts the old pair back.
+func TestApplyCommitFailures(t *testing.T) {
+	next := appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct{ name, fails, want string }{
+		{"manifest", ".yaml", "writing manifest for web: rename: input/output error"},
+		{"record", ".kube", "writing unit for web: rename: input/output error\nthe previous version runs again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, nil)
+			writeRecord(t, r, app("web"), true)
+			u, err := r.rend.Render(app("web"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failWrites(r, func(step, path string, _ []byte) bool { return step == "commit" && strings.HasSuffix(path, tc.fails) })
+			if err := r.Apply(context.Background(), next); err == nil || err.Error() != tc.want {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			fileIs(t, u.Path, u.Content)
+			fileIs(t, u.ManifestPath, u.Manifest)
+			if tc.name == "manifest" && f.has("compose") {
+				t.Fatalf("nothing changed, nothing is brought up: %+v", f.calls)
+			}
+		})
+	}
 }
 
 // What fails before the first file is put in place leaves the old version alone: no up, files as they were.
