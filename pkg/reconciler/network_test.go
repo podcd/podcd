@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
@@ -250,5 +251,32 @@ func TestAConflictingNetworkRefusesItsApplicationsOnly(t *testing.T) {
 	}
 	if strings.Join(rt.applied, ",") != "web" || len(rt.networksApplied)+len(rt.networksRemoved) != 0 {
 		t.Fatalf("applied %v, networks applied %v removed %v: want web only", rt.applied, rt.networksApplied, rt.networksRemoved)
+	}
+}
+
+// An update cut short of an application refused only because its network is held says its recovery is pending.
+func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	before, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	actual := model.ActualState{
+		Apps: map[string]model.ActualApp{
+			"api":    {Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", UnitContent: on},
+			"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}, // not podcd's, not in Git
+		},
+		Networks: map[string]model.ActualNetwork{"front": {Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+			UnitFileHash: model.HashBytes(before.Content), UnitContent: before.Content, Exists: true}},
+	}
+	desired := model.DesiredState{
+		Applications: []model.Application{{Name: "api", Networks: []string{"front"}}},
+		Networks:     []model.Network{{Name: "front", Subnet: "10.89.5.0/24"}},
+	}
+	_, err = refuseConflicts(&desired, actual, rend, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
+		!strings.Contains(err.Error(), "recovery pending: ownership conflict") {
+		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)
 	}
 }

@@ -263,12 +263,6 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
-	// Untouched, its marker kept: the interrupted update's previous version goes back once the conflict clears.
-	for name, why := range refused {
-		if strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate) {
-			refused[name] = errors.Join(why, errors.New("recovery pending: ownership conflict; the interrupted update's previous version goes back once it clears"))
-		}
-	}
 	// The refused and foreign applications on the host that use a network. One podcd manages is not foreign, in Git or not.
 	users := func(network string) string {
 		var names []string
@@ -314,6 +308,12 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 					refused[app.Name] = errors.Join(refused[app.Name], fmt.Errorf("%s; waiting until it leaves", why))
 				}
 			}
+		}
+	}
+	// Untouched, its marker kept: the interrupted update's previous version goes back once the conflict clears.
+	for name, why := range refused {
+		if strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate) {
+			refused[name] = errors.Join(why, errors.New("recovery pending: ownership conflict; the interrupted update's previous version goes back once it clears"))
 		}
 	}
 	for name, a := range actual.Apps {
