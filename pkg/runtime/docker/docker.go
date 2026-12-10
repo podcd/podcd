@@ -178,9 +178,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 	}
 
-	// Labelled containers without a record (removal cut short) are ours only while this agent's manifest for
-	// them is on disk. podcd's label is the same for every agent on the daemon: another agent's application is
-	// left alone, since removing it would stop someone else's application.
+	// Labelled containers are ours with or without a record.
 	containers, err := r.listContainers(ctx, "")
 	if err != nil {
 		return state, err
@@ -188,9 +186,6 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	for app, all := range containers {
 		cur, ok := state.Apps[app]
 		if !ok {
-			if _, err := os.Stat(r.rend.ManifestPath(app)); err != nil {
-				continue
-			}
 			cur = model.ActualApp{Name: app, Managed: true, UnitName: projectName(app), UnitState: model.UnitMissing}
 		}
 		cur.UnitState, cur.SubState = unitStateOf(all)
@@ -209,10 +204,13 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	if err != nil {
 		return state, err
 	}
-	for name := range existing {
+	for name, ours := range existing {
 		cur, ok := state.Networks[name]
 		if !ok {
-			continue // no record here: docker's own, a hand-made one, or another agent's, label or not
+			if !ours {
+				continue
+			}
+			cur = model.ActualNetwork{Name: name, Managed: true, UnitState: model.UnitMissing}
 		}
 		cur.Exists = true
 		cur.UnitState = model.UnitActive

@@ -254,16 +254,8 @@ func TestInspectReadsUnitsContainersAndSystemdTogether(t *testing.T) {
 	}
 }
 
-// A labelled container without a unit is this agent's only while its manifest is: the label is the same for
-// every agent of the user, so another agent's application must not be stopped or removed.
 func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	r, f := newRuntime(t, nil)
-	if err := os.MkdirAll(filepath.Dir(r.rend.ManifestPath("demo-app")), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(r.rend.ManifestPath("demo-app"), []byte("kind: Pod\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	f.respond = func(bin string, args []string) (string, error) {
 		if bin == "podman" {
 			return psJSON, nil
@@ -275,11 +267,11 @@ func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := st.Apps["demo-app"]; !a.Managed || a.UnitState != model.UnitMissing {
-		t.Fatalf("demo-app: a labelled container with no unit but this agent's manifest is ours to clean up: %+v", a)
-	}
-	if a, ok := st.Apps["vault-dev"]; ok {
-		t.Fatalf("vault-dev: a labelled container with neither unit nor manifest here may be another agent's: %+v", a)
+	for _, name := range []string{"vault-dev", "demo-app"} {
+		a := st.Apps[name]
+		if !a.Managed || a.UnitState != model.UnitMissing {
+			t.Fatalf("%s: a labelled container with no unit is ours to clean up: %+v", name, a)
+		}
 	}
 }
 

@@ -111,18 +111,8 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// job's labelled containers have no record and no manifest of this agent: another agent's, left alone.
-	if got := strings.Join(st.Names(), ","); got != "db,foreign,web" {
-		t.Fatalf("apps: %s", got)
-	}
-	if err := os.WriteFile(r.rend.ManifestPath("job"), []byte("kind: Pod\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if st, err = r.Inspect(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	if got := strings.Join(st.Names(), ","); got != "db,foreign,job,web" {
-		t.Fatalf("apps with job's manifest on disk: %s", got)
+		t.Fatalf("apps: %s", got)
 	}
 	web := st.Apps["web"]
 	if !web.Managed || web.UnitState != model.UnitActive || web.ContainerImage != "docker.io/library/nginx:alpine" || len(web.Containers) != 2 {
@@ -142,8 +132,8 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 	if !job.Managed || job.UnitFile != "" || job.UnitState != model.UnitInactive || job.SubState != "exited" {
 		t.Fatalf("job has containers but no record: %+v", job)
 	}
-	if n, ok := st.Networks["backend"]; ok {
-		t.Fatalf("a labelled network without a record may be another agent's: %+v", n)
+	if n := st.Networks["backend"]; !n.Managed || !n.Exists || n.UnitFile != "" {
+		t.Fatalf("a labelled network without a record is still ours: %+v", n)
 	}
 	if _, ok := st.Networks["bridge"]; ok {
 		t.Fatal("docker's own network is not ours")

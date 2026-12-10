@@ -16,10 +16,10 @@ import (
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
-// labelNetwork marks podcd networks; RemoveNetwork deletes only networks that carry it.
+// labelNetwork marks podcd networks, so one without a unit is still recognised.
 const labelNetwork = "io.podcd.network"
 
-// inspectNetworks fills state.Networks from units on disk, and whether each network exists.
+// inspectNetworks fills state.Networks from units on disk and labelled podman networks.
 func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState) error {
 	state.Networks = map[string]model.ActualNetwork{}
 
@@ -63,12 +63,14 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 	if err != nil {
 		return err
 	}
-	for name := range existing {
+	for name, ours := range existing {
 		cur, ok := state.Networks[name]
 		if !ok {
-			// No unit here: podman's own, a hand-made one, or another agent's. podcd's label is the same for
-			// every agent of the user, so it does not make the network this agent's to remove.
-			continue
+			if !ours {
+				continue // somebody else's network, or podman's own
+			}
+			// Labelled as ours but its unit is gone: still ours to remove.
+			cur = model.ActualNetwork{Name: name, Managed: true, UnitName: renderer.NetworkServiceName(name), UnitState: model.UnitMissing}
 		}
 		cur.Exists = true
 		state.Networks[name] = cur
