@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -127,6 +128,9 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 			res.NotFound = append(res.NotFound, name)
 		case !app.Managed:
 			res.Skipped = append(res.Skipped, name)
+		case app.Conflict != "":
+			// Which file systemd runs is unknown, and removing one leaves the other: refused, as a reconcile does.
+			res.Failed[name] = errors.New(app.Conflict)
 		default:
 			e.log.Warn("removing application", "app", name)
 			if err := e.rt.Remove(ctx, name); err != nil {
@@ -145,7 +149,12 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 			continue
 		}
 		seen["network "+name] = true
-		if net, ok := actual.Networks[name]; !ok || !net.Managed {
+		net, ok := actual.Networks[name]
+		if !ok || !net.Managed {
+			continue
+		}
+		if net.Conflict != "" {
+			res.Failed["network "+name] = errors.New(net.Conflict)
 			continue
 		}
 		e.log.Warn("removing network", "network", name)
