@@ -216,7 +216,7 @@ func TestReconcileRemovesWhatGitDroppedUnlessNoPrune(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.unitDir(), "podcd-web.kube")); !os.IsNotExist(err) {
 		t.Fatal("web's unit is still on disk")
 	}
-	if !strings.Contains(h.calls(), "systemctl --user stop podcd-web.service") || !strings.Contains(h.calls(), "podman pod rm --force --time 10 web") {
+	if !strings.Contains(h.calls(), "systemctl --user stop podcd-web.service") || !strings.Contains(h.calls(), "podman pod rm --force --ignore --time 10 web") {
 		t.Fatalf("removing web should stop its unit and take the pod down:\n%s", h.calls())
 	}
 }
@@ -432,7 +432,7 @@ func TestTeardownRemovesEveryApplicationThenTheAgent(t *testing.T) {
 		t.Fatal("the agent's unit should be gone")
 	}
 	calls := h.calls()
-	for _, want := range []string{"stop podcd-api.service", "stop podcd-web.service", "podman pod rm --force --time 10 api", "podman pod rm --force --time 10 web", "stop podcd-agent.service", "disable podcd-agent.service"} {
+	for _, want := range []string{"stop podcd-api.service", "stop podcd-web.service", "podman pod rm --force --ignore --time 10 api", "podman pod rm --force --ignore --time 10 web", "stop podcd-agent.service", "disable podcd-agent.service"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("teardown should have run %q:\n%s", want, calls)
 		}
