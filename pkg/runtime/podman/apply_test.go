@@ -429,9 +429,15 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
 		t.Errorf("the apply did not go on: active %v, manifest\n%s", m.active, m.played)
 	}
+	if err := r.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.markerPath("api") + ".bad"); !os.IsNotExist(err) {
+		t.Errorf("the next successful apply kept the bad marker: %v", err)
+	}
 
-	// A failed apply stays a failure, the note joined.
-	m = &systemdModel{fail: map[string][]int{"stage": {1}}, calls: map[string]int{}}
+	// A failed apply stays a failure, the note joined; the bad marker stays until an apply succeeds.
+	m = &systemdModel{fail: map[string][]int{"stage": {1, 2}}, calls: map[string]int{}}
 	r, _, next = setUpUpdate(t, true, m)
 	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
@@ -439,27 +445,39 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	if err := r.Apply(context.Background(), next); err == nil || errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), ".bad") {
 		t.Errorf("want a failure with the bad marker noted, got %v", err)
 	}
+	if err := r.Apply(context.Background(), next); err == nil {
+		t.Fatal("want the second stage to fail")
+	}
+	if _, err := os.Stat(r.markerPath("api") + ".bad"); err != nil {
+		t.Errorf("a failed apply removed the bad marker: %v", err)
+	}
 }
 
 // A marker whose application has no unit and no container left is still listed, so a prune removes it.
 func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true) // creates the kube directory
-	if err := os.WriteFile(r.markerPath("gone"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	state, err := r.Inspect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a, ok := state.Apps["gone"]; !ok || !a.Managed {
-		t.Fatalf("the orphan marker's application is not listed as ours: %+v", state.Apps)
+	for _, app := range []string{"gone", "bad"} {
+		if a, ok := state.Apps[app]; !ok || !a.Managed {
+			t.Fatalf("the orphan marker of %s is not listed as ours: %+v", app, state.Apps)
+		}
+		if err := r.Remove(context.Background(), app); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := r.Remove(context.Background(), "gone"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(r.markerPath("gone")); !os.IsNotExist(err) {
-		t.Errorf("the marker is still there: %v", err)
+	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", path, err)
+		}
 	}
 }
 

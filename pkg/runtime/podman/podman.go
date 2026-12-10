@@ -202,10 +202,16 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		state.Apps[app] = cur
 	}
-	// A marker with neither unit nor container left: still ours, so a prune removes it and its secrets.
-	markers, _ := filepath.Glob(r.markerPath("*"))
+	// A marker (or one moved aside as bad) with neither unit nor container left: still ours, so a prune removes it
+	// and its secrets.
+	var markers []string
+	if pattern := r.markerPath("*"); pattern != "" {
+		markers, _ = filepath.Glob(pattern)
+		bad, _ := filepath.Glob(pattern + ".bad")
+		markers = append(markers, bad...)
+	}
 	for _, path := range markers {
-		app := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".update")
+		app := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "."), ".bad"), ".update")
 		if _, ok := state.Apps[app]; !ok {
 			state.Apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: model.InterruptedUpdate,
 				UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
@@ -406,6 +412,13 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	marker := r.markerPath(app.Name)
 	_ = atomicfile.Sweep(marker)
 	// A marker left behind: an apply was killed between its stop and its end. Its version goes back first.
+	// A marker moved aside as bad by an earlier apply: nothing to keep once one succeeds. Runs last: an apply that
+	// moves one aside returns a warning, so that one stays.
+	defer func() {
+		if err == nil && marker != "" {
+			_ = removeIfExists(marker + ".bad")
+		}
+	}()
 	switch old, readErr := readMarker(marker); {
 	case readErr != nil:
 		// Moved aside, not deleted: it may hold the only copy of the old files. Reported once the apply is done.
@@ -715,7 +728,9 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 	_ = removeIfExists(r.rend.ManifestPath(app))
 	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
 	_ = atomicfile.Remove(r.markerPath(app))
-	_ = removeIfExists(r.markerPath(app) + ".bad")
+	if marker := r.markerPath(app); marker != "" {
+		_ = removeIfExists(marker + ".bad")
+	}
 	_ = atomicfile.Sweep(r.markerPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
