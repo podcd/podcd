@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -208,6 +209,7 @@ func newRunCommand(f *configFlags) *cobra.Command {
 			if env.cfg.MetricsEnabled {
 				startMetrics(ctx, env)
 			}
+			printBanner(os.Stderr, env.cfg.LogFormat) // set up: the agent runs from here
 			return env.engine.Run(ctx)
 		}),
 	}
