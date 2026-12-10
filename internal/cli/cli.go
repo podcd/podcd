@@ -147,17 +147,29 @@ func withEngine(f *configFlags, body func(context.Context, *environment) error) 
 // withEngineArgs is withEngine with access to the command and its args.
 func withEngineArgs(f *configFlags, body func(context.Context, *environment, *cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptContext()
 		defer stop()
 		env, err := setup(*f)
 		if err != nil {
 			return err
 		}
-		defer env.engine.Close()
+		defer closeEngine(env.engine)
 		env.out = cmd.OutOrStdout()
 		return body(ctx, env, cmd, args)
 	}
 }
+
+// interruptContext is canceled by the first SIGINT or SIGTERM. A second one gets the default action and ends
+// the process, so a slow shutdown (an apply putting the previous version back, logins being revoked) can be
+// cut short.
+func interruptContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
+}
+
+// closeEngine ends an engine's logins once a command is done with it; tests count the calls.
+var closeEngine = (*reconciler.Engine).Close
 
 func setup(f configFlags) (*environment, error) {
 	configPath, err := existingConfig(&f)

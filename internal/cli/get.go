@@ -190,6 +190,9 @@ func loadIndex(ctx context.Context, f *configFlags, repo, revision string) (sour
 	if repo == "" && setupErr != nil {
 		return source{}, setupErr
 	}
+	if setupErr == nil {
+		defer closeEngine(env.engine)
+	}
 	if repo == "" || setupErr == nil && env.cfg.Repository.Name == repo {
 		var only []string
 		if repo != "" {
