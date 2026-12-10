@@ -22,12 +22,30 @@ Per application of the `Host`, desired against actual:
 | not on the host | create |
 | rendered or played unit differs from disk | update |
 | unchanged, unit not active | restart |
-| on the host, no longer in Git | delete if `prune` is on (default), else nothing |
+| podcd's, no longer in Git | delete if `prune` is on (default), else nothing |
 
 [Networks](configuration/networks.md) are compared the same way. Deletes run before creates, so a renamed application frees its host port first.
 
+## Ownership
+
+podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header names the application (docker: a record), or a valid update marker in its `stateDir`. Container labels alone are not: they name no agent.
+
+| Class | Evidence | Behaviour |
+|---|---|---|
+| managed | in Git, ownership established, or not on the host yet | reconciled |
+| recovering | a valid update marker | its previous version goes back first; the marker stays until that is safe |
+| extraneous | ownership established, not in Git | `prune: false`: never touched, plan says `not in Git, pruning disabled (extraneous)`. `prune: true`: deleted |
+| foreign | no established ownership | never touched. Named by Git: `adoption conflict` |
+
+- An extraneous application back in Git is managed again.
+- A foreign application keeps its `adoption conflict` until it is removed by hand, or its podcd header is restored.
+- Only container labels, or a marker set aside as `.bad`: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`.
+- Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers name, or a unit file whose header names one application while its file name and the containers' labels name another.
+- An update marker whose unit on disk is neither the one it replaced nor the one it wrote is a `recovery conflict`: kept, the application refused. A marker of an earlier podcd (version 1) is recovered when the unit on disk is the one it replaced, or none.
+- A network is never removed or recreated while an application that is not managed may use it: extraneous, foreign, unverified, in conflict, or with networks unknown. It is `held` in `podcd plan`, with why, and fails the pass. See [Networks](configuration/networks.md#what-podcd-will-not-touch).
+
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.
-- Destructive actions are logged before they run. The first failure stops the run and is recorded, except a failed recovery of an interrupted update: that app stops, the others go on.
+- Destructive actions are logged before they run. The first failure stops the run and is recorded, except a failed recovery of an interrupted update (that app stops, the others go on) and a failed network change (it stays pending, the applications joining that network keep their version, the others go on).
 - An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running; an agent killed midway leaves a marker beside the manifest, and the next pass does the same, for an application Git dropped while pruning is off too; that one's failure fails the pass, but no other application's update. The marker goes only when the previous version is back as it was, running or stopped, or a newer version of Git's runs; `podcd remove` and a prune delete it with the application, and one that cannot be read is moved aside as `.bad`. A previous version that does not start again keeps it, is retried on the next pass, and does not block Git's next version. A rolled-back version is tried again on the retry backoff, `retryLimit` times (default 5), each try with its downtime. Then the application is degraded: skipped without failing the pass, tried again every `degradedRetryInterval`, on a new commit, or by `podcd reconcile`. Only an update that itself rolled back counts, or any failed try of a degraded one; one put back from a marker does not. `podcd plan` (`! degraded`, JSON `degraded`), `podcd status` and the gauges below show both. With docker, images are pulled first (missing ones, and all with `imagePullPolicy: Always`), and a failed update puts the old version back and brings it up; it counts toward `retryLimit` as with podman, but no marker covers an agent killed midway. Without the old unit file (docker: its record), or with an empty manifest, no old version can run: the update's containers replaced whatever ran, nothing is started again, no marker keeps it, and the error says the application is down. Such a failure is no rollback: it never counts toward `retryLimit` or degrades the application, and fails the pass, retried on the retry backoff.
 - A failed reconcile is retried after `retryInterval`, doubling up to `maxRetryInterval`. After a success, `interval` resumes.
 - `jitter` adds a random delay to `interval`, so a fleet does not hit Git in lockstep.
@@ -40,7 +58,7 @@ Per application of the `Host`, desired against actual:
 | One agent per host | Supported |
 | Several agents on one host | Possible, but experimental and not encouraged |
 
-Every agent of a user labels its containers and networks the same way, and treats any labelled one as its own. With `prune` on, one agent removes the applications of the others. To run more than one agent anyway:
+Every agent of a user labels its containers and networks the same way. Labels alone establish no ownership of an application, but every agent treats a labelled network as its own, and agents sharing a `unitDir` or `stateDir` treat each other's applications as their own. To run more than one agent anyway:
 
 - Give each its own `unitDir` and `stateDir`.
 - Declare each application name in one agent only.
