@@ -724,3 +724,14 @@ func TestSettledSkipsInitContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A pullPolicy Never image on this host is used, never pulled.
+func TestApplyUsesAPresentNeverImage(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	if err := r.Apply(context.Background(), withPullPolicy(app("web"), "Never")); err != nil {
+		t.Fatal(err)
+	}
+	if f.has("pull --quiet") || !f.has("up --detach") {
+		t.Fatalf("calls: %+v", f.calls)
+	}
+}
