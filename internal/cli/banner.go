@@ -8,9 +8,9 @@ import (
 
 // mark is the podcd mark in ASCII: two rings, two links, the block.
 var mark = []string{
-	` .-.    .-.     +-----+`,
-	`(   )--(   )----|     |`,
-	` '-'    '-'     +-----+`,
+	`          +-----+`,
+	`O---O-----|     |`,
+	`          +-----+`,
 }
 
 // printBanner writes the mark and the version when the agent starts; nothing with JSON logs, which stay one document
