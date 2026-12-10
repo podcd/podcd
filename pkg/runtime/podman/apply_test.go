@@ -399,8 +399,8 @@ func TestAKillAfterASuccessfulStartEndsWithTheNewVersion(t *testing.T) {
 	}
 }
 
-// The marker stays while a file of the old version could not be put back, and goes once only a start failed.
-func TestTheMarkerStaysUntilTheOldFilesAreBack(t *testing.T) {
+// The marker stays until a version runs, or the old one is back as it was.
+func TestTheMarkerStaysUntilAVersionRuns(t *testing.T) {
 	marker := func(r *Runtime) bool { _, err := os.Stat(r.markerPath("api")); return err == nil }
 	// Killed after the new manifest's rename; the next apply cannot write the old manifest back (commit 3).
 	m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"commit": 1}}
@@ -414,25 +414,34 @@ func TestTheMarkerStaysUntilTheOldFilesAreBack(t *testing.T) {
 	}
 	requirePrevious(t, old, m, true)
 
-	// The old version does not start again: the files are back, so the marker goes and the next commit is not blocked.
+	// The old version does not start again: the marker stays and the update goes on; the new version running ends it.
 	m = &systemdModel{calls: map[string]int{}, kill: map[string]int{"stop": 1}}
 	r, _, next = killedApply(t, true, m)
 	m.fail = map[string][]int{"start-fails": {1}}
-	if err := r.Apply(context.Background(), next); err == nil || marker(r) {
-		t.Errorf("want the failed start reported and the marker gone, got %v, marker %v", err, marker(r))
+	if err := r.Apply(context.Background(), next); err != nil || marker(r) {
+		t.Errorf("want the next version running and the marker gone, got %v, marker %v", err, marker(r))
 	}
-	if err := r.Apply(context.Background(), next); err != nil {
-		t.Errorf("the next version is blocked: %v", err)
+	// The new version and the rollback fail too: the marker stays, the old version still marked as running, and
+	// both failures are reported.
+	m = &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"stop": 1}}
+	r, _, next = killedApply(t, true, m)
+	m.fail = map[string][]int{"start-fails": {1, 2, 3}}
+	err := r.Apply(context.Background(), next)
+	if err == nil || !strings.HasPrefix(err.Error(), "putting back the version an interrupted update of api replaced: ") || !marker(r) {
+		t.Errorf("want the failed recovery reported and the marker kept, got %v, marker %v", err, marker(r))
+	}
+	if kept, _ := readMarker(r.markerPath("api")); kept == nil || !kept.WasRunning {
+		t.Errorf("the kept marker does not say the old version ran: %+v", kept)
 	}
 
-	// The same within one apply: a rollback that cannot write a file back keeps it, one whose start failed does not.
-	for keep, fail := range map[bool]map[string][]int{
-		true:  {"start-fails": {1}, "commit": {3}}, // the rollback's unit rename
-		false: {"start-fails": {1, 2}},             // the old version's start
+	// The same within one apply: a rollback that cannot write a file back, or start the old version again, keeps it.
+	for _, fail := range []map[string][]int{
+		{"start-fails": {1}, "commit": {3}}, // the rollback's unit rename
+		{"start-fails": {1, 2}},             // the old version's start
 	} {
 		_, m, _ := applyFailing(t, true, fail)
-		if _, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); (err == nil) != keep {
-			t.Errorf("%v failing in the rollback: want the marker kept %v, got %v", fail, keep, err)
+		if _, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); err != nil {
+			t.Errorf("%v failing in the rollback: want the marker kept, got %v", fail, err)
 		}
 	}
 }

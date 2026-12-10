@@ -447,6 +447,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			_ = removeIfExists(marker + ".bad")
 		}
 	}()
+	wasRunning := false // the marker's version ran before an update cut short, and is not running again yet
 	switch old, readErr := readMarker(marker); {
 	case readErr != nil:
 		// Moved aside, not deleted: it may hold the only copy of the old files. Reported once the apply is done.
@@ -462,15 +463,22 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			}
 		}()
 	case old != nil:
-		_, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true})
-		// Kept while a file is not back; a start that failed alone must not block the next version.
-		if r.onDisk(unit, *old) {
-			if rmErr := atomicfile.Remove(marker); err == nil {
-				err = rmErr
+		switch _, restoreErr := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); {
+		case restoreErr == nil:
+			if err := atomicfile.Remove(marker); err != nil {
+				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
 			}
-		}
-		if err != nil {
-			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+		case !r.onDisk(unit, *old):
+			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, restoreErr)
+		default:
+			// Its files are back but it did not run again: the marker stays until a version runs, and the update
+			// goes on, so a version that cannot start does not block the next.
+			wasRunning = old.WasRunning
+			defer func() {
+				if err != nil {
+					err = fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, restoreErr, err)
+				}
+			}()
 		}
 	}
 	// Manifest may contain resolved secrets: readable by the agent user only.
@@ -505,14 +513,15 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// state is read with an uncancelled context.
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
 		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
-			WasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+			WasRunning: wasRunning || slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
 		data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
 		if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
 			return fmt.Errorf("writing %s: %w", marker, err)
 		}
-		// Runs after the rollback below. Kept while a file of the old version is not back.
+		// Runs after the rollback below. Kept until a version runs, or the old one is back as it was.
+		restored := false
 		defer func() {
-			if err == nil || r.onDisk(unit, old) {
+			if err == nil || restored {
 				if rmErr := atomicfile.Remove(marker); rmErr != nil {
 					err = errors.Join(err, rmErr)
 				}
@@ -524,7 +533,9 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 				return
 			}
 			// On a line of its own: the error may end with the journal's tail.
-			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
+			note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced)
+			restored = restoreErr == nil
+			switch {
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
 			case old.WasRunning:

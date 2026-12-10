@@ -274,13 +274,22 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 			h.cancel() // SIGTERM while the start runs
 		}
 	}
-	if m := a.marker; m != nil { // podman: an update cut short; its version goes back first
+	carried, restored := false, false // podman: the marker's version is back on disk but did not start; the marker stays until a version runs
+	if m := a.marker; m != nil {      // podman: an update cut short; its version goes back first
 		h.stop(app.Name)
 		a.unit, a.manifest, a.marker = m.unit, m.manifest, nil
 		if m.wasRunning {
-			if err := h.start(app.Name, a.unit, a.manifest); err != nil {
-				h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, err))
-				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+			if recoverErr := h.start(app.Name, a.unit, a.manifest); recoverErr != nil {
+				h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, recoverErr))
+				a.marker, carried = m, true
+				defer func() {
+					if err != nil {
+						err = fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)
+					}
+					if err == nil || restored {
+						a.marker = nil
+					}
+				}()
 			}
 		}
 	}
@@ -293,7 +302,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if h.docker {
 		hasOld = hasOld && a.unit != nil
 	} else if hasOld {
-		wasRunning = a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited"
+		wasRunning = carried || a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited"
 		h.stop(app.Name)
 	}
 	a.unit, a.manifest = u.Content, u.Manifest
@@ -330,8 +339,10 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 		if err := h.start(app.Name, a.unit, a.manifest); err != nil {
 			return fmt.Errorf("%w\nputting the previous version back: %w", startErr, err)
 		}
+		restored = true
 		return mxRolledBack{fmt.Errorf("%w\nthe previous version runs again", startErr)}
 	}
+	restored = true
 	if oldUnit == nil || len(oldManifest) == 0 { // podman: the files go back, but they cannot run
 		return down
 	}
