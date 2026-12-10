@@ -46,15 +46,6 @@ type Engine struct {
 	logins map[string]model.RegistryLogin
 	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
 	stores *storeCache
-	// held maps an application to its version just rolled back, skipped until then. In memory only: a restart
-	// or `podcd reconcile` (a process of its own) tries it again.
-	held map[string]heldBack
-}
-
-// heldBack is a version of an application that was rolled back, by its spec hash.
-type heldBack struct {
-	specHash string
-	until    time.Time
 }
 
 // Close ends the Vault logins the engine holds, its SecretStores' and agent.yaml's own, together and within
@@ -439,7 +430,6 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 // apply executes the plan, one action at a time, loudly.
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) ([]model.Action, error) {
 	var applied []model.Action
-	var held []string
 	rev := desired.RevisionString()
 
 	for _, action := range plan.Actions {
@@ -467,28 +457,14 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			st.Forget(action.App)
 
 		case model.ActionCreate, model.ActionUpdate:
-			hash := action.Application.SpecHash()
-			if h := e.held[action.App]; h.specHash == hash && time.Now().Before(h.until) {
-				// Each try would stop the running version for nothing.
-				e.log.Warn("application held back", "app", action.App, "reason", "this version was rolled back", "until", h.until.Format(time.RFC3339))
-				held = append(held, action.App)
-				continue
-			}
 			e.log.Info(string(action.Type)+" application", "app", action.App, "reason", action.Reason,
 				"image", action.Application.Image)
 			for _, d := range action.Details {
 				e.log.Debug("change", "app", action.App, "detail", d)
 			}
 			if err := e.rt.Apply(ctx, *action.Application); err != nil {
-				if errors.Is(err, runtime.ErrRolledBack) {
-					if e.held == nil {
-						e.held = map[string]heldBack{}
-					}
-					e.held[action.App] = heldBack{specHash: hash, until: time.Now().Add(e.cfg.MaxRetryInterval)}
-				}
 				return applied, fmt.Errorf("applying %s: %w", action.App, err)
 			}
-			delete(e.held, action.App)
 			st.RecordApplied(*action.Application, rev, time.Now())
 
 		case model.ActionRestart:
@@ -498,9 +474,6 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			}
 		}
 		applied = append(applied, action)
-	}
-	if len(held) > 0 {
-		return applied, fmt.Errorf("held back, rolled back within the last %s: %s", e.cfg.MaxRetryInterval, strings.Join(held, ", "))
 	}
 	return applied, nil
 }

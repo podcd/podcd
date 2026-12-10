@@ -15,8 +15,7 @@
 # Wait after a failed reconcile; doubles on each further failure.
 # retryInterval: 15s
 
-# Cap for the retry backoff, and how long the agent holds back a version
-# that was rolled back.
+# Cap for the retry backoff.
 # maxRetryInterval: 10m0s
 
 # How often to remove images no container uses, after a successful
