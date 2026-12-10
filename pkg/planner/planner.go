@@ -107,7 +107,7 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	for _, name := range actual.Names() {
 		cur := actual.Apps[name]
 		if !seen[name] && cur.Unverified() {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: model.NotVerified + "; never pruned"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: cur.WhyNotVerified() + "; never pruned"})
 			continue
 		}
 		if seen[name] || opts.Protected[name] || !cur.Managed || cur.Conflict != "" {

@@ -223,13 +223,15 @@ func TestForeignUnmanagedOrphanIsLeftAlone(t *testing.T) {
 
 // Labels name no podcd instance: an application only they name is reported, never pruned.
 func TestALabelledAppWithoutAUnitIsReportedNotPruned(t *testing.T) {
-	cur := model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
+	cur := model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}},
+		Leftovers: []string{"containers old (remove them: podman pod rm -f old)"}}
 	p, err := Build(desired(), actual(cur), rend(), Options{Prune: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || !strings.Contains(p.Actions[0].Reason, "ownership not verified") {
-		t.Fatalf("want old reported as not verified, never deleted, got %+v", p.Actions)
+	want := "ownership not verified: no podcd unit file names it, only containers old (remove them: podman pod rm -f old); never pruned"
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || p.Actions[0].Reason != want {
+		t.Fatalf("want old reported as not verified, with how to remove it, never deleted, got %+v", p.Actions)
 	}
 }
 

@@ -304,3 +304,12 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 		t.Errorf("want front held with its reason, api still refused; got networks %v, error %v", desired.Networks, err)
 	}
 }
+
+// An application Git names that only containers name on the host: the refusal says what is left and how to remove it.
+func TestAnAdoptionConflictSaysHowToClearIt(t *testing.T) {
+	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api (remove them: podman pod rm -f api)"}}).Error()
+	want := "adoption conflict: ownership not verified: no podcd unit file names it, only containers api-api (remove them: podman pod rm -f api); Git's version is applied once that is gone"
+	if got != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+}

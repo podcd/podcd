@@ -3,6 +3,7 @@
 package model
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -336,13 +337,22 @@ type ActualApp struct {
 
 	// Conflict says why the application is refused on its own, e.g. two unit files name it; empty when none.
 	Conflict string `json:"conflict,omitempty"`
+
+	// Leftovers are what names an application that has no unit file, each with how to remove it.
+	Leftovers []string `json:"leftovers,omitempty"`
 }
 
-// Unverified: only container labels, or an update marker set aside, name the application. podcd never touches it.
+// Unverified: only container labels, or an update marker that is no evidence, name the application. podcd never
+// touches it.
 func (a ActualApp) Unverified() bool { return !a.Managed && a.UnitFile == "" && a.Conflict == "" }
 
-// NotVerified says why podcd leaves an Unverified application alone.
-const NotVerified = "ownership not verified: only container labels or a set-aside update marker name it, no podcd unit file"
+// NotVerified starts what podcd says of an Unverified application.
+const NotVerified = "ownership not verified"
+
+// WhyNotVerified says why podcd leaves an Unverified application alone, and how to remove what is left of it.
+func (a ActualApp) WhyNotVerified() string {
+	return NotVerified + ": no podcd unit file names it, only " + cmp.Or(strings.Join(a.Leftovers, ", and "), "container labels")
+}
 
 // ContainerStatus is what the runtime reports about one container.
 type ContainerStatus struct {

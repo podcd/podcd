@@ -206,6 +206,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		if !ok {
 			cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 		}
+		if cur.UnitFile == "" {
+			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s (remove them: podman pod rm -f %s)", containerNames(all), app))
+		}
 		// One container stands for the workload in the reporting fields.
 		if c := workload(all); len(c) > 0 {
 			cur.ContainerID = c[0].id
@@ -331,6 +334,15 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		slices.SortFunc(result[app], func(a, b containerInfo) int { return strings.Compare(a.name, b.name) })
 	}
 	return result, nil
+}
+
+// containerNames lists the containers by name, for a message.
+func containerNames(containers []containerInfo) string {
+	names := make([]string, 0, len(containers))
+	for _, c := range containers {
+		names = append(names, c.name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // workload drops infra containers.

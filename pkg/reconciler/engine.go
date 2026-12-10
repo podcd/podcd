@@ -379,7 +379,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 // adoptionConflict: Git names an application podcd's ownership of is not established.
 func adoptionConflict(a model.ActualApp) error {
 	if a.Unverified() {
-		return errors.New("adoption conflict: " + model.NotVerified + "; remove it by hand before reconciling")
+		return errors.New("adoption conflict: " + a.WhyNotVerified() + "; Git's version is applied once that is gone")
 	}
 	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
 }

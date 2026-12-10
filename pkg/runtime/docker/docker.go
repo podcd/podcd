@@ -208,6 +208,13 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		if !ok {
 			cur = model.ActualApp{Name: app, UnitName: projectName(app), UnitState: model.UnitMissing}
 		}
+		if cur.UnitFile == "" {
+			names := make([]string, 0, len(all))
+			for _, c := range all {
+				names = append(names, c.name)
+			}
+			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s (remove them: docker compose -p %s down)", strings.Join(names, ", "), projectName(app)))
+		}
 		cur.UnitState, cur.SubState = unitStateOf(all)
 		if c := workload(all); len(c) > 0 {
 			cur.ContainerID = c[0].id
