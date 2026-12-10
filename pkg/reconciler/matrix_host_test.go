@@ -60,6 +60,7 @@ type mxCtr struct {
 
 type mxMarker struct {
 	unit, manifest []byte
+	newUnit        []byte // the unit the update writes; nil in a version 1 marker
 	wasRunning     bool
 	corrupt        bool // not a marker podcd can read
 }
@@ -181,9 +182,15 @@ func (a *mxApp) owned() bool {
 	return !a.foreign && a.unit2 == nil && (a.unit != nil && renderer.ParseMarkers(a.unit).Managed || a.marker != nil && !a.marker.corrupt)
 }
 
-// unowned: something of the app is on the host, but podcd's ownership of it is not established.
+// unowned: something of the app is on the host, but podcd's ownership of it is not established, or its marker
+// matches neither the unit it replaced nor the one it wrote.
 func (a *mxApp) unowned() bool {
-	return a != nil && !a.owned() && (a.unit != nil || a.ctr != nil || a.marker != nil || a.bad)
+	return a != nil && (!a.owned() && (a.unit != nil || a.ctr != nil || a.marker != nil || a.bad) || a.recoveryConflict())
+}
+
+func (a *mxApp) recoveryConflict() bool {
+	m := a.marker
+	return m != nil && !m.corrupt && a.unit != nil && !bytes.Equal(a.unit, m.unit) && (m.newUnit == nil || !bytes.Equal(a.unit, m.newUnit))
 }
 
 func (h *mxHost) untouchable(op, name string) error {
@@ -223,6 +230,9 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 		}
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
+			if a.recoveryConflict() && cur.Conflict == "" {
+				cur.Conflict = "recovery conflict: update marker /kube/." + name + ".update matches neither the unit it replaced nor the one it wrote"
+			}
 		}
 		if c := a.ctr; c != nil && (!a.foreign || a.labelled) {
 			state := c.state

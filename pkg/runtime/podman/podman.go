@@ -185,6 +185,11 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
 			if old, err := readMarker(r.markerPath(name)); err == nil && old != nil {
 				cur.PreviousUnit = old.Unit
+				// A unit neither the update replaced nor wrote: which version the marker stands for is unknown.
+				if !bytes.Equal(content, old.Unit) && (old.NewUnit == "" || model.HashBytes(content) != old.NewUnit) {
+					cur.Conflict = fmt.Sprintf("recovery conflict: update marker %s matches neither the unit it replaced nor the one it wrote; "+
+						"remove the marker or put the unit back by hand", r.markerPath(name))
+				}
 			}
 		}
 		state.Apps[name] = cur
@@ -526,7 +531,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// no marker keeps it as a version to put back.
 		runnable := unitErr == nil && len(oldManifest) > 0
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
-		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
+		old := previousVersion{Version: markerVersion, Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil, NewUnit: model.HashBytes(unit.Content),
 			WasRunning: runnable && (wasRunning || slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil)}
 		if runnable {
 			data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
@@ -638,9 +643,11 @@ type previousVersion struct {
 	Unit       []byte `json:"unit"`
 	HadUnit    bool   `json:"hadUnit"`
 	WasRunning bool   `json:"wasRunning"`
+	// NewUnit is the hash of the unit the update writes; version 1 markers lack it.
+	NewUnit string `json:"newUnit,omitempty"`
 }
 
-const markerVersion = 1
+const markerVersion = 2
 
 // readMarker returns the update marker at path; nil without one.
 func readMarker(path string) (*previousVersion, error) {
@@ -654,7 +661,7 @@ func readMarker(path string) (*previousVersion, error) {
 	}
 	switch {
 	case err != nil:
-	case old.Version != markerVersion || old.HadUnit && len(old.Unit) == 0:
+	case old.Version != 1 && old.Version != markerVersion || old.Version == markerVersion && old.NewUnit == "" || old.HadUnit && len(old.Unit) == 0:
 		err = errors.New("not a marker this podcd wrote")
 	case !old.HadUnit || len(old.Manifest) == 0:
 		err = errors.New("no runnable version to put back")

@@ -524,7 +524,7 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true) // creates the kube directory
-	valid, _ := json.Marshal(previousVersion{Version: markerVersion, Manifest: []byte("kind: Pod\n"), Unit: []byte("[Kube]\n"), HadUnit: true})
+	valid, _ := json.Marshal(previousVersion{Version: markerVersion, Manifest: []byte("kind: Pod\n"), Unit: []byte("[Kube]\n"), HadUnit: true, NewUnit: "x"})
 	for path, data := range map[string][]byte{r.markerPath("gone"): valid, r.markerPath("bad") + ".bad": []byte("{}"), r.markerPath("corrupt"): []byte("{}")} {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
@@ -887,7 +887,9 @@ func TestOnlyAWholeMarkerIsRead(t *testing.T) {
 		{`{"version":1,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, true},
 		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, false}, // no unit before: no runnable version
 		{`{"version":1,"manifest":"","unit":"Yg==","hadUnit":true}`, false},
-		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false},
+		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false}, // no hash of the unit it writes
+		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true,"newUnit":"abc"}`, true},
+		{`{"version":3,"manifest":"YQ==","unit":"Yg==","hadUnit":true,"newUnit":"abc"}`, false},
 		{`{"version":1,"unit":"Yg==","hadUnit":true}`, false},
 		{`{"version":1,"manifest":"YQ==","hadUnit":true}`, false},
 		{`{}`, false},
@@ -903,5 +905,48 @@ func TestOnlyAWholeMarkerIsRead(t *testing.T) {
 	}
 	if old, err := readMarker(filepath.Join(dir, "missing")); old != nil || err != nil {
 		t.Errorf("no marker: %+v, %v", old, err)
+	}
+}
+
+// A marker is read against the unit on disk: the unit it replaced or the one it wrote. Any other is a recovery
+// conflict, its marker kept. One of version 1 knows only the unit it replaced.
+func TestInspectRefusesAMarkerThatMatchesNeitherUnit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		marker   func(onDisk []byte) previousVersion
+		conflict bool
+	}{
+		{"replaced", func(u []byte) previousVersion { return previousVersion{Version: 2, Unit: u, NewUnit: "x"} }, false},
+		{"wrote", func(u []byte) previousVersion {
+			return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: model.HashBytes(u)}
+		}, false},
+		{"neither", func([]byte) previousVersion { return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: "x"} }, true},
+		{"v1 replaced", func(u []byte) previousVersion { return previousVersion{Version: 1, Unit: u} }, false},
+		{"v1 other", func([]byte) previousVersion { return previousVersion{Version: 1, Unit: []byte("[Kube]\n")} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newRuntime(t, nil)
+			u := writeUnit(t, r, app("api"), true)
+			onDisk, err := os.ReadFile(u.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := tc.marker(onDisk)
+			m.Manifest, m.HadUnit, m.WasRunning = []byte("kind: Pod\n"), true, true
+			data, _ := json.Marshal(m)
+			if err := os.WriteFile(r.markerPath("api"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := r.Inspect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(st.Apps["api"].Conflict, "recovery conflict"); got != tc.conflict {
+				t.Fatalf("recovery conflict %v, want %v: %+v", got, tc.conflict, st.Apps["api"].Conflict)
+			}
+			if _, err := os.Stat(r.markerPath("api")); err != nil {
+				t.Fatalf("the marker is gone: %v", err)
+			}
+		})
 	}
 }
