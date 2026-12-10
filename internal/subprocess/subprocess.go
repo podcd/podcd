@@ -88,7 +88,7 @@ func Run(ctx context.Context, c Command) (string, error) {
 	}
 	what := filepath.Base(c.Bin) + " " + strings.Join(c.Args, " ")
 	if errors.Is(context.Cause(ctx), ErrStalled) {
-		return stdout.String(), fmt.Errorf("%s: %s: %w for %s", what, msg, ErrStalled, c.Stall)
+		return stdout.String(), fmt.Errorf("%s: %s: %w: no output for %s", what, msg, ErrStalled, c.Stall)
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		msg += " (timed out)"

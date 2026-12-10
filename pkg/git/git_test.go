@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/podcd/podcd/internal/subprocess"
 )
 
 // newUpstream creates a real local repository to clone from. A file:// remote
@@ -540,6 +542,12 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 				got, err := repo.Sync(context.Background())
 				if !errors.Is(err, ErrOffline) || got != sha {
 					t.Fatalf("a stalled remote is offline and keeps the commit %q, got %q, %v", sha, got, err)
+				}
+				// Over http, curl's own low-speed limit may fire first, with its own message.
+				stalled := errors.Is(err, subprocess.ErrStalled)
+				hint := "no output for 2s; set GIT_HTTP_LOW_SPEED_TIME or http.lowSpeedTime to wait longer"
+				if (scheme == "git" && !stalled) || (stalled && !strings.Contains(err.Error(), hint)) {
+					t.Fatalf("a stall must name its time and how to wait longer, got %v", err)
 				}
 				if took := time.Since(start); took > 20*time.Second {
 					t.Fatalf("a stalled remote took %s to fail", took)

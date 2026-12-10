@@ -304,7 +304,11 @@ func (r *Repository) run(ctx context.Context, args ...string) (string, error) {
 // transfer report --progress: a live transfer keeps printing, a silent remote does not.
 func (r *Repository) remote(ctx context.Context, dir string, args ...string) (string, error) {
 	env, stall := r.remoteEnv(ctx, dir)
-	return r.runIn(ctx, dir, env, stall, args...)
+	out, err := r.runIn(ctx, dir, env, stall, args...)
+	if errors.Is(err, subprocess.ErrStalled) { // a healthy remote silent for longer shows up as offline
+		err = fmt.Errorf("%w; set GIT_HTTP_LOW_SPEED_TIME or http.lowSpeedTime to wait longer", err)
+	}
+	return out, err
 }
 
 // remoteEnv adds podcd's low-speed limit unless the user set one, in the environment or in gitconfig, and
