@@ -144,6 +144,12 @@ func printPlan(w io.Writer, res reconciler.Result) {
 			fmt.Fprintf(w, "  warning: %s %s\n", a.App, a.Reason)
 		}
 	}
+	// What Git does not name and podcd leaves alone: extraneous and unverified applications, held networks.
+	for _, a := range res.Plan.Actions {
+		if a.Type == model.ActionNoOp && !inGit(res.Desired, a) {
+			fmt.Fprintf(w, "  = %s - %s\n", a.Subject(), a.Reason)
+		}
+	}
 	changes := res.Plan.Changes()
 	degraded := 0
 	for _, a := range res.Plan.Actions {
@@ -348,4 +354,13 @@ func restartSummary(a model.ActualApp) string {
 		out += fmt.Sprintf(" (unit %d)", a.UnitRestarts)
 	}
 	return out
+}
+
+// inGit reports whether the action's application or network is in the desired state.
+func inGit(d model.DesiredState, a model.Action) bool {
+	if a.Kind == model.KindNetwork {
+		return slices.ContainsFunc(d.Networks, func(n model.Network) bool { return n.Name == a.App })
+	}
+	_, ok := d.App(a.App)
+	return ok
 }

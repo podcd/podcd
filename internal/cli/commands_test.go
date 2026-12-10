@@ -541,3 +541,20 @@ func TestPlanPrintsDegradedApplications(t *testing.T) {
 		}
 	}
 }
+
+// Labels name no agent: plan and prune list an application only they name, and leave it alone.
+func TestPlanAndPruneLeaveALabelledAppWithoutAUnitAlone(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", psRunning("old"))
+	out, _ := run(t, "plan")
+	if !strings.Contains(out, "= old - ownership not verified") {
+		t.Fatalf("plan should list old as not verified:\n%s", out)
+	}
+	out, code := run(t, "prune", "--yes")
+	if code != 0 || !strings.Contains(out, "ownership not verified, left alone: old") || strings.Contains(h.calls(), "pod rm") {
+		t.Fatalf("prune must leave old alone and say so: %d\n%s\n%s", code, out, h.calls())
+	}
+	if out, _ := run(t, "status"); !strings.Contains(out, "(ownership not verified)") {
+		t.Fatalf("status should mark old as not verified:\n%s", out)
+	}
+}
