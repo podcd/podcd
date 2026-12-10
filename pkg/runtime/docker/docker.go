@@ -410,8 +410,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err := r.commit(newManifest); err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
-	// Without the record there is no previous version: a removal, or a first install, was cut short.
-	if manifestErr == nil && unitErr == nil {
+	// Without the record there is no previous version: a removal, or a first install, was cut short. An empty
+	// manifest is none either.
+	runnable := manifestErr == nil && unitErr == nil && len(oldManifest) > 0
+	if runnable {
 		defer func() {
 			if err == nil {
 				return
@@ -428,8 +430,8 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
 	err = r.up(ctx, app.Name, data, files)
-	if err != nil && (manifestErr == nil) != (unitErr == nil) {
-		// Half a previous version: up replaced whatever containers ran, and nothing on disk can run again.
+	if err != nil && !runnable && (manifestErr == nil || unitErr == nil) {
+		// Half a previous version, or an empty one: up replaced whatever containers ran, and nothing on disk can run again.
 		err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", err, app.Name)
 	}
 	return err

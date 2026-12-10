@@ -273,33 +273,41 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 }
 
 // A manifest without its record is no previous version: a removal, or a first install, cut short between the
-// two files. The failed apply leaves its own files, as a first install does, and says the application is down.
+// two files. Nor is an empty manifest. The failed apply leaves its own files, as a first install does, and says the
+// application is down.
 func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
-	next := appImage("web", "docker.io/library/nginx:2")
-	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
-		if slices.Contains(args, "up") {
-			return "", errors.New("new broken")
+	for _, broken := range []string{"record gone", "manifest empty"} {
+		next := appImage("web", "docker.io/library/nginx:2")
+		r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+			if slices.Contains(args, "up") {
+				return "", errors.New("new broken")
+			}
+			return "", nil
+		})
+		writeRecord(t, r, app("web"), true)
+		u, err := r.rend.Render(next)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return "", nil
-	})
-	writeRecord(t, r, app("web"), true)
-	u, err := r.rend.Render(next)
-	if err != nil {
-		t.Fatal(err)
+		if broken == "record gone" {
+			err = os.Remove(u.Path)
+		} else {
+			err = os.WriteFile(u.ManifestPath, nil, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.Apply(context.Background(), next)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; web is down") ||
+			errors.Is(err, runtime.ErrRolledBack) {
+			t.Fatalf("%s: want the new version's error and web down, no rollback, got %v", broken, err)
+		}
+		if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
+			t.Fatalf("%s: nothing old is brought up: %d ups in %+v", broken, n, f.calls)
+		}
+		fileIs(t, u.Path, u.Content)
+		fileIs(t, u.ManifestPath, u.Manifest)
 	}
-	if err := os.Remove(u.Path); err != nil {
-		t.Fatal(err)
-	}
-	err = r.Apply(context.Background(), next)
-	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; web is down") ||
-		errors.Is(err, runtime.ErrRolledBack) {
-		t.Fatalf("want the new version's error and web down, no rollback, got %v", err)
-	}
-	if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
-		t.Fatalf("nothing old is brought up: %d ups in %+v", n, f.calls)
-	}
-	fileIs(t, u.Path, u.Content)
-	fileIs(t, u.ManifestPath, u.Manifest)
 }
 
 // failWrites makes the runtime's staged writes fail where fail says so; step is "stage" or "commit".

@@ -321,8 +321,8 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	oldUnit, oldManifest := bytes.Clone(a.unit), bytes.Clone(a.manifest)
 	hasOld := a.manifest != nil
 	wasRunning := false
-	if h.docker {
-		hasOld = hasOld && a.unit != nil
+	if h.docker { // an empty manifest is no previous version
+		hasOld = hasOld && a.unit != nil && len(a.manifest) > 0
 	} else if hasOld {
 		wasRunning = a.unit != nil && len(a.manifest) > 0 && (carried || a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited") // podman: only a runnable version starts again
 		h.stop(app.Name)
@@ -347,7 +347,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	down := fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", startErr, app.Name)
 	if !hasOld {
 		a.ctr = nil
-		if h.docker && (oldManifest == nil) != (oldUnit == nil) {
+		if h.docker && (oldManifest != nil || oldUnit != nil) {
 			return down
 		}
 		return startErr
