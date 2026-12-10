@@ -53,6 +53,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 		t.Fatal(err)
 	}
 	r.exec = f.run
+	r.settle = 0
 	return r, f
 }
 
@@ -174,6 +175,9 @@ func TestApplyWritesTheProjectAndBringsItUp(t *testing.T) {
 	}
 }
 
+// psWebRunning is web's workload container up, as docker ps tells it.
+const psWebRunning = `{"ID":"88f54f1c0dc1bbbb","Names":"web-nginx","Image":"docker.io/library/nginx:alpine","State":"running","Status":"Up 2 seconds","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n"
+
 func callArgs(f *fake) []string {
 	var out []string
 	for _, c := range f.calls {
@@ -205,10 +209,14 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failOld  bool
+		ps       string
 		wantText string
 	}{
-		{"old version comes back", false, "\nthe previous version runs again"},
-		{"old version fails too", true, "\nputting the previous version back: starting podcd-web: old broken"},
+		{"old version comes back", false, psWebRunning, "\nthe previous version runs again"},
+		{"old version fails too", true, psWebRunning, "\nputting the previous version back: starting podcd-web: old broken"},
+		{"old version exits after its start", false, strings.Replace(psWebRunning, `"State":"running"`, `"State":"exited"`, 1),
+			"\nputting the previous version back: web-nginx is exited after its start"},
+		{"old version has no container", false, "", "\nputting the previous version back: no container runs after its start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, nil)
@@ -219,6 +227,9 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 			}
 			var played []string
 			f.respond = func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return tc.ps, nil
+				}
 				if !slices.Contains(args, "up") {
 					return "", nil
 				}
@@ -305,7 +316,12 @@ func TestApplyCommitFailures(t *testing.T) {
 		{"record", ".kube", "writing unit for web: rename: input/output error\nthe previous version runs again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, f := newRuntime(t, nil)
+			r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				return "", nil
+			})
 			writeRecord(t, r, app("web"), true)
 			u, err := r.rend.Render(app("web"))
 			if err != nil {
@@ -677,4 +693,14 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("after a removal", paths)
+}
+
+// A completed init container is no version that failed to come back.
+func TestSettledSkipsInitContainers(t *testing.T) {
+	seed := strings.ReplaceAll(strings.ReplaceAll(psWebRunning, "web-nginx", "web-seed"), `"State":"running"`, `"State":"exited"`)
+	r, _ := newRuntime(t, func(string, []string) (string, error) { return psWebRunning + seed, nil })
+	manifest := strings.Replace(string(app("web").Manifest), "  containers:\n", "  initContainers:\n  - name: seed\n    image: busybox\n  containers:\n", 1)
+	if err := r.settled(context.Background(), "web", []byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
 }

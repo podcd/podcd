@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -69,6 +70,8 @@ type Runtime struct {
 	// stage and commit write an application's files; tests replace them to fail a step.
 	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
 	commit func(*atomicfile.Staged) error
+	// settle is how long a rollback watches the previous version after its start before it reports it running.
+	settle time.Duration
 }
 
 // New returns a Docker runtime keeping its records under opts.UnitDir.
@@ -82,6 +85,7 @@ func New(opts Options) *Runtime {
 		exec:       subprocess.Run,
 		stage:      atomicfile.Stage,
 		commit:     (*atomicfile.Staged).Commit,
+		settle:     2 * time.Second,
 	}
 }
 
@@ -403,8 +407,9 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	return r.up(ctx, app.Name, data, files)
 }
 
-// restore puts back the record and manifest an apply replaced and plays the old manifest. It plays nothing
-// when a file could not be put back: the pair on disk would be neither version.
+// restore puts back the record and manifest an apply replaced, plays the old manifest and requires its
+// containers running r.settle later. It plays nothing when a file could not be put back: the pair on disk
+// would be neither version.
 func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte) error {
 	if err := atomicfile.Write(unit.Path, oldUnit, 0o644); err != nil {
 		return fmt.Errorf("unit: %w", err)
@@ -412,7 +417,52 @@ func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, o
 	if err := atomicfile.Write(unit.ManifestPath, oldManifest, 0o600); err != nil {
 		return fmt.Errorf("manifest: %w", err)
 	}
-	return r.play(ctx, app, oldManifest)
+	if err := r.play(ctx, app, oldManifest); err != nil {
+		return err
+	}
+	return r.settled(ctx, app, oldManifest)
+}
+
+// settled reads the project's containers until they have stayed running for r.settle and names those that
+// have not: a version that exits right after its start shows as running at first. Init containers are done
+// once up returns; a listing that fails is no answer, as podman's unread state is none.
+func (r *Runtime) settled(ctx context.Context, app string, manifest []byte) error {
+	m, err := parseManifest(manifest)
+	if err != nil {
+		return err
+	}
+	var initNames []string
+	for _, c := range m.pod.Spec.InitContainers {
+		initNames = append(initNames, c.Name)
+	}
+	deadline := time.Now().Add(r.settle)
+	for {
+		containers, err := r.listContainers(ctx, app)
+		if err != nil {
+			return nil
+		}
+		var down []string
+		running := 0
+		for _, c := range workload(containers[app]) {
+			switch {
+			case model.IsInitContainer(initNames, c.name):
+			case c.state == "running":
+				running++
+			default:
+				down = append(down, c.name+" is "+cmp.Or(c.state, "in an unknown state"))
+			}
+		}
+		if len(down) > 0 {
+			return fmt.Errorf("%s after its start", strings.Join(down, ", "))
+		}
+		if running == 0 {
+			return errors.New("no container runs after its start")
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
+	}
 }
 
 // play builds the Compose project from the manifest alone and brings it up.
