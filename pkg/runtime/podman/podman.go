@@ -169,6 +169,10 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				}
 				cur.ManifestContent = data
 			}
+			// An update cut short: the next apply puts the previous version back first.
+			if _, err := os.Stat(r.markerPath(name)); err == nil {
+				cur.UnitFileHash = "interrupted-update:" + cur.UnitFileHash
+			}
 		}
 		state.Apps[name] = cur
 	}
@@ -377,7 +381,8 @@ func parseShowBlocks(out string) map[string]map[string]string {
 // before its manifest is replaced: what it played is taken down, its Secrets in podman's store included.
 // Applications that share a fixed host port cannot run side by side, so stop-and-replace is the update;
 // the downtime is the stop and the start. From the stop on, a failure at any step, the new version's start
-// included, puts the old files back and starts the old version again if it was running.
+// included, puts the old files back and starts the old version again if it was running. Until it returns, a
+// marker beside the manifest holds the old version, so the next apply undoes one that was killed.
 func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
@@ -387,6 +392,22 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	// keeps any other apply of this application away.
 	_ = atomicfile.Sweep(unit.ManifestPath)
 	_ = atomicfile.Sweep(unit.Path)
+	marker := r.markerPath(app.Name)
+	_ = atomicfile.Sweep(marker)
+	// A marker left behind: an apply was killed between its stop and its end. Its version goes back first.
+	if data, readErr := os.ReadFile(marker); readErr == nil {
+		var old previousVersion
+		if err := json.Unmarshal(data, &old); err != nil {
+			return fmt.Errorf("reading %s: %w", marker, err)
+		}
+		_, err := r.restore(context.WithoutCancel(ctx), unit, old, replacedFiles{manifest: true, unit: true})
+		if rmErr := removeIfExists(marker); err == nil && rmErr != nil {
+			err = rmErr
+		}
+		if err != nil {
+			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+		}
+	}
 	// Manifest may contain resolved secrets: readable by the agent user only.
 	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
 	if err != nil {
@@ -418,8 +439,18 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
 		// state is read with an uncancelled context.
 		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
-		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
-			wasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+		old := previousVersion{Manifest: oldManifest, Unit: oldUnit, HadUnit: unitErr == nil,
+			WasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
+		data, _ := json.Marshal(old)                                  // plain bytes and bools: cannot fail
+		if err := atomicfile.Write(marker, data, 0o600); err != nil { // the manifest's secrets
+			return fmt.Errorf("writing %s: %w", marker, err)
+		}
+		// Runs after the rollback below.
+		defer func() {
+			if rmErr := removeIfExists(marker); rmErr != nil {
+				err = errors.Join(err, rmErr)
+			}
+		}()
 		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
 		defer func() {
 			if err == nil {
@@ -429,7 +460,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
-			case old.wasRunning:
+			case old.WasRunning:
 				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
@@ -500,10 +531,20 @@ func (r *Runtime) settledState(ctx context.Context, service string) (string, err
 }
 
 // previousVersion is what an apply found on disk and running before it stopped the application.
+// It is also the update marker: on disk from the stop until the apply returns, so a killed apply is undone.
 type previousVersion struct {
-	manifest, unit []byte
-	hadUnit        bool
-	wasRunning     bool
+	Manifest, Unit []byte
+	HadUnit        bool
+	WasRunning     bool
+}
+
+// markerPath is the update marker of an application, beside its manifest.
+func (r *Runtime) markerPath(app string) string {
+	manifest := r.rend.ManifestPath(app)
+	if manifest == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(manifest), "."+app+".update")
 }
 
 // replacedFiles are the files an apply has put in place so far.
@@ -539,8 +580,8 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			stopErr = fmt.Errorf("stopping the new version: %w", err)
 		}
 		var err error
-		if old.hadUnit {
-			err = put(unit.Path, old.unit, 0o644)
+		if old.HadUnit {
+			err = put(unit.Path, old.Unit, 0o644)
 		} else {
 			err = removeIfExists(unit.Path)
 		}
@@ -549,7 +590,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		}
 	}
 	if replaced.manifest {
-		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
+		if err := put(unit.ManifestPath, old.Manifest, 0o600); err != nil {
 			return "", errors.Join(stopErr, fmt.Errorf("manifest: %w", err))
 		}
 	}
@@ -558,7 +599,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			errs = append(errs, err)
 		}
 	}
-	if old.wasRunning {
+	if old.WasRunning {
 		verb := "start"
 		if replaced.unit {
 			verb = "restart"
@@ -570,7 +611,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, state))
 		}
 	}
-	if len(errs) > 0 || stopErr != nil && !old.wasRunning {
+	if len(errs) > 0 || stopErr != nil && !old.WasRunning {
 		// Not running it again, a stop that failed may have left the new version's job behind.
 		return "", errors.Join(append([]error{stopErr}, errs...)...)
 	}
@@ -600,6 +641,8 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 	}
 	_ = removeIfExists(r.rend.ManifestPath(app))
 	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
+	_ = removeIfExists(r.markerPath(app))
+	_ = atomicfile.Sweep(r.markerPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}

@@ -28,7 +28,7 @@ Per application of the `Host`, desired against actual:
 
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.
 - Destructive actions are logged before they run. The first failure stops the run and is recorded.
-- An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running. Each retry of the same commit repeats the update, and its downtime, until it succeeds or Git changes.
+- An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running; an agent killed midway leaves a marker beside the manifest, and the next pass does the same. Each retry of the same commit repeats the update, and its downtime, until it succeeds or Git changes.
 - A failed reconcile is retried after `retryInterval`, doubling up to `maxRetryInterval`. After a success, `interval` resumes.
 - `jitter` adds a random delay to `interval`, so a fleet does not hit Git in lockstep.
 - `imagePrune` (off by default, e.g. `24h`): after a successful reconcile, remove images no container uses (`podman image prune --all`).

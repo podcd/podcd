@@ -13,6 +13,7 @@ import (
 
 	"github.com/podcd/podcd/internal/atomicfile"
 	"github.com/podcd/podcd/internal/subprocess"
+	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
@@ -38,6 +39,18 @@ type systemdModel struct {
 	pulledAfterStops             int    // the stops issued before the last pull
 	diesLate                     bool   // the running version exits cleanly after systemd's next answer
 	settle                       time.Duration
+	nextFails                    bool           // the new version ("# next") never starts
+	kill                         map[string]int // step: the call to it, counted from 1, after which podcd is killed
+	killed                       chan struct{}  // closed at the kill; the killed apply then blocks forever
+}
+
+// cut counts a call to step, done, and kills the apply when it is the one in m.kill: its deferred calls never run.
+func (m *systemdModel) cut(step string) {
+	m.calls["cut "+step]++
+	if m.kill[step] != 0 && m.kill[step] == m.calls["cut "+step] {
+		close(m.killed)
+		select {}
+	}
 }
 
 // failing counts a call to step and reports whether this one fails.
@@ -47,6 +60,14 @@ func (m *systemdModel) failing(step string) bool {
 }
 
 func (m *systemdModel) run(bin string, args []string) (string, error) {
+	out, err := m.answer(bin, args)
+	if bin == "systemctl" && len(args) > 1 {
+		m.cut(args[1])
+	}
+	return out, err
+}
+
+func (m *systemdModel) answer(bin string, args []string) (string, error) {
 	if bin == "podman" && len(args) > 0 {
 		switch args[0] {
 		case "image": // image exists
@@ -120,7 +141,7 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 			m.pending, m.pendingUnit, m.pendingManifest = true, m.loaded, manifest
 			return "", errors.New("signal: killed")
 		}
-		if m.failing("start-fails") {
+		if m.failing("start-fails") || m.nextFails && bytes.HasPrefix(manifest, []byte("# next\n")) {
 			m.autoRestart = true
 			return "", errors.New("Job for podcd-api.service failed")
 		}
@@ -141,26 +162,37 @@ func applyFailing(t *testing.T, running bool, fail map[string][]int) (renderer.U
 // applyFailingWith is applyFailing with a model set up by the caller.
 func applyFailingWith(t *testing.T, running bool, m *systemdModel) (renderer.Unit, *systemdModel, error) {
 	t.Helper()
+	r, old, next := setUpUpdate(t, running, m)
+	return old, m, r.Apply(context.Background(), next)
+}
+
+// setUpUpdate returns a runtime on the model, the old version in place, and its changed version.
+func setUpUpdate(t *testing.T, running bool, m *systemdModel) (*Runtime, renderer.Unit, model.Application) {
+	t.Helper()
 	r, _ := newRuntime(t, m.run)
 	r.settle = m.settle
 	r.stage = func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error) {
 		if m.failing("stage") {
 			return nil, errors.New("no space left on device")
 		}
-		return atomicfile.Stage(path, data, mode)
+		s, err := atomicfile.Stage(path, data, mode)
+		m.cut("stage")
+		return s, err
 	}
 	r.commit = func(s *atomicfile.Staged) error {
 		if m.failing("commit") {
 			return errors.New("rename: input/output error")
 		}
-		return s.Commit()
+		err := s.Commit()
+		m.cut("commit")
+		return err
 	}
 	old := writeUnit(t, r, app("api"), true)
 	m.unit, m.loaded, m.playedUnit, m.played, m.active = old, old.Content, old.Content, old.Manifest, running
 	next := app("api")
 	next.UserNS = "keep-id"
 	next.SetManifest(append([]byte("# next\n"), old.Manifest...))
-	return old, m, r.Apply(context.Background(), next)
+	return r, old, next
 }
 
 // requirePrevious checks that the old version is on disk, loaded, and running exactly when it ran before.
@@ -244,6 +276,67 @@ func TestAnApplyPutsTheNewVersionInPlace(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(old.Path); bytes.Equal(got, old.Content) || !bytes.Equal(m.playedUnit, got) {
 		t.Errorf("the new unit is not the one running:\n%s", m.playedUnit)
+	}
+}
+
+// An apply of a version that never starts is killed at each step from its stop to the rollback's restart (#63).
+// The next pass sees the update cut short, puts the previous version back, and runs it if it ran before.
+func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
+	for _, kill := range []struct {
+		window string
+		step   string
+		call   int
+	}{
+		{"the update's stop", "stop", 1},
+		{"the update's manifest rename", "commit", 1},
+		{"the update's unit rename", "commit", 2},
+		{"the update's reload", "daemon-reload", 1},
+		{"the new version's start", "restart", 1},
+		{"the rollback's stop", "stop", 2},
+		{"the rollback's unit staging", "stage", 3},
+		{"the rollback's unit rename", "commit", 3},
+		{"the rollback's manifest staging", "stage", 4},
+		{"the rollback's manifest rename", "commit", 4},
+		{"the rollback's reload", "daemon-reload", 2},
+		{"the rollback's restart", "restart", 2},
+	} {
+		for _, running := range []bool{true, false} {
+			if kill.call == 2 && kill.step == "restart" && !running {
+				continue // nothing to restart
+			}
+			t.Run(strings.ReplaceAll(kill.window, " ", "_")+map[bool]string{true: "/running", false: "/stopped"}[running], func(t *testing.T) {
+				m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{kill.step: kill.call}, killed: make(chan struct{})}
+				r, old, next := setUpUpdate(t, running, m)
+				done := make(chan error, 1)
+				go func() { done <- r.Apply(context.Background(), next) }()
+				select {
+				case <-m.killed:
+				case err := <-done:
+					t.Fatalf("running %v: the apply was not killed: %v", running, err)
+				}
+				m.kill = nil
+
+				state, err := r.Inspect(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u, _ := r.rend.Render(next); state.Apps["api"].UnitFileHash == model.HashBytes(u.Content) {
+					t.Errorf("running %v: Inspect does not show the update cut short; the planner would leave it as it is", running)
+				}
+				err = r.Apply(context.Background(), next)
+				restored := "\nthe previous version runs again"
+				if !running {
+					restored = "\nthe previous version is back, stopped as it was"
+				}
+				if err == nil || !strings.HasSuffix(err.Error(), restored) {
+					t.Errorf("running %v: want the failed start and %q, got %v", running, restored, err)
+				}
+				requirePrevious(t, old, m, running)
+				if _, err := os.Stat(r.markerPath("api")); !os.IsNotExist(err) {
+					t.Errorf("running %v: the marker is still there: %v", running, err)
+				}
+			})
+		}
 	}
 }
 
@@ -393,7 +486,10 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireGone("an apply", leftovers)
-	leftovers = plant()
+	leftovers = append(plant(), r.markerPath("api"))
+	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Remove(context.Background(), "api"); err != nil {
 		t.Fatal(err)
 	}
