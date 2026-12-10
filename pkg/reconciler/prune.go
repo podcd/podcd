@@ -82,9 +82,10 @@ func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, 
 	for _, n := range desired.Networks {
 		wantedNet[n.Name] = true
 	}
-	// Prune updates nothing: a network an application staying on the host joins stays too.
-	for name := range actual.Apps {
-		if !slices.Contains(apps, name) {
+	// Prune updates nothing: a network an application staying on the host joins stays too. So does one a foreign
+	// application or a conflicting one, whose removal is refused, joins: as in a reconcile, they are its users.
+	for name, a := range actual.Apps {
+		if !slices.Contains(apps, name) || a.Conflict != "" {
 			staying[name] = true
 		}
 	}

@@ -246,12 +246,12 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
 	case c.git == "update" && !slices.Contains([]string{"none", "subnet"}, c.net): // the network change already updates api
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
-	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad"}, c.host):
+	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net"}, c.host):
 	case c.host == "foreign" && c.net != "none" && c.net != "subnet": // the whole plan is refused, whatever else changes
-	case c.host == "foreign-on-net" && c.git != "none" && c.git != "update":
+	case c.host == "foreign-on-net" && c.git == "create":
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
-	case c.op == "prune" && (c.out != "ok" || c.git != "none" || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
-		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict"}, c.host)):
+	case c.op == "prune" && (c.out != "ok" || c.git != "none" && (c.git != "delete-prune" || !slices.Contains([]string{"conflict", "foreign-on-net"}, c.host)) || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
+		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict", "foreign-on-net"}, c.host)):
 	default:
 		return true
 	}
