@@ -313,14 +313,21 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if out == "cancelled" {
 		startErr = errors.Join(startErr, ctx.Err())
 	}
+	down := fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", startErr, app.Name)
 	if !hasOld {
 		a.ctr = nil
+		if h.docker && (oldManifest == nil) != (oldUnit == nil) {
+			return down
+		}
 		return startErr
 	}
 	a.ctr = nil
 	a.unit, a.manifest = oldUnit, oldManifest
 	if out == "restore-failed" {
 		return fmt.Errorf("%w\nputting the previous version back: injected: restore failed", startErr)
+	}
+	if oldUnit == nil { // podman: the manifest goes back, but no unit runs it
+		return down
 	}
 	if h.docker || wasRunning { // docker's restore always plays the old manifest
 		if err := h.start(app.Name, a.unit, a.manifest); err != nil {

@@ -427,7 +427,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err := r.commit(newUnit); err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
-	return r.up(ctx, app.Name, data, files)
+	err = r.up(ctx, app.Name, data, files)
+	if err != nil && (manifestErr == nil) != (unitErr == nil) {
+		// Half a previous version: up replaced whatever containers ran, and nothing on disk can run again.
+		err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", err, app.Name)
+	}
+	return err
 }
 
 // rolledBack is an apply's error once the previous version runs again.

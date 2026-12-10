@@ -273,7 +273,7 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 }
 
 // A manifest without its record is no previous version: a removal, or a first install, cut short between the
-// two files. The failed apply leaves its own files, as a first install does.
+// two files. The failed apply leaves its own files, as a first install does, and says the application is down.
 func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
 	next := appImage("web", "docker.io/library/nginx:2")
 	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
@@ -291,8 +291,9 @@ func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = r.Apply(context.Background(), next)
-	if err == nil || strings.Contains(err.Error(), "previous version") {
-		t.Fatalf("want the new version's error alone, got %v", err)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; web is down") ||
+		errors.Is(err, runtime.ErrRolledBack) {
+		t.Fatalf("want the new version's error and web down, no rollback, got %v", err)
 	}
 	if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
 		t.Fatalf("nothing old is brought up: %d ups in %+v", n, f.calls)

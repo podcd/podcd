@@ -638,7 +638,7 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 }
 
 // A manifest without its unit (a first apply killed between its two renames) had nothing running: even when
-// systemd cannot be asked, the rollback removes the new unit and starts nothing.
+// systemd cannot be asked, the rollback removes the new unit, starts nothing and says the application is down.
 func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}, showFails: true}
 	r, _ := newRuntime(t, m.run)
@@ -650,8 +650,9 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	next := app("api")
 	next.UserNS = "keep-id"
 	err := r.Apply(context.Background(), next)
-	if err == nil || strings.Contains(err.Error(), "putting the previous version back") {
-		t.Errorf("want only the failed start, got %v", err)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+		errors.Is(err, runtime.ErrRolledBack) {
+		t.Errorf("want the failed start and api down, no rollback, got %v", err)
 	}
 	if _, statErr := os.Stat(old.Path); !os.IsNotExist(statErr) {
 		t.Errorf("the new unit was left in place: %v", statErr)
