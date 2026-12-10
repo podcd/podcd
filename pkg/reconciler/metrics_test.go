@@ -86,6 +86,7 @@ func TestMetricsStayBehindWhileAnApplicationIsOutOfSync(t *testing.T) {
 	rt := newFakeRuntime()
 	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
 	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api")
 	e.cfg.RetryLimit = 0
 	behind := func(want string) {
 		t.Helper()

@@ -182,6 +182,13 @@ func (f *fakeRuntime) RemoveNetwork(_ context.Context, name string) error {
 	return nil
 }
 
+// onHost puts a previous version of each application on the host, running.
+func (f *fakeRuntime) onHost(apps ...string) {
+	for _, app := range apps {
+		f.apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: "previous", UnitState: model.UnitActive}
+	}
+}
+
 // appliedCount is safe to call while the engine is running on another goroutine.
 func (f *fakeRuntime) appliedCount() int {
 	f.mu.Lock()
@@ -491,6 +498,7 @@ func TestARolledBackVersionIsRetriedThenDegraded(t *testing.T) {
 	rt := newFakeRuntime()
 	rt.applyErr = fmt.Errorf("starting podcd-api.service: failed\nthe previous version runs again: %w", runtime.ErrRolledBack)
 	e, repo := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
 	e.cfg.RetryLimit = 1
 	pass := func(opts Options, wantTried, wantAttempts int, wantErr, wantMetrics string) {
 		t.Helper()
@@ -544,6 +552,7 @@ func TestADegradedApplicationIsRetriedAfterTheInterval(t *testing.T) {
 	rt := newFakeRuntime()
 	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
 	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
 	e.cfg.RetryLimit, e.cfg.DegradedRetryInterval = 0, time.Hour
 	pass := func(wantTried int) {
 		t.Helper()
@@ -629,6 +638,7 @@ func TestAManualReconcileRetriesEveryDegradedApplication(t *testing.T) {
 	rt := newFakeRuntime()
 	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
 	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api", "web") // a previous version: only an update rolls back
 	e.cfg.RetryLimit = 0
 	_, _ = e.Reconcile(context.Background(), Options{}) // api degraded
 	_, _ = e.Reconcile(context.Background(), Options{}) // web degraded

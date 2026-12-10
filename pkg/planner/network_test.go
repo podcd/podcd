@@ -245,9 +245,9 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 		}
 	}
 
-	// Gone from the host: not created again while degraded.
+	// Gone from the host: no previous version to protect, Git's version is created and not called degraded.
 	p, err := Build(desired(bad), actual(), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
-	if err != nil || len(p.Changes()) != 0 || p.Actions[0].Degraded != "used up" {
+	if err != nil || p.Actions[0].Type != model.ActionCreate || p.Actions[0].Degraded != "" {
 		t.Errorf("a degraded application gone from the host: %+v, %v", p.Actions, err)
 	}
 	// In sync with Git: not degraded, whatever the record says.

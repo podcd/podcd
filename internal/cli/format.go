@@ -106,12 +106,15 @@ func printOutOfSync(out io.Writer, st reconciler.Status) {
 			continue
 		}
 		if w == nil {
-			fmt.Fprintln(out, "\nout of sync (previous version back)")
+			fmt.Fprintln(out, "\nout of sync")
 			w = table(out)
 		}
 		verdict := "retrying"
 		if reconciler.Degraded(rec, st.RetryLimit) {
-			verdict = "DEGRADED"
+			verdict = "DEGRADED, previous version runs"
+		}
+		if _, ok := st.Actual.Apps[name]; !ok && st.Actual.Apps != nil {
+			verdict = "not on this host: created every pass"
 		}
 		lines := strings.Split(o.Error, "\n")
 		fmt.Fprintf(w, "  %s\t%s\t%d failed of 1+%d\t%s\t%s (%s)\n", name, verdict, o.Attempts, st.RetryLimit,

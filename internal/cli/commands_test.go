@@ -451,13 +451,21 @@ func TestStatusShowsOutOfSyncAndDegraded(t *testing.T) {
 		"ok":  {},
 	}}})
 	out := b.String()
-	for _, want := range []string{"out of sync (previous version back)", "api", "DEGRADED", "2 failed of 1+1", "abcdef012345", "applying api: starting failed (the previous version runs again)", "web", "retrying"} {
+	for _, want := range []string{"out of sync\n", "api", "DEGRADED, previous version runs", "2 failed of 1+1", "abcdef012345", "applying api: starting failed (the previous version runs again)", "web", "retrying"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "ok") {
 		t.Errorf("an application in sync is listed:\n%s", out)
+	}
+
+	// Nothing of a degraded application on the host: no previous version runs.
+	b.Reset()
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, Actual: model.ActualState{Apps: map[string]model.ActualApp{}},
+		State: state.State{Applications: map[string]state.AppRecord{"api": {OutOfSync: &state.OutOfSync{SpecHash: "ab", Attempts: 2, Error: "x"}}}}})
+	if !strings.Contains(b.String(), "not on this host") || strings.Contains(b.String(), "previous version") {
+		t.Errorf("a degraded application gone from the host claims a previous version:\n%s", b.String())
 	}
 }
 

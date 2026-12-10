@@ -54,16 +54,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 
 		cur, exists := actual.Apps[app.Name]
 		stale := cur.UnitFileHash != model.HashBytes(unit.Content)
-		running := *app // the version whose containers and networks run: Git's, or the one on disk when degraded
-		if !stale {
+		running := *app        // the version whose containers and networks run: Git's, or the one on disk when degraded
+		if !stale || !exists { // nothing of the app on the host: no previous version to protect, Git's is created
 			degraded = ""
 		}
 		if degraded != "" {
 			running = model.Application{InitContainers: onDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
 		}
 		switch {
-		case !exists && degraded != "":
-			act(model.ActionNoOp, "degraded")
 		case !exists:
 			act(model.ActionCreate, "not present on this host", imageDetails(*app)...)
 		case !cur.Managed:
