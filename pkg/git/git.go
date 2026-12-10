@@ -105,9 +105,7 @@ func (r *Repository) Fetch(ctx context.Context) error {
 		return r.clone(ctx)
 	}
 	if _, err := r.remote(ctx, r.Dir, "fetch", "--progress", "--prune", "--tags", "--force", "origin"); err != nil {
-		// A remote that went silent is offline. One that still answers means the checkout is what failed
-		// (corrupt objects): clone it again.
-		if ctx.Err() == nil && !errors.Is(err, subprocess.ErrStalled) && r.answers(ctx) {
+		if ctx.Err() == nil && !errors.Is(err, subprocess.ErrStalled) && corrupt(err) {
 			return r.clone(ctx)
 		}
 		return r.fetchErr(ctx, "repository "+r.Name, err)
@@ -115,10 +113,32 @@ func (r *Repository) Fetch(ctx context.Context) error {
 	return nil
 }
 
-// answers reports whether the remote lists its refs, without reading the local checkout.
-func (r *Repository) answers(ctx context.Context) bool {
-	_, err := r.remote(ctx, filepath.Dir(r.Dir), "ls-remote", "--", r.URL, "HEAD")
-	return err == nil
+// corruptMarkers are git's own messages for objects the checkout cannot read.
+var corruptMarkers = []string{
+	"fatal: bad object ",                 // a ref names an unreadable object
+	") is corrupt",                       // fatal: loose|packed object <sha> (stored in <path>) is corrupt
+	"error: object file ",                // error: object file <path> is empty
+	"did not send all necessary objects", // the checkout lacks objects its refs need
+}
+
+// corrupt reports whether a failed fetch names a broken local object. Only that is worth a clone: a
+// remote error, a dropped link, a timeout or a full disk would fail the clone the same way, every pass.
+func corrupt(err error) bool {
+	msg := err.Error()
+	if strings.Contains(msg, "No space left on device") {
+		return false
+	}
+	for line := range strings.SplitSeq(msg, "\n") {
+		if strings.Contains(line, "remote: ") { // the server's own output
+			continue
+		}
+		for _, m := range corruptMarkers {
+			if strings.Contains(line, m) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fetchErr wraps a failed fetch or clone in ErrOffline, unless the caller cancelled it: an interrupted

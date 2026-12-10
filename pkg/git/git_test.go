@@ -397,6 +397,72 @@ func TestACorruptCheckoutIsClonedAgain(t *testing.T) {
 	}
 }
 
+// A corrupt loose object is cloned again too.
+func TestACorruptLooseObjectIsClonedAgain(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	sha, err := repo.Sync(ctx) // a small fetch leaves loose objects
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := filepath.Join(repo.Dir, ".git", "objects", sha[:2], sha[2:])
+	if err := os.Chmod(loose, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, loose, "corrupt")
+
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "three\n")
+	run(t, upstream, "commit", "--quiet", "-am", "third")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	if got, err := repo.Sync(ctx); err != nil || got != want {
+		t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", got, err, want)
+	}
+}
+
+// A fetch that fails on the remote's side or runs out of time is offline, never a full clone, even while
+// the remote still answers.
+func TestAFailingRemoteIsNotClonedAgain(t *testing.T) {
+	for name, uploadPack := range map[string]string{
+		"the remote hangs up": `GIT_PROTOCOL= exec git upload-pack --advertise-refs "$@"`, // lists refs, sends no pack
+		"timeout":             `sleep 5; exec git upload-pack "$@"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("sh"); err != nil {
+				t.Skip("no sh")
+			}
+			ctx := context.Background()
+			upstream := newUpstream(t)
+			repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+			sha, err := repo.Sync(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := filepath.Join(t.TempDir(), "upload-pack")
+			writeFile(t, script, "#!/bin/sh\n"+uploadPack+"\n")
+			if err := os.Chmod(script, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run(t, repo.Dir, "config", "remote.origin.uploadpack", script) // a clone would not keep it
+			repo.Timeout = 2 * time.Second
+			writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+			run(t, upstream, "commit", "--quiet", "-am", "second")
+
+			if got, err := repo.Sync(ctx); !errors.Is(err, ErrOffline) || got != sha {
+				t.Fatalf("Sync() = %s, %v; want offline on %s", got, err, sha)
+			}
+			if out := run(t, repo.Dir, "config", "remote.origin.uploadpack"); strings.TrimSpace(out) != script {
+				t.Fatalf("the checkout was cloned again")
+			}
+		})
+	}
+}
+
 // #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
 func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	ctx := context.Background()
