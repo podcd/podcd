@@ -29,8 +29,8 @@ var square = []string{
 // blue is the mark's #2d81ff as a 24-bit foreground colour.
 const blue, reset = "\x1b[38;2;45;129;255m", "\x1b[0m"
 
-// printBanner writes the mark and the version when the agent starts; nothing with JSON logs, which stay one document
-// per line. The square is blue on a terminal, unless NO_COLOR is set.
+// printBanner writes the mark and the version once the agent is set up, before it runs; nothing with JSON logs, which
+// stay one document per line. The square is blue on a terminal, unless NO_COLOR is set.
 func printBanner(w io.Writer, logFormat string) {
 	if logFormat == "json" {
 		return

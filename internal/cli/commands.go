@@ -206,10 +206,10 @@ func newRunCommand(f *configFlags) *cobra.Command {
 		Short:   "reconcile in a loop (this is what the systemd service runs)",
 		Args:    cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
-			printBanner(os.Stderr, env.cfg.LogFormat)
 			if env.cfg.MetricsEnabled {
 				startMetrics(ctx, env)
 			}
+			printBanner(os.Stderr, env.cfg.LogFormat) // set up: the agent runs from here
 			return env.engine.Run(ctx)
 		}),
 	}
