@@ -72,7 +72,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case stale && degraded == "":
+			// The version on disk first, on its recreated network: a failed update puts back a running version.
+			if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); len(nets) > 0 &&
+				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 {
+				act(model.ActionRestart, "network "+strings.Join(nets, ", ")+" is recreated")
+			}
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
+		case len(changedNetworks(running, recreated)) > 0:
+			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
 		case cur.UnitState == model.UnitRestarting:
 			// Report only: systemd restarts it already; a restart from here would reset its count and nothing more.
 			act(model.ActionNoOp, model.CrashLooping(cur.UnitRestarts)+", should be running")
@@ -83,8 +90,6 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		case len(deadContainers(cur, running)) > 0:
 			// systemd only watches the service container; a dead workload container leaves the unit active.
 			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, running), ", ")+", should be running")
-		case len(changedNetworks(running, recreated)) > 0:
-			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
 		case stale:
 			act(model.ActionNoOp, "degraded")
 		default:
@@ -269,7 +274,8 @@ func changedNetworks(app model.Application, recreated map[string]bool) []string 
 }
 
 // rank orders removals before creations (freeing host ports), with networks
-// between the applications leaving them and those joining them.
+// between the applications leaving them and those joining them. Restarts come
+// first of the rest: a version on disk holds no port Git gives another.
 func rank(a model.Action) int {
 	if a.Kind == model.KindNetwork {
 		switch a.Type {
@@ -284,11 +290,11 @@ func rank(a model.Action) int {
 	switch a.Type {
 	case model.ActionDelete:
 		return 0
-	case model.ActionUpdate:
-		return 3
-	case model.ActionCreate:
-		return 4
 	case model.ActionRestart:
+		return 3
+	case model.ActionUpdate:
+		return 4
+	case model.ActionCreate:
 		return 5
 	default:
 		return 9
