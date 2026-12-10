@@ -33,6 +33,8 @@ func Run(ctx context.Context, c Command) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, c.Bin, c.Args...)
 	cmd.Dir = c.Dir
+	// A killed tool's children (git's remote helper) can hold the pipes open; stop waiting for them.
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = c.Env
 	if c.Stdin != "" {
 		cmd.Stdin = strings.NewReader(c.Stdin)

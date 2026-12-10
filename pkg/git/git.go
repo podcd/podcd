@@ -23,6 +23,9 @@ var ErrOffline = errors.New("git remote unreachable")
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
+// stallSeconds: an http(s) transfer below 1000 bytes/s for this long is a stalled remote.
+var stallSeconds = 30
+
 // Repository is a local checkout of one remote repository.
 type Repository struct {
 	Name     string
@@ -260,7 +263,9 @@ func (r *Repository) env() []string {
 		"LC_ALL=C",
 	)
 
-	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15"
+	// A remote that accepts and then stops answering fails in about 30 s, not at the end of Timeout.
+	env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
+	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2"
 	if r.Auth.SSHKeyPath != "" {
 		ssh += " -o IdentitiesOnly=yes -i " + shellQuote(r.Auth.SSHKeyPath)
 	}

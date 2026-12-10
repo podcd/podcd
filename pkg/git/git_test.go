@@ -3,11 +3,13 @@ package git
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newUpstream creates a real local repository to clone from. A file:// remote
@@ -320,33 +322,6 @@ func TestADeletedRemoteBranchIsMissingNotTheFirstClone(t *testing.T) {
 	}
 }
 
-// #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
-func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
-	ctx := context.Background()
-	upstream := newUpstream(t)
-	repo := New("infra", upstream, "main", "", t.TempDir())
-	sha, err := repo.Sync(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	repo.URL = filepath.Join(t.TempDir(), "typo.git")
-	if _, err := repo.Sync(ctx); err == nil {
-		t.Fatal("a URL that does not exist must fail")
-	}
-	if head, err := repo.Head(ctx); err != nil || head != sha {
-		t.Fatalf("the old checkout must survive a failed clone: head %s, %v; want %s", head, err, sha)
-	}
-
-	repo.URL = upstream
-	if got, err := repo.Sync(ctx); err != nil || got != sha {
-		t.Fatalf("Sync() = %s, %v; want %s", got, err, sha)
-	}
-	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(repo.Dir), ".*-infra")); len(left) != 0 {
-		t.Fatalf("clone folders left behind: %v", left)
-	}
-}
-
 // #58: a checkout that is not a working repository is cloned again.
 func TestABrokenCheckoutIsClonedAgain(t *testing.T) {
 	for name, breakIt := range map[string]func(t *testing.T, dir string){
@@ -381,5 +356,70 @@ func TestABrokenCheckoutIsClonedAgain(t *testing.T) {
 				t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", sha, err, want)
 			}
 		})
+	}
+}
+
+// #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
+func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	sha, err := repo.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repo.URL = filepath.Join(t.TempDir(), "typo.git")
+	if _, err := repo.Sync(ctx); err == nil {
+		t.Fatal("a URL that does not exist must fail")
+	}
+	if head, err := repo.Head(ctx); err != nil || head != sha {
+		t.Fatalf("the old checkout must survive a failed clone: head %s, %v; want %s", head, err, sha)
+	}
+
+	repo.URL = upstream
+	if got, err := repo.Sync(ctx); err != nil || got != sha {
+		t.Fatalf("Sync() = %s, %v; want %s", got, err, sha)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(repo.Dir), ".*-infra")); len(left) != 0 {
+		t.Fatalf("clone folders left behind: %v", left)
+	}
+}
+
+// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout.
+func TestAStalledRemoteFailsFast(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		var held []net.Conn // hold each connection open, say nothing
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				for _, c := range held {
+					_ = c.Close()
+				}
+				return
+			}
+			held = append(held, c)
+		}
+	}()
+	defer func(s int) { stallSeconds = s }(stallSeconds)
+	stallSeconds = 2
+
+	repo := New("infra", "http://"+ln.Addr().String()+"/infra.git", "main", "", t.TempDir())
+	repo.Timeout = 40 * time.Second
+	start := time.Now()
+	_, err = repo.Sync(context.Background())
+	if !errors.Is(err, ErrOffline) {
+		t.Fatalf("a stalled remote is offline, got %v", err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("a stalled remote took %s to fail", took)
 	}
 }
