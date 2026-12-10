@@ -33,6 +33,19 @@ Per application of the `Host`, desired against actual:
 - `jitter` adds a random delay to `interval`, so a fleet does not hit Git in lockstep.
 - `imagePrune` (off by default, e.g. `24h`): after a successful reconcile, remove images no container uses (`podman image prune --all`).
 
+## Agents per host
+
+| Setup | Support |
+|---|---|
+| One agent per host | Supported |
+| Several agents on one host | Possible, but experimental and not encouraged |
+
+Every agent of a user labels its containers and networks the same way, and treats any labelled one as its own. With `prune` on, one agent removes the applications of the others. To run more than one agent anyway:
+
+- Give each its own `unitDir` and `stateDir`.
+- Declare each application name in one agent only.
+- Set `prune: false` on every agent but one.
+
 ## State
 
 `~/.local/state/podcd/state.json`: host identity, last revisions, last success and failure, per-application history. Metadata only, safe to delete; `podcd status` reads it offline.
