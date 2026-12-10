@@ -1214,7 +1214,7 @@ func TestABusyPassWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Release()
+	defer func() { _ = lock.Release() }()
 	if _, err := e.Reconcile(context.Background(), Options{}); err == nil {
 		t.Fatal("want the lock error")
 	}
@@ -1246,6 +1246,7 @@ func TestAPassThatPlannedIsObserved(t *testing.T) {
 	}
 }
 
+//nolint:gosec // a test Secret, not a credential
 const appWithSecret = `apiVersion: v1
 kind: Secret
 metadata: {name: db}

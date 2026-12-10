@@ -62,10 +62,10 @@ func TestAnUnwritableStateDirIsAnError(t *testing.T) {
 		t.Skip("root writes anywhere")
 	}
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a directory made read-only so the file cannot be created
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restored for cleanup
 	if _, err := EnsureInstallationID(dir); err == nil {
 		t.Fatal("want an error")
 	}
