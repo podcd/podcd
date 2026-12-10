@@ -163,7 +163,9 @@ func TestNetworkOfAProtectedApplicationIsKept(t *testing.T) {
 // A network a degraded application's version on disk joins is kept: that version still runs on it.
 func TestNetworkOfADegradedApplicationIsKept(t *testing.T) {
 	n := network("backend", "")
-	act := withNetworks(actual(running(t, appOn("api", "backend"))), existing(t, n))
+	cur := running(t, appOn("api", "backend"))
+	cur.ManifestContent = []byte("kind: Pod\n")
+	act := withNetworks(actual(cur), existing(t, n))
 	p, err := Build(desired(app("api", "img@sha256:b")), act, rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
 	if err != nil {
 		t.Fatal(err)
@@ -269,5 +271,26 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 	p, err = Build(desired(bad), actual(running(t, bad)), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
 	if err != nil || p.Actions[0].Degraded != "" || p.Actions[0].Reason != "up to date" {
 		t.Errorf("an application in sync: %+v, %v", p.Actions, err)
+	}
+}
+
+// A degraded application whose unit or manifest is gone has no version on disk to restart: Git's is applied.
+func TestADegradedApplicationWithoutItsFilesIsUpdated(t *testing.T) {
+	gone := map[string]func(*model.ActualApp){
+		"unit": func(c *model.ActualApp) {
+			c.UnitFile, c.UnitFileHash, c.UnitContent, c.UnitState = "", "", nil, model.UnitMissing
+		},
+		"manifest": func(c *model.ActualApp) {
+			c.UnitFileHash, c.ManifestContent, c.UnitState = "manifest-drift:"+c.UnitFileHash, nil, model.UnitFailed
+		},
+	}
+	for name, change := range gone {
+		cur := running(t, app("api", "img@sha256:a"))
+		cur.ManifestContent = []byte("kind: Pod\n")
+		change(&cur)
+		p, err := Build(desired(app("api", "img@sha256:b")), actual(cur), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+		if err != nil || p.Actions[0].Type != model.ActionUpdate || p.Actions[0].Degraded != "" {
+			t.Errorf("%s gone: %+v, %v; want Git's version applied, not called degraded", name, p.Actions, err)
+		}
 	}
 }

@@ -96,7 +96,7 @@ func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	}
 	f.apps[app.Name] = model.ActualApp{
 		Name: app.Name, Managed: true, UnitFile: u.Path,
-		UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content,
+		UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content, ManifestContent: u.Manifest,
 		SpecHash: u.SpecHash, UnitState: model.UnitActive,
 	}
 	return f.applyErr // nil or a warning
@@ -192,7 +192,8 @@ func (f *fakeRuntime) RemoveNetwork(_ context.Context, name string) error {
 // onHost puts a previous version of each application on the host, running.
 func (f *fakeRuntime) onHost(apps ...string) {
 	for _, app := range apps {
-		f.apps[app] = model.ActualApp{Name: app, Managed: true, UnitFileHash: "previous", UnitState: model.UnitActive}
+		f.apps[app] = model.ActualApp{Name: app, Managed: true, UnitFile: "/units/podcd-" + app + ".kube", UnitFileHash: "previous",
+			ManifestContent: []byte("kind: Pod\n"), UnitState: model.UnitActive}
 	}
 }
 
