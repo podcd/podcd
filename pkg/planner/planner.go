@@ -230,10 +230,39 @@ func deadContainers(cur model.ActualApp, app model.Application) []string {
 }
 
 func updateReason(cur model.ActualApp, unit renderer.Unit) string {
-	if cur.SpecHash != unit.SpecHash {
+	switch {
+	case cur.SpecHash != unit.SpecHash && onlySecretsChanged(cur, unit):
+		return "a secret's value changed (in Git or in its store)"
+	case cur.SpecHash != unit.SpecHash:
 		return "configuration in Git changed"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:") && len(cur.ManifestContent) == 0:
+		return "manifest is missing"
+	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:"):
+		return "manifest changed on disk"
 	}
 	return "unit file differs from the rendered unit (edited by hand, or written by an older podcd)"
+}
+
+// onlySecretsChanged reports whether the unit and the manifest differ in Secret documents alone:
+// the spec hash covers resolved secrets, so a rotated value moves it without any change in Git.
+func onlySecretsChanged(cur model.ActualApp, unit renderer.Unit) bool {
+	if len(cur.ManifestContent) == 0 || !slices.Equal(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content))) {
+		return false
+	}
+	oldSecrets, oldRest := splitSecretLines(manifestLines(cur.ManifestContent))
+	newSecrets, newRest := splitSecretLines(manifestLines(unit.Manifest))
+	return slices.Equal(oldRest, newRest) && !slices.Equal(oldSecrets, newSecrets)
+}
+
+func splitSecretLines(lines []string) (secrets, rest []string) {
+	for _, l := range lines {
+		if strings.HasPrefix(l, "Secret ") && strings.Contains(l, ": (values redacted; hash ") {
+			secrets = append(secrets, l)
+		} else {
+			rest = append(rest, l)
+		}
+	}
+	return secrets, rest
 }
 
 // changeDetails lists the unit and manifest lines an update changes.

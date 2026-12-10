@@ -297,3 +297,50 @@ func TestPlanNeverPrintsManifestSecretValues(t *testing.T) {
 		}
 	}
 }
+
+// The update reason names what moved: a missing or edited manifest on disk,
+// or a secret value alone, is not a change in Git.
+func TestUpdateReasonNamesWhatChanged(t *testing.T) {
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: api\n"
+	secret := func(v string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  password: " + v + "\n"
+	}
+	withManifest := func(m string) model.Application {
+		a := model.Application{Name: "api", RestartPolicy: "always"}
+		a.SetManifest([]byte(m))
+		return a
+	}
+	onDisk := func(a model.Application, manifest []byte, drift bool) model.ActualApp {
+		cur := running(t, a)
+		cur.ManifestContent = manifest
+		if drift {
+			cur.UnitFileHash = "manifest-drift:" + cur.UnitFileHash
+		}
+		return cur
+	}
+	before := withManifest(pod + "\n---\n" + secret("YQ=="))
+	rotated := withManifest(pod + "\n---\n" + secret("Yg=="))
+	edited := withManifest(pod + "  labels: {tier: web}\n\n---\n" + secret("Yg=="))
+
+	for _, tc := range []struct {
+		name string
+		want model.Application
+		cur  model.ActualApp
+		says string
+	}{
+		{"manifest deleted", before, onDisk(before, nil, true), "manifest is missing"},
+		{"manifest edited", before, onDisk(before, []byte(pod+"# edited\n"), true), "manifest changed on disk"},
+		{"secret rotated", rotated, onDisk(before, before.Manifest, false), "a secret's value changed (in Git or in its store)"},
+		{"pod and secret changed", edited, onDisk(before, before.Manifest, false), "configuration in Git changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Build(desired(tc.want), actual(tc.cur), rend(), Options{Prune: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionUpdate || p.Actions[0].Reason != tc.says {
+				t.Fatalf("want update %q, got %+v", tc.says, p.Actions)
+			}
+		})
+	}
+}
