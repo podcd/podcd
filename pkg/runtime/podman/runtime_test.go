@@ -8,6 +8,7 @@ package podman
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,6 +596,39 @@ func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
 	r.settle = 100 * time.Millisecond
 	if h := r.WaitHealthy(context.Background(), model.Application{Name: "api"}); h.OK() {
 		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
+	}
+}
+
+// An app container that crashes until a sidecar is ready restarts early in the wait, then runs: the wait
+// lasts until its restart window ends, so it reads healthy. A crash loop's window keeps moving: the wait
+// still ends, unhealthy, one window past its retries at most.
+func TestWaitHealthyWaitsOutAnEarlyRestartButNotACrashLoop(t *testing.T) {
+	waitInterval, waitRetries, restartWindow = 20*time.Millisecond, 2, 1500*time.Millisecond
+	t.Cleanup(func() { waitInterval, waitRetries, restartWindow = 2*time.Second, 15, 30*time.Second })
+	ps := func(started int64) string {
+		return fmt.Sprintf(`[{"Names":["api-web"],"State":"running","Status":"Up 1 second","Restarts":3,"StartedAt":%d,"Labels":{"io.podcd.app":"api"}}]`, started)
+	}
+	settled := time.Now().Unix()
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		return ps(settled), nil
+	})
+	if h := r.WaitHealthy(context.Background(), model.Application{Name: "api"}); !h.OK() {
+		t.Fatalf("restarts before the sidecar was ready must not fail the wait: %+v", h)
+	}
+
+	r, _ = newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		return ps(time.Now().Unix()), nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h := r.WaitHealthy(ctx, model.Application{Name: "api"}); h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "is restarting") {
+		t.Fatalf("a crash loop must end the wait unhealthy: %+v", h)
 	}
 }
 

@@ -23,14 +23,13 @@ import (
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
-// WaitHealthy polling; variables so tests can shorten them.
+// WaitHealthy polling, and restartWindow: a container restarted and started less than this ago is restarting,
+// not healthy (the restart count is cumulative). Variables so tests can shorten them.
 var (
-	waitRetries  = 15
-	waitInterval = 2 * time.Second
+	waitRetries   = 15
+	waitInterval  = 2 * time.Second
+	restartWindow = 30 * time.Second
 )
-
-// restartWindow: a container restarted and started less than this ago is restarting, not healthy. The restart count is cumulative.
-const restartWindow = 30 * time.Second
 
 // Options configures a Runtime.
 type Options struct {
@@ -692,14 +691,27 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 
 // Health: init containers completed and every regular container running.
 func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Health, error) {
+	h, _, err := r.health(ctx, app)
+	return h, err
+}
+
+// health is Health, and when the last restart window of its containers ends (zero when none runs).
+func (r *Runtime) health(ctx context.Context, app model.Application) (model.Health, time.Time, error) {
 	containers, err := r.listContainers(ctx, app.Name)
 	if err != nil {
-		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, err
+		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, time.Time{}, err
 	}
 	running := workload(containers[app.Name])
-	h := healthForContainers(app.Name, running, app.InitContainers, time.Now().UTC())
+	now := time.Now().UTC()
+	h := healthForContainers(app.Name, running, app.InitContainers, now)
 	if h.OK() {
-		return h, nil
+		return h, time.Time{}, nil
+	}
+	var settles time.Time
+	for _, c := range running {
+		if restarting(c, now) && c.started.Add(restartWindow).After(settles) {
+			settles = c.started.Add(restartWindow)
+		}
 	}
 	// Explain why: inspect containers that still exist, else read the journal.
 	var why string
@@ -711,7 +723,7 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 	if why != "" {
 		h.Message += "; " + why
 	}
-	return h, nil
+	return h, settles, nil
 }
 
 // lastContainerOutput returns the last container stdout/stderr lines (via conmon) from the unit's journal.
@@ -915,8 +927,11 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 	case <-ctx.Done():
 	case <-time.After(r.settle):
 	}
+	// A container that restarted early in the wait (a dependency not ready yet) gets its restart window, up to
+	// one window past the retries; a crash loop's window keeps moving past that limit.
+	limit := time.Now().Add(time.Duration(waitRetries)*waitInterval + restartWindow)
 	var last model.Health
-	for attempt := 0; attempt <= waitRetries; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -926,16 +941,16 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 			case <-time.After(waitInterval):
 			}
 		}
-		h, err := r.Health(ctx, app)
+		h, settles, err := r.health(ctx, app)
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}
 		last = h
-		if last.OK() {
+		windowEnds := settles.After(time.Now()) && !settles.After(limit) // a restart window to wait out
+		if last.OK() || attempt >= waitRetries && !windowEnds {
 			return last
 		}
 	}
-	return last
 }
 
 // PruneImages removes every image no container uses.

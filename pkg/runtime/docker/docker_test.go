@@ -324,6 +324,37 @@ func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
 	}
 }
 
+// An app container that crashes until a sidecar is ready restarts early in the wait, then runs: the wait
+// lasts until its restart window ends, so it reads healthy. A crash loop's window keeps moving: the wait
+// still ends, unhealthy, one window past its retries at most.
+func TestWaitHealthyWaitsOutAnEarlyRestartButNotACrashLoop(t *testing.T) {
+	waitSettle, waitInterval, waitRetries, restartWindow = 0, 20*time.Millisecond, 2, 500*time.Millisecond
+	t.Cleanup(func() {
+		waitSettle, waitInterval, waitRetries, restartWindow = 2*time.Second, 2*time.Second, 15, 30*time.Second
+	})
+	runtimeStartedAt := func(started func() time.Time) *Runtime {
+		r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "ps":
+				return `{"ID":"abc","Names":"api-web","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+			case "inspect":
+				return `{"Name":"/api-web","RestartCount":3,"State":{"StartedAt":"` + started().UTC().Format(time.RFC3339Nano) + `"}}` + "\n", nil
+			}
+			return "", nil
+		})
+		return r
+	}
+	settled := time.Now()
+	if h := runtimeStartedAt(func() time.Time { return settled }).WaitHealthy(context.Background(), app("api")); !h.OK() {
+		t.Fatalf("restarts before the sidecar was ready must not fail the wait: %+v", h)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h := runtimeStartedAt(time.Now).WaitHealthy(ctx, app("api")); h.Status != model.HealthUnhealthy || !strings.Contains(h.Message, "is restarting") {
+		t.Fatalf("a crash loop must end the wait unhealthy: %+v", h)
+	}
+}
+
 func TestApplyNetworkCreatesAdoptsAndRecreates(t *testing.T) {
 	var have bool
 	r, f := newRuntime(t, func(_ string, args []string) (string, error) {

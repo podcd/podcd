@@ -33,10 +33,9 @@ var (
 	waitInterval = 2 * time.Second
 	// waitSettle is how long WaitHealthy waits before its first verdict: a version that exits on start runs at first.
 	waitSettle = 2 * time.Second
+	// restartWindow: a container restarted and started less than this ago is restarting, not healthy. The restart count is cumulative.
+	restartWindow = 30 * time.Second
 )
-
-// restartWindow: a container restarted and started less than this ago is restarting, not healthy. The restart count is cumulative.
-const restartWindow = 30 * time.Second
 
 // labelNetwork marks podcd-created networks, as in the podman runtime.
 const labelNetwork = "io.podcd.network"
@@ -466,20 +465,33 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 
 // Health gives the same verdict as the podman runtime.
 func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Health, error) {
+	h, _, err := r.health(ctx, app)
+	return h, err
+}
+
+// health is Health, and when the last restart window of its containers ends (zero when none runs).
+func (r *Runtime) health(ctx context.Context, app model.Application) (model.Health, time.Time, error) {
 	containers, err := r.listContainers(ctx, app.Name)
 	if err != nil {
-		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, err
+		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, time.Time{}, err
 	}
 	running := workload(containers[app.Name])
 	r.readStarts(ctx, running)
-	h := healthForContainers(app.Name, running, app.InitContainers, time.Now().UTC())
+	now := time.Now().UTC()
+	h := healthForContainers(app.Name, running, app.InitContainers, now)
 	if h.OK() {
-		return h, nil
+		return h, time.Time{}, nil
+	}
+	var settles time.Time
+	for _, c := range running {
+		if restarting(c, now) && c.started.Add(restartWindow).After(settles) {
+			settles = c.started.Add(restartWindow)
+		}
 	}
 	if why := r.explain(ctx, troubled(running, app.InitContainers)); why != "" {
 		h.Message += "; " + why
 	}
-	return h, nil
+	return h, settles, nil
 }
 
 // readStarts fills restarts and started of running containers without a healthcheck from one docker inspect.
@@ -679,8 +691,11 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 	case <-ctx.Done():
 	case <-time.After(waitSettle):
 	}
+	// A container that restarted early in the wait (a dependency not ready yet) gets its restart window, up to
+	// one window past the retries; a crash loop's window keeps moving past that limit.
+	limit := time.Now().Add(time.Duration(waitRetries)*waitInterval + restartWindow)
 	var last model.Health
-	for attempt := 0; attempt <= waitRetries; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -690,16 +705,16 @@ func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.
 			case <-time.After(waitInterval):
 			}
 		}
-		h, err := r.Health(ctx, app)
+		h, settles, err := r.health(ctx, app)
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}
 		last = h
-		if last.OK() {
+		windowEnds := settles.After(time.Now()) && !settles.After(limit) // a restart window to wait out
+		if last.OK() || attempt >= waitRetries && !windowEnds {
 			return last
 		}
 	}
-	return last
 }
 
 // Logs returns the most recent lines every container of the project wrote.
