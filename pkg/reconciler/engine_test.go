@@ -786,7 +786,7 @@ func TestAProtectedApplicationKeepsItsOutOfSyncRecord(t *testing.T) {
 		"api": {Name: "api", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
 		"web": {Name: "web", OutOfSync: &state.OutOfSync{SpecHash: "x"}},
 	}}
-	clearOutOfSync(&st, model.DesiredState{}, model.ActualState{}, map[string]bool{"api": true})
+	clearOutOfSync(&st, model.DesiredState{}, model.ActualState{}, map[string]bool{"api": true}, nil)
 	if st.Applications["api"].OutOfSync == nil || st.Applications["web"].OutOfSync != nil {
 		t.Fatalf("want api (protected) kept and web (left Git) cleared: %+v", st.Applications)
 	}
@@ -1010,5 +1010,24 @@ func TestReconcileLogsInWithTheSecretRefAndRefusesConflictingPullSecrets(t *test
 	writeRepo(t, repo, strings.Replace(appWithPullSecrets, "spec:\n  containers:", "spec:\n  imagePullSecrets: [{name: other-pull}]\n  containers:", 1))
 	if _, err := e.Reconcile(ctx, Options{}); err == nil || !strings.Contains(err.Error(), "two different credentials") {
 		t.Fatalf("want a conflict, got %v", err)
+	}
+}
+
+// An update that keeps the spec hash (a manifest edited by hand) rolls back to the same spec hash on disk: the record
+// stays, so the version degrades instead of being retried every pass.
+func TestARolledBackUpdateAtTheSameSpecHashIsCounted(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cur := rt.apps["api"]
+	cur.UnitFileHash = "manifest-drift:" + cur.UnitFileHash
+	rt.apps["api"] = cur
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
+		t.Fatalf("applies tried %d, %v; want 2 and the degraded version skipped", rt.tried, err)
 	}
 }

@@ -301,7 +301,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	if err != nil {
 		e.log.Debug("local state could not be read", "error", err)
 	}
-	clearOutOfSync(&st, desired, actual, protected)
+	clearOutOfSync(&st, desired, actual, protected, e.rend)
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})
 	if err != nil {
 		return res, err
@@ -346,7 +346,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
 	res.Desired = desired
 
-	clearOutOfSync(&st, desired, actual, protected)
+	clearOutOfSync(&st, desired, actual, protected, e.rend)
 	degraded := e.degraded(st, actual, opts.Manual)
 	for _, app := range slices.Sorted(maps.Keys(degraded)) {
 		e.logDegraded(app, *st.Applications[app].OutOfSync)
@@ -607,17 +607,22 @@ func degradedMessage(app, hash string, attempts int) string {
 // clearOutOfSync drops records whose application Git no longer wants at that version, or whose version is on disk
 // (an apply that succeeded without its record saved). A protected application (its own resolution failed) keeps its
 // record: Git may still want that version.
-func clearOutOfSync(st *state.State, desired model.DesiredState, actual model.ActualState, protected map[string]bool) {
-	want := map[string]string{}
+func clearOutOfSync(st *state.State, desired model.DesiredState, actual model.ActualState, protected map[string]bool, rend *renderer.Renderer) {
+	want, unitHash := map[string]string{}, map[string]string{}
 	for _, a := range desired.Applications {
 		want[a.Name] = a.SpecHash()
+		if u, err := rend.Render(a); err == nil {
+			unitHash[a.Name] = model.HashBytes(u.Content)
+		}
 	}
 	for name, rec := range st.Applications {
 		o, cur := rec.OutOfSync, actual.Apps[name]
 		if o == nil {
 			continue
 		}
-		onDisk := cur.SpecHash == o.SpecHash && !strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate)
+		// The rendered unit, not the spec hash: a rollback of a hand-edited manifest leaves the same spec hash on disk.
+		h, rendered := unitHash[name]
+		onDisk := want[name] == o.SpecHash && rendered && cur.UnitFileHash == h
 		if !protected[name] && want[name] != o.SpecHash || onDisk {
 			rec.OutOfSync = nil
 			st.Applications[name] = rec
