@@ -440,7 +440,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		}
 		// stopUnitFile deletes the manifest the old unit names, normally this application's: the rollback
 		// writes it back.
-		retiring, replaced.manifest = true, true
+		retiring, retired, replaced.manifest = true, false, true // retired tells of the last one only
 		if err := r.stopUnitFile(ctx, stale); err != nil {
 			return err
 		}

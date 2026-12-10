@@ -400,9 +400,9 @@ func TestARefusedStopWithNothingToRunIsReported(t *testing.T) {
 	}
 }
 
-// applyOverLegacy applies a changed version of an application whose unit, under an older file name too when
-// current is set, names the application's manifest.
-func applyOverLegacy(t *testing.T, current bool, m *systemdModel) (renderer.Unit, error) {
+// applyOverLegacy applies a changed version of an application whose unit, under an older file name (and the
+// extra ones) too when current is set, names the application's manifest.
+func applyOverLegacy(t *testing.T, current bool, m *systemdModel, extra ...string) (renderer.Unit, error) {
 	t.Helper()
 	r, _ := newRuntime(t, m.run)
 	r.commit = func(s *atomicfile.Staged) error {
@@ -412,8 +412,10 @@ func applyOverLegacy(t *testing.T, current bool, m *systemdModel) (renderer.Unit
 		return s.Commit()
 	}
 	old := writeUnit(t, r, app("api"), true)
-	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-agent-api.kube"), old.Content, 0o644); err != nil {
-		t.Fatal(err)
+	for _, name := range append([]string{"podcd-agent-api.kube"}, extra...) {
+		if err := os.WriteFile(filepath.Join(r.unitDir, name), old.Content, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if !current {
 		if err := os.Remove(old.Path); err != nil {
@@ -441,15 +443,18 @@ func TestARetiredUnitIsReportedStopped(t *testing.T) {
 	}
 }
 
-// A unit under an older file name whose stop is refused is not reported stopped.
+// A unit under an older file name whose stop is refused is not reported stopped, also after another one was
+// retired.
 func TestARefusedRetireIsNotReportedStopped(t *testing.T) {
-	m := &systemdModel{fail: map[string][]int{"stop-refused": {2}}, calls: map[string]int{}}
-	old, err := applyOverLegacy(t, false, m)
-	if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's files are back; its unit under an older name may still run") {
-		t.Errorf("want the refused retire reported, got %v", err)
-	}
-	if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
-		t.Errorf("the manifest is not the previous one:\n%s", got)
+	for refused, extra := range map[int][]string{2: nil, 3: {"podcd-zz-api.kube"}} {
+		m := &systemdModel{fail: map[string][]int{"stop-refused": {refused}}, calls: map[string]int{}}
+		old, err := applyOverLegacy(t, false, m, extra...)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's files are back; its unit under an older name may still run") {
+			t.Errorf("stop %d refused: want the refused retire reported, got %v", refused, err)
+		}
+		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
+			t.Errorf("stop %d refused: the manifest is not the previous one:\n%s", refused, got)
+		}
 	}
 }
 
