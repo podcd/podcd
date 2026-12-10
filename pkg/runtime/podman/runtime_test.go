@@ -280,15 +280,18 @@ func TestInspectMarksTwoUnitFilesForOneApp(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true)
 	// A second file whose header claims the same app.
-	other := filepath.Join(r.unitDir, "podcd-api-copy.kube")
+	other := filepath.Join(r.unitDir, "podcd-api2.kube") // read second
 	content, _ := os.ReadFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")))
-	if err := os.WriteFile(other, content, 0o644); err != nil {
+	if err := os.WriteFile(other, append(content, "Network=podcd-extra.network\n"...), 0o600); err != nil { //nolint:gosec // a test temp directory
 		t.Fatal(err)
 	}
 	// The application is refused on its own, not guessed at; the rest of the host still reads.
 	state, err := r.Inspect(context.Background())
 	if err != nil || !strings.Contains(state.Apps["api"].Conflict, "two unit files") {
 		t.Fatalf("two files claiming one service must mark it: %v %+v", err, state.Apps["api"])
+	}
+	if !strings.Contains(string(state.Apps["api"].UnitContent), "Network=podcd-extra.network") {
+		t.Fatal("the networks either file names must count")
 	}
 }
 
@@ -299,7 +302,7 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	}
 
 	r, f := newRuntime(t, nil)
-	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		writeUnit(t, r, app(name), true)
 	}
 	f.respond = func(bin string, args []string) (string, error) {
@@ -309,7 +312,8 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 				"Id=podcd-f.service\nActiveState=activating\nSubState=auto-restart\nLoadState=loaded\nNRestarts=7\n\n" +
 				"Id=podcd-g.service\nActiveState=activating\nSubState=start\nLoadState=loaded\nNRestarts=3\n\n" +
 				"Id=podcd-c.service\nActiveState=failed\nLoadState=loaded\n\n" +
-				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n", nil
+				"Id=podcd-d.service\nActiveState=deactivating\nLoadState=loaded\n\n" +
+				"Id=podcd-h.service\nActiveState=deactivating\nSubState=stop-sigterm\nLoadState=loaded\nNRestarts=4\n", nil
 			// e is absent from the answer entirely
 		}
 		return "[]", nil
@@ -321,7 +325,7 @@ func TestParseShowBlocksAndUnitStateMapping(t *testing.T) {
 	want := map[string]model.UnitState{
 		"a": model.UnitActive, "b": model.UnitActivating, "c": model.UnitFailed,
 		"d": model.UnitState("deactivating"), "e": model.UnitMissing,
-		"f": model.UnitRestarting, "g": model.UnitRestarting, // waiting to restart, and the restart's own start
+		"f": model.UnitRestarting, "g": model.UnitRestarting, "h": model.UnitRestarting, // waiting to restart, the restart's own start, its stop
 	}
 	for name, w := range want {
 		if got := st.Apps[name].UnitState; got != w {

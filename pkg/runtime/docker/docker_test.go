@@ -8,12 +8,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/podcd/podcd/internal/atomicfile"
 	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 type call struct {
@@ -51,6 +55,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 		t.Fatal(err)
 	}
 	r.exec = f.run
+	r.settle = 0
 	return r, f
 }
 
@@ -162,21 +167,270 @@ func TestApplyWritesTheProjectAndBringsItUp(t *testing.T) {
 	if !strings.Contains(string(data), "container_name: web-nginx") {
 		t.Fatalf("unexpected compose file:\n%s", data)
 	}
-	if len(f.calls) != 1 || f.calls[0].args != "compose --project-name podcd-web --file "+compose+" up --detach --force-recreate --remove-orphans --quiet-pull" {
-		t.Fatalf("calls: %+v", f.calls)
+	want := []string{
+		"image inspect --format {{.Id}} pause:1",
+		"image inspect --format {{.Id}} docker.io/library/nginx:alpine",
+		"compose --project-name podcd-web --file " + compose + " up --detach --force-recreate --remove-orphans --quiet-pull",
+	}
+	if got := callArgs(f); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// psWebRunning is web's workload container up, as docker ps tells it.
+const psWebRunning = `{"ID":"88f54f1c0dc1bbbb","Names":"web-nginx","Image":"docker.io/library/nginx:alpine","State":"running","Status":"Up 2 seconds","Labels":"io.podcd.app=web,io.podcd.managed=true"}` + "\n"
+
+func callArgs(f *fake) []string {
+	var out []string
+	for _, c := range f.calls {
+		out = append(out, c.args)
+	}
+	return out
+}
+
+// appImage is app with another image, as an update would bring.
+func appImage(name, image string) model.Application {
+	a := app(name)
+	a.Image = image
+	a.SetManifest([]byte(strings.ReplaceAll(string(a.Manifest), "docker.io/library/nginx:alpine", image)))
+	return a
+}
+
+// withPullPolicy sets imagePullPolicy on the application's container.
+func withPullPolicy(a model.Application, policy string) model.Application {
+	a.SetManifest([]byte(strings.Replace(string(a.Manifest), "    image: "+a.Image+"\n", "    image: "+a.Image+"\n    imagePullPolicy: "+policy+"\n", 1)))
+	return a
+}
+
+// fileIs fails the test unless path holds want.
+func fileIs(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("%s: got %q (%v), want %q", path, got, err, want)
+	}
+}
+
+// A failed up puts the old record and manifest back and brings the old project up again.
+func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
+	old, next := app("web"), appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct {
+		name     string
+		failOld  bool
+		ps       string
+		wantText string
+	}{
+		{"old version comes back", false, psWebRunning, "\nthe previous version runs again"},
+		{"old version fails too", true, psWebRunning, "\nputting the previous version back: starting podcd-web: old broken"},
+		{"old version exits after its start", false, strings.Replace(psWebRunning, `"State":"running"`, `"State":"exited"`, 1),
+			"\nputting the previous version back: web-nginx is exited after its start"},
+		{"old version has no container", false, "", "\nputting the previous version back: no container runs after its start"},
+		{"containers cannot be listed", false, "fail", "\nputting the previous version back: listing containers: daemon gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, nil)
+			writeRecord(t, r, old, true)
+			u, err := r.rend.Render(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var played []string
+			f.respond = func(_ string, args []string) (string, error) {
+				if args[0] == "ps" && tc.ps == "fail" {
+					return "", errors.New("daemon gone")
+				}
+				if args[0] == "ps" {
+					return tc.ps, nil
+				}
+				if !slices.Contains(args, "up") {
+					return "", nil
+				}
+				compose, _ := os.ReadFile(r.composePath("web"))
+				played = append(played, string(compose))
+				switch {
+				case strings.Contains(string(compose), "nginx:2"):
+					return "", errors.New("new broken")
+				case tc.failOld:
+					return "", errors.New("old broken")
+				}
+				return "", nil
+			}
+			err = r.Apply(context.Background(), next)
+			if err == nil || !strings.Contains(err.Error(), "new broken") || !strings.HasSuffix(err.Error(), tc.wantText) {
+				t.Fatalf("want the new version's error, then %q; got %v", tc.wantText, err)
+			}
+			// The engine counts only a rollback that brought the old version back.
+			if errors.Is(err, runtime.ErrRolledBack) != (tc.name == "old version comes back") {
+				t.Fatalf("errors.Is(err, runtime.ErrRolledBack) = %v: %v", errors.Is(err, runtime.ErrRolledBack), err)
+			}
+			fileIs(t, u.Path, u.Content)
+			fileIs(t, u.ManifestPath, u.Manifest)
+			if len(played) != 2 || !strings.Contains(played[1], "image: docker.io/library/nginx:alpine") {
+				t.Fatalf("want the new project up, then the old one: %q", played)
+			}
+		})
+	}
+}
+
+// A manifest without its record is no previous version: a removal, or a first install, cut short between the
+// two files. The failed apply leaves its own files, as a first install does.
+func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
+	next := appImage("web", "docker.io/library/nginx:2")
+	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+		if slices.Contains(args, "up") {
+			return "", errors.New("new broken")
+		}
+		return "", nil
+	})
+	writeRecord(t, r, app("web"), true)
+	u, err := r.rend.Render(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(u.Path); err != nil {
+		t.Fatal(err)
+	}
+	err = r.Apply(context.Background(), next)
+	if err == nil || strings.Contains(err.Error(), "previous version") {
+		t.Fatalf("want the new version's error alone, got %v", err)
+	}
+	if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
+		t.Fatalf("nothing old is brought up: %d ups in %+v", n, f.calls)
+	}
+	fileIs(t, u.Path, u.Content)
+	fileIs(t, u.ManifestPath, u.Manifest)
+}
+
+// failWrites makes the runtime's staged writes fail where fail says so; step is "stage" or "commit".
+func failWrites(r *Runtime, fail func(step, path string, data []byte) bool) {
+	type staged struct {
+		path string
+		data []byte
+	}
+	seen := map[*atomicfile.Staged]staged{}
+	r.stage = func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error) {
+		if fail("stage", path, data) {
+			return nil, errors.New("no space left on device")
+		}
+		s, err := atomicfile.Stage(path, data, mode)
+		seen[s] = staged{path, data}
+		return s, err
+	}
+	r.commit = func(s *atomicfile.Staged) error {
+		if fail("commit", seen[s].path, seen[s].data) {
+			return errors.New("rename: input/output error")
+		}
+		return s.Commit()
+	}
+}
+
+// A manifest that cannot be put in place changes nothing; a record that cannot follow it puts the old pair back.
+func TestApplyCommitFailures(t *testing.T) {
+	next := appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct{ name, fails, want string }{
+		{"manifest", ".yaml", "writing manifest for web: rename: input/output error"},
+		{"record", ".kube", "writing unit for web: rename: input/output error\nthe previous version runs again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				return "", nil
+			})
+			writeRecord(t, r, app("web"), true)
+			u, err := r.rend.Render(app("web"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := false // the new file's commit only; the rollback's own succeeds
+			failWrites(r, func(step, path string, _ []byte) bool {
+				if failed || step != "commit" || !strings.HasSuffix(path, tc.fails) {
+					return false
+				}
+				failed = true
+				return true
+			})
+			if err := r.Apply(context.Background(), next); err == nil || err.Error() != tc.want {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			fileIs(t, u.Path, u.Content)
+			fileIs(t, u.ManifestPath, u.Manifest)
+			if tc.name == "manifest" && f.has("compose") {
+				t.Fatalf("nothing changed, nothing is brought up: %+v", f.calls)
+			}
+		})
+	}
+}
+
+// What fails before the first file is put in place leaves the old version alone: no up, files as they were.
+func TestApplyFailsBeforeTouchingTheOldVersion(t *testing.T) {
+	refused := appImage("web", "docker.io/library/nginx:2")
+	refused.SetManifest([]byte(strings.Replace(string(refused.Manifest), "metadata:\n", "metadata:\n  annotations:\n    io.podcd.userns: auto\n", 1)))
+	for _, tc := range []struct {
+		name, want string
+		app        model.Application
+		respond    func(string, []string) (string, error)
+	}{
+		{"pull fails", "pulling docker.io/library/nginx:2 for web: no such image", appImage("web", "docker.io/library/nginx:2"),
+			func(_ string, args []string) (string, error) {
+				if slices.Contains(args, "docker.io/library/nginx:2") {
+					return "", errors.New("no such image")
+				}
+				return "", nil
+			}},
+		{"manifest refused", "needs podman", refused, nil},
+		{"always image pull fails", "pulling docker.io/library/nginx:2 for web: registry down", withPullPolicy(appImage("web", "docker.io/library/nginx:2"), "Always"),
+			func(_ string, args []string) (string, error) {
+				if args[0] == "pull" {
+					return "", errors.New("registry down")
+				}
+				return "", nil // present here
+			}},
+		{"never image missing", "docker.io/library/nginx:2 for web is not on this host and its imagePullPolicy is Never", withPullPolicy(appImage("web", "docker.io/library/nginx:2"), "Never"),
+			func(_ string, args []string) (string, error) {
+				if args[0] == "image" && slices.Contains(args, "docker.io/library/nginx:2") {
+					return "", errors.New("no such image")
+				}
+				return "", nil // a pull would work
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, tc.respond)
+			writeRecord(t, r, app("web"), true)
+			u, err := r.rend.Render(app("web"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.Apply(context.Background(), tc.app)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "previous version") {
+				t.Fatalf("want %q and nothing put back, got %v", tc.want, err)
+			}
+			if f.has("compose") || tc.name == "never image missing" && f.has("pull") {
+				t.Fatalf("nothing is pulled, brought up or down: %+v", f.calls)
+			}
+			fileIs(t, u.Path, u.Content)
+			fileIs(t, u.ManifestPath, u.Manifest)
+		})
 	}
 }
 
 func TestApplyFailureCarriesTheLogs(t *testing.T) {
 	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
-		if args[len(args)-1] == "15" {
+		switch {
+		case args[len(args)-1] == "15":
 			return "web-seed  | boom\n", nil
+		case slices.Contains(args, "up"):
+			return "", errors.New("dependency failed to start")
 		}
-		return "", errors.New("dependency failed to start")
+		return "", nil
 	})
 	err := r.Apply(context.Background(), app("web"))
 	if err == nil || !strings.Contains(err.Error(), "dependency failed") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("want the compose error and the log tail, got %v", err)
+	}
+	if strings.Contains(err.Error(), "previous version") {
+		t.Fatalf("a first install has no previous version: %v", err)
 	}
 }
 
@@ -221,6 +475,13 @@ func TestRemoveTakesDownAndForgets(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s should be gone", p)
 		}
+	}
+}
+
+func TestUnitStateOfACrashLoop(t *testing.T) {
+	st, sub := unitStateOf([]containerInfo{{name: "web-main", state: "restarting"}, {name: "web-side", state: "exited"}})
+	if st != model.UnitRestarting || sub != "restarting" {
+		t.Fatalf("a container the restart policy restarts is crash-looping, not stopped: %q %q", st, sub)
 	}
 }
 
@@ -605,4 +866,84 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("after a removal", paths)
+}
+
+// A completed init container is no version that failed to come back.
+func TestSettledSkipsInitContainers(t *testing.T) {
+	seed := strings.ReplaceAll(strings.ReplaceAll(psWebRunning, "web-nginx", "web-seed"), `"State":"running"`, `"State":"exited"`)
+	r, _ := newRuntime(t, func(string, []string) (string, error) { return psWebRunning + seed, nil })
+	manifest := strings.Replace(string(app("web").Manifest), "  containers:\n", "  initContainers:\n  - name: seed\n    image: busybox\n  containers:\n", 1)
+	if err := r.settled(context.Background(), "web", []byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A pullPolicy Never image on this host is used, never pulled.
+func TestApplyUsesAPresentNeverImage(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	if err := r.Apply(context.Background(), withPullPolicy(app("web"), "Never")); err != nil {
+		t.Fatal(err)
+	}
+	if f.has("pull --quiet") || !f.has("up --detach") {
+		t.Fatalf("calls: %+v", f.calls)
+	}
+}
+
+// A failure between the files and compose up, or while putting the old files back.
+func TestApplyWriteFailuresAroundTheRollback(t *testing.T) {
+	old, next := app("web"), appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct {
+		name, want string
+		ups        int
+		fail       func(r *Runtime, u renderer.Unit, path string, data []byte) bool
+	}{
+		{"compose file", "web: writing compose file: no space left on device\nthe previous version runs again", 1,
+			func(r *Runtime, _ renderer.Unit, path string, data []byte) bool {
+				return path == r.composePath("web") && strings.Contains(string(data), "nginx:2")
+			}},
+		{"old record", "\nputting the previous version back: unit: no space left on device", 1,
+			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
+				return strings.HasSuffix(path, ".kube") && string(data) == string(u.Content)
+			}},
+		{"old manifest", "\nputting the previous version back: manifest: no space left on device", 1,
+			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
+				return strings.HasSuffix(path, ".yaml") && string(data) == string(u.Manifest)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				return "", nil
+			})
+			writeRecord(t, r, old, true)
+			u, err := r.rend.Render(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var played []string
+			f.respond = func(_ string, args []string) (string, error) {
+				if args[0] == "ps" {
+					return psWebRunning, nil
+				}
+				if slices.Contains(args, "up") {
+					compose, _ := os.ReadFile(r.composePath("web"))
+					played = append(played, string(compose))
+					if strings.Contains(string(compose), "nginx:2") {
+						return "", errors.New("new broken")
+					}
+				}
+				return "", nil
+			}
+			failWrites(r, func(step, path string, data []byte) bool { return step == "stage" && tc.fail(r, u, path, data) })
+			err = r.Apply(context.Background(), next)
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if len(played) != tc.ups {
+				t.Fatalf("want %d up, got %q", tc.ups, played)
+			}
+		})
+	}
 }

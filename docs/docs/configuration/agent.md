@@ -42,15 +42,15 @@ host: local
 # Cap for the retry backoff.
 # maxRetryInterval: 10m0s
 
-# Podman runtime: how often a version of an application is tried again after
-# its update failed and was rolled back. Then the application is degraded:
-# tried only every degradedRetryInterval until Git changes it; podcd
-# reconcile always tries it. 0: no retry. Failures that roll nothing back
-# (pull, create, a failed restore) are not counted: tried on every pass.
+# How often a version of an application is tried again after its update
+# failed and was rolled back. Then the application is degraded: tried only
+# every degradedRetryInterval until Git changes it; podcd reconcile always
+# tries it. 0: no retry. Failures that roll nothing back (pull, create, a
+# failed restore) are not counted: tried on every pass.
 # retryLimit: 5
 
-# Podman runtime: how often a degraded application is tried once more. 0s:
-# never, it waits for Git or podcd reconcile.
+# How often a degraded application is tried once more. 0s: never, it waits
+# for Git or podcd reconcile.
 # degradedRetryInterval: 1h0m0s
 
 # How often to remove images no container uses, after a successful

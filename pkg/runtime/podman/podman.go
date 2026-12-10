@@ -152,8 +152,10 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			name = m.App
 		}
 		if prev, ok := state.Apps[name]; ok {
-			// One file's header names an app another file is named after; don't guess which systemd picked.
+			// One file's header names an app another file is named after; don't guess which systemd picked. The
+			// networks of both count.
 			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 			state.Apps[name] = prev
 			continue
 		}
@@ -179,6 +181,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			// An update cut short: the next apply puts the previous version back first.
 			if _, err := os.Stat(r.markerPath(name)); err == nil {
 				cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
+				if old, err := readMarker(r.markerPath(name)); err == nil && old != nil {
+					cur.PreviousUnit = old.Unit
+				}
 			}
 		}
 		state.Apps[name] = cur
@@ -363,8 +368,10 @@ func unitStateOf(props map[string]string) model.UnitState {
 		return model.UnitMissing
 	case props["ActiveState"] == "active":
 		return model.UnitActive
-	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)):
-		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try.
+	case props["ActiveState"] == "activating" && (strings.HasPrefix(props["SubState"], "auto-restart") || restarted(props)),
+		props["ActiveState"] == "deactivating" && restarted(props):
+		// auto-restart(-queued): failed, restart pending. A start after an automatic restart is the loop's next try,
+		// a stop the end of the last one.
 		return model.UnitRestarting
 	case props["ActiveState"] == "activating":
 		return model.UnitActivating

@@ -292,8 +292,11 @@ const (
 // InterruptedUpdate prefixes the UnitFileHash of an application whose last update was cut short.
 const InterruptedUpdate = "interrupted-update:"
 
-// CrashLooping says a unit is in a crash loop, with systemd's restart count.
+// CrashLooping says a unit is in a crash loop, with systemd's restart count when known.
 func CrashLooping(restarts int) string {
+	if restarts == 0 {
+		return "unit is crash-looping"
+	}
 	if restarts == 1 {
 		return "unit is crash-looping (restarted 1 time)"
 	}
@@ -313,6 +316,8 @@ type ActualApp struct {
 	UnitContent     []byte `json:"-"`
 	ManifestContent []byte `json:"-"`
 	SpecHash        string `json:"specHash,omitempty"` // marker written by the renderer
+	// PreviousUnit is the unit an interrupted update puts back first; nil without one.
+	PreviousUnit []byte `json:"-"`
 
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`

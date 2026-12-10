@@ -72,7 +72,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case stale && degraded == "":
+			// The version on disk first, on its recreated network: a failed update puts back a running version.
+			if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); len(nets) > 0 &&
+				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 {
+				act(model.ActionRestart, "network "+strings.Join(nets, ", ")+" is recreated")
+			}
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
+		case len(changedNetworks(running, recreated)) > 0:
+			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
 		case cur.UnitState == model.UnitRestarting:
 			// Report only: systemd restarts it already; a restart from here would reset its count and nothing more.
 			act(model.ActionNoOp, model.CrashLooping(cur.UnitRestarts)+", should be running")
@@ -83,8 +90,6 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		case len(deadContainers(cur, running)) > 0:
 			// systemd only watches the service container; a dead workload container leaves the unit active.
 			act(model.ActionRestart, "container "+strings.Join(deadContainers(cur, running), ", ")+", should be running")
-		case len(changedNetworks(running, recreated)) > 0:
-			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
 		case stale:
 			act(model.ActionNoOp, "degraded")
 		default:
@@ -95,6 +100,12 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	for _, name := range actual.Names() {
 		if seen[name] || opts.Protected[name] || !actual.Apps[name].Managed {
 			continue // ours and still wanted, or not ours at all
+		}
+		cur := actual.Apps[name]
+		if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); !opts.Prune && len(nets) > 0 &&
+			(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) {
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "no longer declared in Git, but pruning is disabled; network " + strings.Join(nets, ", ") + " is recreated"})
+			continue
 		}
 		if !opts.Prune {
 			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "no longer declared in Git, but pruning is disabled"})
@@ -109,8 +120,26 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		})
 	}
 
+	// A network an update moves an application off goes after that update: the old version runs on it until then.
+	// One whose subnet a network of this plan takes goes first all the same: that network cannot start before.
+	updated, subnets := map[string]bool{}, map[string]bool{}
+	for _, a := range plan.Actions {
+		if a.Kind == model.KindApplication && a.Type == model.ActionUpdate {
+			updated[a.App] = true
+		}
+		if a.Kind == model.KindNetwork && a.Type != model.ActionDelete && a.Type != model.ActionNoOp && a.Network.Subnet != "" {
+			subnets[a.Network.Subnet] = true
+		}
+	}
+	order := func(a model.Action) int {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) &&
+			!subnets[onDiskSubnet(actual.Networks[a.App].UnitContent)] {
+			return 6
+		}
+		return rank(a)
+	}
 	slices.SortStableFunc(plan.Actions, func(a, b model.Action) int {
-		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.App, b.App))
+		return cmp.Or(cmp.Compare(order(a), order(b)), cmp.Compare(a.App, b.App))
 	})
 	return plan, nil
 }
@@ -159,7 +188,7 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || cur.Conflict != "" || usedBy(name, actual, opts.Protected) || usedBy(name, actual, opts.Degraded) {
+		if seen[name] || !cur.Managed || cur.Conflict != "" || UsedBy(name, actual, opts.Protected) || UsedBy(name, actual, opts.Degraded) {
 			continue
 		}
 		if !opts.Prune {
@@ -210,11 +239,26 @@ func onDiskNetworks(unit []byte) []string {
 	return names
 }
 
-// usedBy reports whether the on-disk unit of one of these applications names this network.
-func usedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
+// onDiskSubnet is the subnet a network unit on disk sets, or "".
+func onDiskSubnet(unit []byte) string {
+	for _, line := range strings.Split(string(unit), "\n") {
+		if subnet, ok := strings.CutPrefix(strings.TrimSpace(line), "Subnet="); ok {
+			return subnet
+		}
+	}
+	return ""
+}
+
+// UsedBy reports whether the on-disk unit of one of these applications, or the one an interrupted update of it
+// puts back, names this network.
+func UsedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
 	ref := "Network=" + renderer.NetworkFileName(network)
 	for app := range apps {
-		for _, line := range strings.Split(string(actual.Apps[app].UnitContent), "\n") {
+		cur := actual.Apps[app]
+		if cur.UnitFile == "" && len(cur.Containers) > 0 {
+			return true // unit file gone, containers left: their networks are unknown
+		}
+		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true
 			}
@@ -236,7 +280,8 @@ func changedNetworks(app model.Application, recreated map[string]bool) []string 
 }
 
 // rank orders removals before creations (freeing host ports), with networks
-// between the applications leaving them and those joining them.
+// between the applications leaving them and those joining them. Restarts come
+// first of the rest: a version on disk holds no port Git gives another.
 func rank(a model.Action) int {
 	if a.Kind == model.KindNetwork {
 		switch a.Type {
@@ -251,11 +296,11 @@ func rank(a model.Action) int {
 	switch a.Type {
 	case model.ActionDelete:
 		return 0
-	case model.ActionUpdate:
-		return 3
-	case model.ActionCreate:
-		return 4
 	case model.ActionRestart:
+		return 3
+	case model.ActionUpdate:
+		return 4
+	case model.ActionCreate:
 		return 5
 	default:
 		return 9

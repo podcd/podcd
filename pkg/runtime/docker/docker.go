@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // How long WaitHealthy keeps asking after a change is applied.
@@ -70,6 +72,11 @@ type Runtime struct {
 
 	// exec runs one process: the seam a test replaces with recorded output.
 	exec func(context.Context, subprocess.Command) (string, error)
+	// stage and commit write an application's files; tests replace them to fail a step.
+	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
+	commit func(*atomicfile.Staged) error
+	// settle is how long a rollback watches the previous version after its start before it reports it running.
+	settle time.Duration
 }
 
 // New returns a Docker runtime keeping its records under opts.UnitDir.
@@ -81,6 +88,9 @@ func New(opts Options) *Runtime {
 		timeout:    cmp.Or(opts.Timeout, 5*time.Minute),
 		rend:       &renderer.Renderer{UnitDir: opts.UnitDir, KubeDir: opts.KubeDir},
 		exec:       subprocess.Run,
+		stage:      atomicfile.Stage,
+		commit:     (*atomicfile.Staged).Commit,
+		settle:     2 * time.Second,
 	}
 }
 
@@ -134,8 +144,9 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			if m.App != "" {
 				name = m.App
 			}
-			if prev, ok := state.Apps[name]; ok {
+			if prev, ok := state.Apps[name]; ok { // the networks of both count
 				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 				state.Apps[name] = prev
 				continue
 			}
@@ -227,7 +238,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	return state, nil
 }
 
-// unitStateOf derives a systemd-like state from the containers: running is active, stopped inactive.
+// unitStateOf derives a systemd-like state from the containers: running is active, restarting (the restart
+// policy's crash loop) restarting, stopped inactive.
 func unitStateOf(containers []containerInfo) (model.UnitState, string) {
 	var states []string
 	for _, c := range workload(containers) {
@@ -235,6 +247,9 @@ func unitStateOf(containers []containerInfo) (model.UnitState, string) {
 	}
 	if slices.Contains(states, "running") {
 		return model.UnitActive, "running"
+	}
+	if slices.Contains(states, "restarting") {
+		return model.UnitRestarting, "restarting"
 	}
 	if len(states) == 0 {
 		return model.UnitInactive, "dead"
@@ -342,7 +357,13 @@ func workload(containers []containerInfo) []containerInfo {
 }
 
 // Apply writes the record and manifest, builds the Compose project and recreates every container, init containers first.
-func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
+//
+// The project is built, both files staged and images pulled as their pullPolicy says first, so a manifest docker
+// cannot run, a full disk or an image that cannot be had fails before anything changes. From the manifest put in
+// place on, a failure puts the old record and manifest back, when both were there, and plays the old manifest
+// again: the compose file and the files beside it are built from the manifest, so they come back with it. The
+// planner wants every application running, so the old version is brought up whether or not it ran before.
+func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
 		return err
@@ -352,30 +373,156 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 	for _, path := range []string{unit.ManifestPath, unit.Path, r.composePath(app.Name)} {
 		_ = atomicfile.Sweep(path)
 	}
-	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
+	cf, data, files, err := r.project(app.Name, app.Manifest)
+	if err != nil {
+		return err
+	}
+	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
+	if err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
-	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
+	defer newManifest.Discard()
+	newUnit, err := r.stage(unit.Path, unit.Content, 0o644)
+	if err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
-	return r.play(ctx, app.Name, app.Manifest)
+	defer newUnit.Discard()
+	// Images are pulled first, missing ones and those with pullPolicy Always: a pull that fails, or a missing
+	// pullPolicy Never image, leaves the old version as it was.
+	for _, name := range slices.Sorted(maps.Keys(cf.Services)) {
+		s := cf.Services[name]
+		if s.PullPolicy != "always" {
+			if _, err := r.dockerRun(ctx, "image", "inspect", "--format", "{{.Id}}", s.Image); err == nil {
+				continue
+			}
+		}
+		if s.PullPolicy == "never" {
+			return fmt.Errorf("%s for %s is not on this host and its imagePullPolicy is Never", s.Image, app.Name)
+		}
+		if _, err := r.dockerRun(ctx, "pull", "--quiet", s.Image); err != nil {
+			return fmt.Errorf("pulling %s for %s: %w", s.Image, app.Name, err)
+		}
+	}
+
+	oldManifest, manifestErr := os.ReadFile(unit.ManifestPath)
+	oldUnit, unitErr := os.ReadFile(unit.Path)
+	// A manifest that could not be put in place changed nothing.
+	if err := r.commit(newManifest); err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	// Without the record there is no previous version: a removal, or a first install, was cut short.
+	if manifestErr == nil && unitErr == nil {
+		defer func() {
+			if err == nil {
+				return
+			}
+			// On a line of its own: the error may end with the logs' tail.
+			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit); restoreErr != nil {
+				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			} else {
+				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again", err)}
+			}
+		}()
+	}
+	if err := r.commit(newUnit); err != nil {
+		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
+	}
+	return r.up(ctx, app.Name, data, files)
+}
+
+// rolledBack is an apply's error once the previous version runs again.
+type rolledBack struct{ error }
+
+func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
+func (e rolledBack) Unwrap() error        { return e.error }
+
+// restore puts back the record and manifest an apply replaced, plays the old manifest and requires its
+// containers running r.settle later. It plays nothing when a file could not be put back: the pair on disk
+// would be neither version.
+func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte) error {
+	if err := r.put(unit.Path, oldUnit, 0o644); err != nil {
+		return fmt.Errorf("unit: %w", err)
+	}
+	if err := r.put(unit.ManifestPath, oldManifest, 0o600); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	if err := r.play(ctx, app, oldManifest); err != nil {
+		return err
+	}
+	return r.settled(ctx, app, oldManifest)
+}
+
+// settled reads the project's containers until they have stayed running for r.settle and names those that
+// have not: a version that exits right after its start shows as running at first. Init containers are done
+// once up returns. A listing that fails confirms nothing, so it fails the restore.
+func (r *Runtime) settled(ctx context.Context, app string, manifest []byte) error {
+	m, err := parseManifest(manifest)
+	if err != nil {
+		return err
+	}
+	var initNames []string
+	for _, c := range m.pod.Spec.InitContainers {
+		initNames = append(initNames, c.Name)
+	}
+	deadline := time.Now().Add(r.settle)
+	for {
+		containers, err := r.listContainers(ctx, app)
+		if err != nil {
+			return err
+		}
+		var down []string
+		running := 0
+		for _, c := range workload(containers[app]) {
+			switch {
+			case model.IsInitContainer(initNames, c.name):
+			case c.state == "running":
+				running++
+			default:
+				down = append(down, c.name+" is "+cmp.Or(c.state, "in an unknown state"))
+			}
+		}
+		if len(down) > 0 {
+			return fmt.Errorf("%s after its start", strings.Join(down, ", "))
+		}
+		if running == 0 {
+			return errors.New("no container runs after its start")
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
+	}
 }
 
 // play builds the Compose project from the manifest alone and brings it up.
 func (r *Runtime) play(ctx context.Context, app string, manifest []byte) error {
+	_, data, files, err := r.project(app, manifest)
+	if err != nil {
+		return err
+	}
+	return r.up(ctx, app, data, files)
+}
+
+// project translates a manifest into the compose project, its file and the files beside it, touching nothing.
+func (r *Runtime) project(app string, manifest []byte) (composeFile, []byte, []file, error) {
 	m, err := parseManifest(manifest)
 	if err != nil {
-		return fmt.Errorf("%s: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
-	dir := r.projectDir(app)
-	cf, files, err := compose(app, m, dir, r.pauseImage)
+	cf, files, err := compose(app, m, r.projectDir(app), r.pauseImage)
 	if err != nil {
-		return fmt.Errorf("%s: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
 	data, err := marshalCompose(cf)
 	if err != nil {
-		return fmt.Errorf("%s: rendering compose file: %w", app, err)
+		return composeFile{}, nil, nil, fmt.Errorf("%s: rendering compose file: %w", app, err)
 	}
+	return cf, data, files, nil
+}
+
+// up lays out the project's files and recreates its containers.
+func (r *Runtime) up(ctx context.Context, app string, data []byte, files []file) error {
+	dir := r.projectDir(app)
 	// Laid out fresh, so a key removed in Git does not linger as a file.
 	for _, sub := range []string{"configmaps", "secrets"} {
 		if err := os.RemoveAll(filepath.Join(dir, sub)); err != nil {
@@ -392,13 +539,23 @@ func (r *Runtime) play(ctx context.Context, app string, manifest []byte) error {
 		}
 	}
 	// The compose file carries resolved secrets: agent user only.
-	if err := atomicfile.Write(r.composePath(app), data, 0o600); err != nil {
+	if err := r.put(r.composePath(app), data, 0o600); err != nil {
 		return fmt.Errorf("%s: writing compose file: %w", app, err)
 	}
 	if _, err := r.composeRun(ctx, app, "up", "--detach", "--force-recreate", "--remove-orphans", "--quiet-pull"); err != nil {
 		return fmt.Errorf("starting %s: %w%s", projectName(app), err, r.diagnose(ctx, app))
 	}
 	return nil
+}
+
+// put writes a file in place through the stage and commit seams.
+func (r *Runtime) put(path string, data []byte, mode os.FileMode) error {
+	s, err := r.stage(path, data, mode)
+	if err != nil {
+		return err
+	}
+	defer s.Discard()
+	return r.commit(s)
 }
 
 // writeFile writes a key's content, or a mount point docker expects to exist.
@@ -784,17 +941,8 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 		if !recreate {
 			return nil
 		}
-		// Only podcd's containers: the planner restarts those; others would stay down. A
-		// foreign container still on the network makes the rm below fail instead.
-		out, err := r.dockerRun(ctx, "ps", "--quiet", "--filter", "network="+net.Name,
-			"--filter", "label="+config.LabelManaged+"=true")
-		if err != nil {
-			return fmt.Errorf("listing containers on network %s: %w", net.Name, err)
-		}
-		if ids := strings.Fields(out); len(ids) > 0 {
-			if _, err := r.dockerRun(ctx, append([]string{"stop"}, ids...)...); err != nil {
-				return fmt.Errorf("stopping containers on network %s: %w", net.Name, err)
-			}
+		if err := r.stopOn(ctx, net.Name); err != nil {
+			return err
 		}
 		if _, err := r.dockerRun(ctx, "network", "rm", net.Name); err != nil {
 			return fmt.Errorf("removing network %s so it can be recreated: %w", net.Name, err)
@@ -830,7 +978,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 }
 
 // RemoveNetwork deletes a network's record, and the network if podcd created
-// it (an adopted one is left alone), never forcing.
+// it (an adopted one is left alone), stopping podcd's containers on it, never forcing.
 func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
 		return fmt.Errorf("removing unit for network %s: %w", network, err)
@@ -842,8 +990,26 @@ func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	if !existing[network] {
 		return nil
 	}
+	if err := r.stopOn(ctx, network); err != nil {
+		return err
+	}
 	if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
 		return fmt.Errorf("removing network %s: %w", network, err)
+	}
+	return nil
+}
+
+// stopOn stops podcd's containers on a network, as podman's Requires= stops its pods. A foreign
+// container still on it makes the network rm fail instead.
+func (r *Runtime) stopOn(ctx context.Context, network string) error {
+	out, err := r.dockerRun(ctx, "ps", "--quiet", "--filter", "network="+network, "--filter", "label="+config.LabelManaged+"=true")
+	if err != nil {
+		return fmt.Errorf("listing containers on network %s: %w", network, err)
+	}
+	if ids := strings.Fields(out); len(ids) > 0 {
+		if _, err := r.dockerRun(ctx, append([]string{"stop"}, ids...)...); err != nil {
+			return fmt.Errorf("stopping containers on network %s: %w", network, err)
+		}
 	}
 	return nil
 }

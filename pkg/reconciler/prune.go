@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/planner"
 )
 
 // RemoveResult is what one Remove or Prune call did, application by application.
@@ -76,12 +78,18 @@ func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, 
 			apps = append(apps, n)
 		}
 	}
-	wantedNet := map[string]bool{}
+	wantedNet, staying := map[string]bool{}, map[string]bool{}
 	for _, n := range desired.Networks {
 		wantedNet[n.Name] = true
 	}
+	// Prune updates nothing: a network an application staying on the host joins stays too.
+	for name := range actual.Apps {
+		if !slices.Contains(apps, name) {
+			staying[name] = true
+		}
+	}
 	for _, n := range managedNetworkNames(actual) {
-		if !wantedNet[n] {
+		if !wantedNet[n] && !planner.UsedBy(n, actual, staying) {
 			networks = append(networks, n)
 		}
 	}
