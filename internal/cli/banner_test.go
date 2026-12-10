@@ -9,7 +9,7 @@ func TestTheBannerShowsTheMarkAndTheVersion(t *testing.T) {
 	var b strings.Builder
 	printBanner(&b, "text")
 	out := b.String()
-	if !strings.Contains(out, versionString()) || !strings.Contains(out, "+-----+") {
+	if !strings.Contains(out, versionString()) || !strings.Contains(out, mark[0]) {
 		t.Fatalf("banner:\n%s", out)
 	}
 	for _, l := range strings.Split(out, "\n") {

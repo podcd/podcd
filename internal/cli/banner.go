@@ -6,11 +6,13 @@ import (
 	"strings"
 )
 
-// mark is the podcd mark in ASCII: two rings, two links, the block.
+// mark is the podcd mark in ASCII: two rings, each an outer and an inner circle, two links, the block.
 var mark = []string{
-	` OO     OO     +-----+`,
-	`O  O---O  O----|     |`,
-	` OO     OO     +-----+`,
+	`  .---.       .---.      +---------+`,
+	` / .-. \     / .-. \     |         |`,
+	`| (   ) |---| (   ) |----|         |`,
+	` \ '-' /     \ '-' /     |         |`,
+	`  '---'       '---'      +---------+`,
 }
 
 // printBanner writes the mark and the version when the agent starts; nothing with JSON logs, which stay one document
@@ -20,6 +22,6 @@ func printBanner(w io.Writer, logFormat string) {
 		return
 	}
 	lines := append([]string(nil), mark...)
-	lines[1] += "   " + versionString()
+	lines[2] += "   " + versionString()
 	fmt.Fprintln(w, strings.Join(lines, "\n"))
 }
