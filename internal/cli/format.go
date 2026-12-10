@@ -97,7 +97,7 @@ func printStatus(env *environment, st reconciler.Status) {
 			owner += " (" + n.Conflict + ")"
 		}
 		if len(n.Attached) > 0 {
-			owner += " (not podcd's, attached: " + strings.Join(n.Attached, ", ") + ")"
+			owner += " (attached, not podcd's: " + strings.Join(n.Attached, ", ") + ")"
 		}
 		exists := "missing"
 		if n.Exists {
