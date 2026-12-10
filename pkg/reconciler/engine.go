@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -404,7 +405,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Plan = plan
 	e.observe(plan, desired.Revisions, started)
-	recordRefused(&st, desired, protected, resolveErr, started)
+	recordRefused(&st, desired, actual, protected, resolveErr, started)
 
 	if opts.DryRun {
 		res.Elapsed = time.Since(started)
@@ -542,10 +543,11 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 	rev := desired.RevisionString()
 	var retries []error
 	defer func() { retried = errors.Join(retries...) }()
-	// stop ends the run at action i: the action itself failed (failed true) or was not reached.
+	// stop ends the run at action i: the action itself failed (failed true) or was not reached. A cancelled action
+	// (SIGTERM, SIGINT) says nothing about the application: not evaluated.
 	stop := func(i int, failed bool, err error) ([]model.Action, error, error) {
 		rest := plan.Actions[i:]
-		if failed {
+		if failed && ctx.Err() == nil {
 			st.RecordOutcome(plan.Actions[i].App, state.OutcomeFailed, err, started)
 			rest = plan.Actions[i+1:]
 		}
@@ -649,9 +651,9 @@ func notEvaluatedFrom(st *state.State, actions []model.Action, at time.Time) {
 	}
 }
 
-// recordRefused marks the applications refused this pass with their own reasons, and drops records kept only for an
-// outcome (never applied) of applications neither desired nor refused any more.
-func recordRefused(st *state.State, desired model.DesiredState, protected map[string]bool, resolveErr error, at time.Time) {
+// recordRefused marks the applications refused this pass with their own reasons, and drops the records of applications
+// neither desired nor refused any more that were never applied or are gone from the host: the plan has no action for them.
+func recordRefused(st *state.State, desired model.DesiredState, actual model.ActualState, protected map[string]bool, resolveErr error, at time.Time) {
 	var refused *config.ProvisioningError
 	if errors.As(resolveErr, &refused) {
 		for app, why := range refused.Applications {
@@ -660,7 +662,7 @@ func recordRefused(st *state.State, desired model.DesiredState, protected map[st
 	}
 	for name, rec := range st.Applications {
 		wanted := protected[name] || slices.ContainsFunc(desired.Applications, func(a model.Application) bool { return a.Name == name })
-		if rec.SpecHash == "" && !wanted {
+		if _, onHost := actual.Apps[name]; !wanted && (rec.SpecHash == "" || !onHost) {
 			st.Forget(name)
 		}
 	}
@@ -842,14 +844,16 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 type Status struct {
 	Identity identity.Identity `json:"identity"`
 	// Installation is the installation ID; empty until the agent first starts, or when its file is unusable.
-	Installation string                `json:"installationId,omitempty"`
-	Config       string                `json:"configPath"`
-	Runtime      string                `json:"runtime"`
-	Available    bool                  `json:"runtimeAvailable"`
-	Why          string                `json:"runtimeUnavailableReason,omitempty"`
-	State        state.State           `json:"state"`
-	Actual       model.ActualState     `json:"actual"`
-	Repo         config.RepositorySpec `json:"repository"`
+	Installation string `json:"installationId,omitempty"`
+	// InstallationError says why the installation-id file is unusable; an agent start does not fix it.
+	InstallationError string                `json:"installationError,omitempty"`
+	Config            string                `json:"configPath"`
+	Runtime           string                `json:"runtime"`
+	Available         bool                  `json:"runtimeAvailable"`
+	Why               string                `json:"runtimeUnavailableReason,omitempty"`
+	State             state.State           `json:"state"`
+	Actual            model.ActualState     `json:"actual"`
+	Repo              config.RepositorySpec `json:"repository"`
 	// RetryLimit and Degraded read state.applications.*.outOfSync: degraded once attempts exceed the limit.
 	RetryLimit int      `json:"retryLimit"`
 	Degraded   []string `json:"degradedApplications,omitempty"`
@@ -867,7 +871,7 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		e.log.Warn("local state could not be read", "error", err)
 	}
 	available, why := e.rt.Available(ctx)
-	installation, _ := identity.LoadInstallationID(e.cfg.StateDir) // never created here
+	installation, idErr := identity.LoadInstallationID(e.cfg.StateDir) // never created here
 	s := Status{
 		Identity:     e.ident,
 		Installation: installation,
@@ -878,6 +882,9 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		State:        st,
 		Repo:         e.cfg.Repository,
 		RetryLimit:   e.cfg.RetryLimit,
+	}
+	if idErr != nil && !errors.Is(idErr, fs.ErrNotExist) {
+		s.InstallationError = idErr.Error()
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
 		if Degraded(st.Applications[name], e.cfg.RetryLimit) {

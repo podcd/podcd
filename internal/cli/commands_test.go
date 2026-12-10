@@ -556,3 +556,20 @@ func TestIdentityResetWritesAnIDStatusShows(t *testing.T) {
 		t.Fatalf("status json lacks the ID:\n%s", out)
 	}
 }
+
+// A corrupt installation-id is not fixed by an agent start: status says so and names the fix.
+func TestStatusReportsAnUnusableInstallationID(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", "[]")
+	dir := filepath.Join(h.home, ".local", "state", "podcd")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "installation-id"), []byte("garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := run(t, "status")
+	if code != 0 || !strings.Contains(out, "unusable") || !strings.Contains(out, "podcd identity reset") || strings.Contains(out, "none yet") {
+		t.Fatalf("status, %d:\n%s", code, out)
+	}
+}

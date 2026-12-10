@@ -1317,3 +1317,38 @@ func TestTheObservedPlanCanBeReadDuringAPass(t *testing.T) {
 	close(stop)
 	<-done
 }
+
+// A cancelled apply (SIGTERM) says nothing about the application: not evaluated, no error of its own.
+func TestACancelledApplyIsNotEvaluated(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt.onApply = cancel
+	rt.applyErr = context.Canceled
+	_, _ = e.Reconcile(ctx, Options{})
+	st, _ := e.store.Load()
+	for _, app := range []string{"api", "web"} {
+		if r := st.Applications[app]; r.LastOutcome != "not_evaluated" || r.LastError != "" {
+			t.Fatalf("%s: %+v", app, r)
+		}
+	}
+}
+
+// A record whose application left Git and the host (its unit removed by hand) is dropped: no phantom application.
+func TestARecordGoneFromGitAndHostIsDropped(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repo := newTestEngine(t, rt, twoApps)
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	delete(rt.apps, "web")
+	writeRepo(t, repo, strings.Replace(twoApps, "applications: [api, web]", "applications: [api]", 1))
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := e.store.Load()
+	if r, ok := st.Applications["web"]; ok {
+		t.Fatalf("web kept: %+v", r)
+	}
+}
