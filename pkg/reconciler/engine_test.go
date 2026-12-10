@@ -400,6 +400,18 @@ func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
 	}
 }
 
+// An application refused already (its secret) that also has conflicting unit files keeps both reasons.
+func TestAConflictKeepsAnEarlierRefusal(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	e, _ := newTestEngine(t, rt, appWithUnavailableExternalSecret)
+
+	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
+	if err == nil || !strings.Contains(err.Error(), "two unit files") || !strings.Contains(err.Error(), `Secret "unavailable"`) {
+		t.Fatalf("want both reasons for needs-secret, got %v", err)
+	}
+}
+
 func TestReconcilePrunesWhatGitDropped(t *testing.T) {
 	rt := newFakeRuntime()
 	e, repoDir := newTestEngine(t, rt, twoApps)

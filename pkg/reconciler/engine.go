@@ -256,7 +256,9 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 	if !errors.As(err, &failed) {
 		failed = &config.ProvisioningError{Applications: map[string]error{}}
 	}
-	maps.Copy(failed.Applications, refused)
+	for app, why := range refused {
+		failed.Applications[app] = errors.Join(failed.Applications[app], why) // keep a secret or policy refusal
+	}
 	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
 	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool { return actual.Networks[n.Name].Conflict != "" })
 	if protected == nil {
