@@ -1077,3 +1077,19 @@ func TestASecondDegradationIsWarnedAgain(t *testing.T) {
 		t.Fatalf("%d degraded WARNs, want 2\n%s", got, logs.String())
 	}
 }
+
+// A degraded application tried once more and rolled back again still gets the pass's health check.
+func TestHealthIsCheckedAfterARetriedRollback(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api", "web")
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // api degraded
+	_, _ = e.Reconcile(context.Background(), Options{}) // web degraded
+	rt.unhealthy["web"] = true
+	res, err := e.Reconcile(context.Background(), Options{Manual: true})
+	if len(res.Health) != 2 || err == nil || !strings.Contains(err.Error(), "applying api") || !strings.Contains(err.Error(), "unhealthy after reconcile: web") {
+		t.Fatalf("health %+v, %v; want both checked and the rollbacks and web reported", res.Health, err)
+	}
+}

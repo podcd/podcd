@@ -373,9 +373,10 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	applied, applyErr := e.apply(ctx, plan, desired, &st)
+	applied, retried, applyErr := e.apply(ctx, plan, desired, &st)
 	res.Applied = applied
 	if applyErr != nil {
+		applyErr = errors.Join(retried, applyErr)
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
 		return res, applyErr
 	}
@@ -384,13 +385,14 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		health, unhealthy := e.checkHealth(ctx, desired, actual, applied, &st)
 		res.Health = health
 		if unhealthy != nil {
+			unhealthy = errors.Join(retried, unhealthy)
 			e.recordFailure(&st, started, offline, desired.Revisions, unhealthy)
 			return res, unhealthy
 		}
 	}
-	if resolveErr != nil {
-		e.recordFailure(&st, started, offline, desired.Revisions, resolveErr)
-		return res, resolveErr
+	if err := errors.Join(retried, resolveErr); err != nil {
+		e.recordFailure(&st, started, offline, desired.Revisions, err)
+		return res, err
 	}
 
 	res.Elapsed = time.Since(started)
@@ -488,28 +490,24 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 	return nil
 }
 
-// apply executes the plan, one action at a time, loudly.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, err error) {
+// apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
+// once more (podcd reconcile, degradedRetryInterval): each is tried, and they alone do not stop the pass.
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
-	// Rollbacks of degraded applications tried once more (podcd reconcile, degradedRetryInterval): each is tried.
-	var retried []error
-	defer func() {
-		if len(retried) > 0 {
-			err = errors.Join(append(retried, err)...)
-		}
-	}()
+	var retries []error
+	defer func() { retried = errors.Join(retries...) }()
 
 	for _, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return applied, err
+			return applied, nil, err
 		}
 
 		if action.Kind == model.KindNetwork {
 			if err := e.applyNetwork(ctx, action); err != nil {
-				return applied, err
+				return applied, nil, err
 			}
 			applied = append(applied, action)
 			continue
@@ -519,7 +517,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		case model.ActionDelete:
 			e.log.Warn("removing application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Remove(ctx, action.App); err != nil {
-				return applied, fmt.Errorf("removing %s: %w", action.App, err)
+				return applied, nil, fmt.Errorf("removing %s: %w", action.App, err)
 			}
 			st.Forget(action.App)
 
@@ -545,23 +543,23 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 						e.logDegraded(action.App, *st.Applications[action.App].OutOfSync)
 					}
 					if retry {
-						retried = append(retried, fmt.Errorf("applying %s: %w", action.App, err))
+						retries = append(retries, fmt.Errorf("applying %s: %w", action.App, err))
 						continue
 					}
 				}
-				return applied, fmt.Errorf("applying %s: %w", action.App, err)
+				return applied, nil, fmt.Errorf("applying %s: %w", action.App, err)
 			}
 			st.RecordApplied(*action.Application, rev, time.Now())
 
 		case model.ActionRestart:
 			e.log.Info("restarting application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Restart(ctx, action.App); err != nil {
-				return applied, fmt.Errorf("restarting %s: %w", action.App, err)
+				return applied, nil, fmt.Errorf("restarting %s: %w", action.App, err)
 			}
 		}
 		applied = append(applied, action)
 	}
-	return applied, nil
+	return applied, nil, nil
 }
 
 // degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to
