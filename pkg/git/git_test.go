@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -592,9 +594,55 @@ func TestRevisionFormsThatStillResolve(t *testing.T) {
 
 // A user's own stall limits win over podcd's.
 func TestStallLimitsKeepTheUsersOwn(t *testing.T) {
-	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "600")
-	env := strings.Join(New("infra", "https://example.com/r.git", "main", "", t.TempDir()).env(), "\n")
-	if strings.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000") || strings.Count(env, "GIT_HTTP_LOW_SPEED_TIME=") != 1 {
-		t.Fatalf("podcd overrode the user's stall limits:\n%s", env)
+	ctx := context.Background()
+	ownLimits(t)
+	upstream := newUpstream(t)
+	for _, scheme := range []string{"", "file://"} { // a path and a URL read gitconfig differently
+		repo := New("infra", scheme+upstream, "main", "", t.TempDir())
+		if _, err := repo.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(cmp.Or(scheme, "path"), func(t *testing.T) { stallLimitCases(t, repo) })
 	}
+}
+
+func stallLimitCases(t *testing.T, repo *Repository) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, key, value string
+		env              string
+		override         bool
+		stall            time.Duration
+	}{
+		{name: "none", override: true, stall: 30 * time.Second},
+		{name: "longer http.lowSpeedTime", key: "http.lowSpeedTime", value: "600", stall: 600 * time.Second},
+		{name: "shorter http.lowSpeedTime", key: "http.lowSpeedTime", value: "5", stall: 30 * time.Second},
+		{name: "http.lowSpeedLimit", key: "http.lowSpeedLimit", value: "10", stall: 30 * time.Second},
+		{name: "GIT_HTTP_LOW_SPEED_TIME", env: "600", stall: 600 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.key != "" {
+				run(t, repo.Dir, "config", c.key, c.value)
+				t.Cleanup(func() { run(t, repo.Dir, "config", "--unset", c.key) })
+			}
+			if c.env != "" {
+				t.Setenv("GIT_HTTP_LOW_SPEED_TIME", c.env)
+			}
+			env, stall := repo.remoteEnv(ctx, repo.Dir)
+			if got := slices.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000"); got != c.override || stall != c.stall {
+				t.Fatalf("podcd's limit set: %v, stall %s; want %v, %s", got, stall, c.override, c.stall)
+			}
+		})
+	}
+}
+
+// ownLimits clears the low-speed limits a developer or CI may have set, in the environment or in gitconfig.
+func ownLimits(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GIT_HTTP_LOW_SPEED_TIME", "GIT_HTTP_LOW_SPEED_LIMIT"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
