@@ -41,6 +41,7 @@ type fakeVault struct {
 	noDefaultPolicy bool
 	revokeDelay     time.Duration // how long revoke-self takes to answer
 	lookupDown      atomic.Bool   // lookup-self answers 503
+	revokeDown      atomic.Bool   // revoke-self answers 503
 	// revoked are AppRole tokens Vault no longer knows; granted makes secret/demo/denied readable.
 	mu      sync.Mutex
 	revoked map[string]bool
@@ -89,6 +90,10 @@ func (f *fakeVault) serve(t *testing.T) string {
 	})
 	mux.HandleFunc("POST /v1/auth/token/revoke-self", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(f.revokeDelay)
+		if f.revokeDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		f.mu.Lock()
 		f.revoked[r.Header.Get("X-Vault-Token")] = true
 		f.mu.Unlock()

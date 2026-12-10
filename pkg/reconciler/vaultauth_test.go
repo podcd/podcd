@@ -268,3 +268,34 @@ func TestClosingTheEngineRevokesTheAgentsOwnLogin(t *testing.T) {
 		t.Errorf("want both logins revoked, got %d", got)
 	}
 }
+
+// A login that cannot be revoked is logged, the agent's own and a SecretStore's.
+func TestAFailedRevokeIsLogged(t *testing.T) {
+	f, url := newFakeVault(t)
+	resolver, err := agentSecrets(vaultConfig(t, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Resolve(context.Background(), "vault:secret/demo/db/password"); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	stores := newStoreCache()
+	stores.log = log
+	store, err := stores.fetcher("by-approle", ix.SecretStores["by-approle"].Spec.Provider, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.fetchAll(context.Background(), "secret/demo/tls"); err != nil {
+		t.Fatal(err)
+	}
+	f.revokeDown.Store(true)
+	(&Engine{source: &Source{Secrets: resolver}, stores: stores, log: log}).Close()
+	for _, whose := range []string{"agent.yaml", "a SecretStore"} {
+		if !strings.Contains(logs.String(), "could not revoke the Vault login of "+whose) {
+			t.Errorf("want the failed revoke of %s logged:\n%s", whose, logs.String())
+		}
+	}
+}

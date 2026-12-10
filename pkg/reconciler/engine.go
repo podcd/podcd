@@ -59,7 +59,7 @@ func (e *Engine) Close() {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
 			defer cancel()
-			_ = e.source.Secrets.Revoke(ctx) // best effort: a token left behind expires with its TTL
+			logRevokeFailure(e.log, "agent.yaml", e.source.Secrets.Revoke(ctx)) // best effort: a token left behind expires with its TTL
 		})
 	}
 	wg.Wait()
@@ -106,6 +106,7 @@ func NewEngine(cfg config.AgentConfig, log *slog.Logger) (*Engine, error) {
 		log:    log,
 		stores: newStoreCache(),
 	}
+	e.stores.log = log
 	repos, tokenRefs, valuesFiles := ReposFromConfig(cfg)
 	agentSecrets, err := agentSecrets(cfg)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type Provisioner struct {
 type storeCache struct {
 	mu      sync.Mutex
 	entries map[string]storeEntry
+	log     *slog.Logger // where a failed revoke is reported; nil drops it
 }
 
 type storeEntry struct {
@@ -52,7 +54,7 @@ func (c *storeCache) retain(stores map[string]config.Doc[config.SecretStoreSpec]
 		}
 	}
 	c.mu.Unlock()
-	revoke(dropped...)
+	c.revoke(dropped...)
 }
 
 // close drops every store, ending their logins.
@@ -64,24 +66,31 @@ func (c *storeCache) close() {
 	}
 	clear(c.entries)
 	c.mu.Unlock()
-	revoke(dropped...)
+	c.revoke(dropped...)
 }
 
 // revokeTimeout bounds how long dropping logins may take, all of them together.
 var revokeTimeout = 5 * time.Second
 
 // revoke ends the logins of fetchers being dropped, in parallel and outside the cache's lock, best effort:
-// a token left behind expires with its TTL.
-func revoke(fetchers ...secretFetcher) {
+// a token left behind expires with its TTL, and the failure is logged.
+func (c *storeCache) revoke(fetchers ...secretFetcher) {
 	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, f := range fetchers {
 		if v, ok := f.(*vaultSecretFetcher); ok {
-			wg.Go(func() { _ = v.p.Revoke(ctx) })
+			wg.Go(func() { logRevokeFailure(c.log, "a SecretStore", v.p.Revoke(ctx)) })
 		}
 	}
 	wg.Wait()
+}
+
+// logRevokeFailure reports a Vault login that could not be revoked; log may be nil.
+func logRevokeFailure(log *slog.Logger, whose string, err error) {
+	if err != nil && log != nil {
+		log.Warn("could not revoke the Vault login of "+whose+"; it expires with its TTL", "error", err)
+	}
 }
 
 // fetcher returns the store's fetcher, made anew only when there is none or the provider changed.
@@ -108,7 +117,7 @@ func (c *storeCache) fetcher(name string, provider config.SecretStoreProvider, a
 	c.entries[name] = storeEntry{provider: spec, fetcher: f}
 	c.mu.Unlock()
 	if ok {
-		revoke(e.fetcher)
+		c.revoke(e.fetcher)
 	}
 	return f, nil
 }
