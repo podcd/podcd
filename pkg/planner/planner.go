@@ -244,6 +244,9 @@ func UsedBy[V any](network string, actual model.ActualState, apps map[string]V) 
 	ref := "Network=" + renderer.NetworkFileName(network)
 	for app := range apps {
 		cur := actual.Apps[app]
+		if cur.UnitFile == "" && len(cur.Containers) > 0 {
+			return true // unit file gone, containers left: their networks are unknown
+		}
 		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true

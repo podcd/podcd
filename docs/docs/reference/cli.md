@@ -88,7 +88,7 @@ podcd config set repository.values.0 values/common.yaml
 ## Taking things down
 
 ```bash
-podcd prune       # remove what podcd manages here but Git no longer declares; nothing else # a network an application still on the host joins stays
+podcd prune       # remove what podcd manages here but Git no longer declares, but no network an application on the host still joins
 podcd remove      # stop and remove applications directly, without consulting Git (--all, or by name); alias rm
 podcd teardown    # remove --all, then uninstall; --purge-state and --purge-config to also delete local state/config
 ```

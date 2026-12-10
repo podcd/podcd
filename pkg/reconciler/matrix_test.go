@@ -34,14 +34,11 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; a refused app keeps it and its subnet",
+	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; a refused app, or podman containers whose unit is gone, keep it and its subnet",
 		func(c mxCell) bool {
-			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted"))
+			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") || c.host == "unit-gone")
 		},
 		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
-	{"unit file gone, containers running: a network they use is removed or recreated first and fails every pass",
-		func(c mxCell) bool { return c.host == "unit-gone" && c.net != "none" && c.net != "add" },
-		`is being used|active endpoints|stopped api.s running version|ran before the pass and is down after it \(apply network front\)`},
 	{"a conflict keeps the first unit file's content: a network only the second, running file names is removed under it",
 		func(c mxCell) bool {
 			return c.host == "conflict" && c.net != "none" && c.net != "add" && c.net != "subnet"
