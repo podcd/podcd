@@ -680,7 +680,7 @@ func (r *mxRun) checkEnd() {
 		}
 	}
 	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ") &&
-		!(a.marker.corrupt && strings.Contains(r.lastErr, "its update marker cannot be read: it is set aside")) &&
+		(!a.marker.corrupt || !strings.Contains(r.lastErr, "its update marker cannot be read: it is set aside")) &&
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
