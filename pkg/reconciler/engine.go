@@ -240,8 +240,9 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 
 // refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
-// pruned.
-func refuseConflicts(desired *model.DesiredState, actual model.ActualState, protected map[string]bool, err error) (map[string]bool, error) {
+// pruned. A network Git changes, so that it would be recreated, is left as it is while a refused application uses
+// it, and every application of Git on it is refused too, until the refused one leaves: a recreate would stop it.
+func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, protected map[string]bool, err error) (map[string]bool, error) {
 	refused := map[string]error{}
 	for name, a := range actual.Apps {
 		if a.Conflict != "" {
@@ -260,6 +261,30 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 			}
 		}
 	}
+	held := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, n := range desired.Networks {
+			cur := actual.Networks[n.Name]
+			u, rerr := rend.RenderNetwork(n)
+			if held[n.Name] || cur.UnitFile == "" || rerr != nil || cur.UnitFileHash == model.HashBytes(u.Content) || !planner.UsedBy(n.Name, actual, refused) {
+				continue
+			}
+			held[n.Name] = true
+			var users []string
+			for _, name := range slices.Sorted(maps.Keys(refused)) {
+				if planner.UsedBy(n.Name, actual, map[string]bool{name: true}) {
+					users = append(users, name)
+				}
+			}
+			for _, app := range desired.Applications {
+				if refused[app.Name] == nil && slices.Contains(app.Networks, n.Name) {
+					refused[app.Name] = fmt.Errorf("network %q must be recreated, but refused application %s uses it; waiting until it leaves", n.Name, strings.Join(users, ", "))
+					changed = true
+				}
+			}
+		}
+	}
 	if len(refused) == 0 {
 		return protected, err
 	}
@@ -273,7 +298,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
 	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool {
 		cur, ok := actual.Networks[n.Name]
-		return cur.Conflict != "" || ok && !cur.Managed
+		return cur.Conflict != "" || ok && !cur.Managed || held[n.Name]
 	})
 	if protected == nil {
 		protected = map[string]bool{}
@@ -307,7 +332,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, protected, resolveErr)
 	res.Desired = desired
 
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
@@ -357,7 +382,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, protected, resolveErr)
 	res.Desired = desired
 
 	clearOutOfSync(&st, desired, actual, protected, e.rend)

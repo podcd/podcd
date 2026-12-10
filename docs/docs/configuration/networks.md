@@ -155,6 +155,6 @@ spec:
 
 ## What podcd will not touch
 
-A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile.
+A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is while a refused application uses it: the applications of Git on it are refused too (`must be recreated, but refused application ... uses it`) until that one leaves.
 A podman network with neither a podcd unit nor podcd's label is never removed or recreated.
 A podcd network whose unit was deleted by hand is still recognised by its `io.podcd.network` label; the next reconcile rewrites the unit, or removes the network if Git no longer defines it.
