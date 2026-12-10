@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,21 +163,152 @@ func TestApplyWritesTheProjectAndBringsItUp(t *testing.T) {
 	if !strings.Contains(string(data), "container_name: web-nginx") {
 		t.Fatalf("unexpected compose file:\n%s", data)
 	}
-	if len(f.calls) != 1 || f.calls[0].args != "compose --project-name podcd-web --file "+compose+" up --detach --force-recreate --remove-orphans --quiet-pull" {
-		t.Fatalf("calls: %+v", f.calls)
+	want := []string{
+		"image inspect --format {{.Id}} docker.io/library/nginx:alpine",
+		"image inspect --format {{.Id}} pause:1",
+		"compose --project-name podcd-web --file " + compose + " up --detach --force-recreate --remove-orphans --quiet-pull",
+	}
+	if got := callArgs(f); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func callArgs(f *fake) []string {
+	var out []string
+	for _, c := range f.calls {
+		out = append(out, c.args)
+	}
+	return out
+}
+
+// appImage is app with another image, as an update would bring.
+func appImage(name, image string) model.Application {
+	a := app(name)
+	a.Image = image
+	a.SetManifest([]byte(strings.ReplaceAll(string(a.Manifest), "docker.io/library/nginx:alpine", image)))
+	return a
+}
+
+// fileIs fails the test unless path holds want.
+func fileIs(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("%s: got %q (%v), want %q", path, got, err, want)
+	}
+}
+
+// A failed up puts the old record and manifest back and brings the old project up again.
+func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
+	old, next := app("web"), appImage("web", "docker.io/library/nginx:2")
+	for _, tc := range []struct {
+		name              string
+		failOld, noRecord bool
+		wantText          string
+	}{
+		{"old version comes back", false, false, "\nthe previous version runs again"},
+		{"old version fails too", true, false, "\nputting the previous version back: starting podcd-web: old broken"},
+		{"no old record", false, true, "\nthe previous version runs again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, nil)
+			writeRecord(t, r, old, true)
+			u, err := r.rend.Render(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.noRecord {
+				if err := os.Remove(u.Path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var played []string
+			f.respond = func(_ string, args []string) (string, error) {
+				if !slices.Contains(args, "up") {
+					return "", nil
+				}
+				compose, _ := os.ReadFile(r.composePath("web"))
+				played = append(played, string(compose))
+				switch {
+				case strings.Contains(string(compose), "nginx:2"):
+					return "", errors.New("new broken")
+				case tc.failOld:
+					return "", errors.New("old broken")
+				}
+				return "", nil
+			}
+			err = r.Apply(context.Background(), next)
+			if err == nil || !strings.Contains(err.Error(), "new broken") || !strings.HasSuffix(err.Error(), tc.wantText) {
+				t.Fatalf("want the new version's error, then %q; got %v", tc.wantText, err)
+			}
+			if _, err := os.Stat(u.Path); tc.noRecord != os.IsNotExist(err) {
+				t.Fatalf("the record is put back as it was (none: %v): %v", tc.noRecord, err)
+			}
+			if !tc.noRecord {
+				fileIs(t, u.Path, u.Content)
+			}
+			fileIs(t, u.ManifestPath, u.Manifest)
+			if len(played) != 2 || !strings.Contains(played[1], "image: docker.io/library/nginx:alpine") {
+				t.Fatalf("want the new project up, then the old one: %q", played)
+			}
+		})
+	}
+}
+
+// What fails before the first file is put in place leaves the old version alone: no up, files as they were.
+func TestApplyFailsBeforeTouchingTheOldVersion(t *testing.T) {
+	refused := appImage("web", "docker.io/library/nginx:2")
+	refused.SetManifest([]byte(strings.Replace(string(refused.Manifest), "metadata:\n", "metadata:\n  annotations:\n    io.podcd.userns: auto\n", 1)))
+	for _, tc := range []struct {
+		name, want string
+		app        model.Application
+		respond    func(string, []string) (string, error)
+	}{
+		{"pull fails", "pulling docker.io/library/nginx:2 for web: no such image", appImage("web", "docker.io/library/nginx:2"),
+			func(_ string, args []string) (string, error) {
+				if args[0] == "image" || args[0] == "pull" {
+					return "", errors.New("no such image")
+				}
+				return "", nil
+			}},
+		{"manifest refused", "needs podman", refused, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newRuntime(t, tc.respond)
+			writeRecord(t, r, app("web"), true)
+			u, err := r.rend.Render(app("web"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.Apply(context.Background(), tc.app)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "previous version") {
+				t.Fatalf("want %q and nothing put back, got %v", tc.want, err)
+			}
+			if f.has("compose") {
+				t.Fatalf("nothing is brought up or down: %+v", f.calls)
+			}
+			fileIs(t, u.Path, u.Content)
+			fileIs(t, u.ManifestPath, u.Manifest)
+		})
 	}
 }
 
 func TestApplyFailureCarriesTheLogs(t *testing.T) {
 	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
-		if args[len(args)-1] == "15" {
+		switch {
+		case args[len(args)-1] == "15":
 			return "web-seed  | boom\n", nil
+		case slices.Contains(args, "up"):
+			return "", errors.New("dependency failed to start")
 		}
-		return "", errors.New("dependency failed to start")
+		return "", nil
 	})
 	err := r.Apply(context.Background(), app("web"))
 	if err == nil || !strings.Contains(err.Error(), "dependency failed") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("want the compose error and the log tail, got %v", err)
+	}
+	if strings.Contains(err.Error(), "previous version") {
+		t.Fatalf("a first install has no previous version: %v", err)
 	}
 }
 

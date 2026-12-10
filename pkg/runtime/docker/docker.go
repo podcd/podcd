@@ -332,7 +332,13 @@ func workload(containers []containerInfo) []containerInfo {
 }
 
 // Apply writes the record and manifest, builds the Compose project and recreates every container, init containers first.
-func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
+//
+// The project is built, both files staged and missing images pulled first, so a manifest docker cannot run, a
+// full disk or an image that cannot be pulled fails before anything changes. From the first file put in place
+// on, a failure puts the old record and manifest back and plays the old manifest again: the compose file and the
+// files beside it are built from the manifest, so they come back with it. The planner wants every application
+// running, so the old version is brought up whether or not it ran before.
+func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
 		return err
@@ -342,30 +348,100 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 	for _, path := range []string{unit.ManifestPath, unit.Path, r.composePath(app.Name)} {
 		_ = atomicfile.Sweep(path)
 	}
-	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
+	data, files, err := r.project(app.Name, app.Manifest)
+	if err != nil {
+		return err
+	}
+	newManifest, err := atomicfile.Stage(unit.ManifestPath, unit.Manifest, 0o600)
+	if err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
-	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
+	defer newManifest.Discard()
+	newUnit, err := atomicfile.Stage(unit.Path, unit.Content, 0o644)
+	if err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
-	return r.play(ctx, app.Name, app.Manifest)
+	defer newUnit.Discard()
+	// Missing images are pulled first: a pull that fails leaves the old version as it was.
+	for _, image := range slices.Concat(app.ImageList(), []string{r.pauseImage}) {
+		if _, err := r.dockerRun(ctx, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
+			continue
+		}
+		if _, err := r.dockerRun(ctx, "pull", "--quiet", image); err != nil {
+			return fmt.Errorf("pulling %s for %s: %w", image, app.Name, err)
+		}
+	}
+
+	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
+		oldUnit, unitErr := os.ReadFile(unit.Path)
+		defer func() {
+			if err == nil {
+				return
+			}
+			// On a line of its own: the error may end with the logs' tail.
+			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit, unitErr == nil); restoreErr != nil {
+				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			} else {
+				err = fmt.Errorf("%w\nthe previous version runs again", err)
+			}
+		}()
+	}
+	if err := newManifest.Commit(); err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	if err := newUnit.Commit(); err != nil {
+		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
+	}
+	return r.up(ctx, app.Name, data, files)
+}
+
+// restore puts back the record and manifest an apply replaced and plays the old manifest. It plays nothing
+// when a file could not be put back: the pair on disk would be neither version.
+func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte, hadUnit bool) error {
+	var err error
+	if hadUnit {
+		err = atomicfile.Write(unit.Path, oldUnit, 0o644)
+	} else {
+		err = removeIfExists(unit.Path)
+	}
+	if err != nil {
+		return fmt.Errorf("unit: %w", err)
+	}
+	if err := atomicfile.Write(unit.ManifestPath, oldManifest, 0o600); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	return r.play(ctx, app, oldManifest)
 }
 
 // play builds the Compose project from the manifest alone and brings it up.
 func (r *Runtime) play(ctx context.Context, app string, manifest []byte) error {
+	data, files, err := r.project(app, manifest)
+	if err != nil {
+		return err
+	}
+	return r.up(ctx, app, data, files)
+}
+
+// project translates a manifest into the compose file and the files beside it, touching nothing.
+func (r *Runtime) project(app string, manifest []byte) ([]byte, []file, error) {
 	m, err := parseManifest(manifest)
 	if err != nil {
-		return fmt.Errorf("%s: %w", app, err)
+		return nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
-	dir := r.projectDir(app)
-	cf, files, err := compose(app, m, dir, r.pauseImage)
+	cf, files, err := compose(app, m, r.projectDir(app), r.pauseImage)
 	if err != nil {
-		return fmt.Errorf("%s: %w", app, err)
+		return nil, nil, fmt.Errorf("%s: %w", app, err)
 	}
 	data, err := marshalCompose(cf)
 	if err != nil {
-		return fmt.Errorf("%s: rendering compose file: %w", app, err)
+		return nil, nil, fmt.Errorf("%s: rendering compose file: %w", app, err)
 	}
+	return data, files, nil
+}
+
+// up lays out the project's files and recreates its containers.
+func (r *Runtime) up(ctx context.Context, app string, data []byte, files []file) error {
+	dir := r.projectDir(app)
 	// Laid out fresh, so a key removed in Git does not linger as a file.
 	for _, sub := range []string{"configmaps", "secrets"} {
 		if err := os.RemoveAll(filepath.Join(dir, sub)); err != nil {
