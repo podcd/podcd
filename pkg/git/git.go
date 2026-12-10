@@ -105,9 +105,20 @@ func (r *Repository) Fetch(ctx context.Context) error {
 		return r.clone(ctx)
 	}
 	if _, err := r.remote(ctx, r.Dir, "fetch", "--progress", "--prune", "--tags", "--force", "origin"); err != nil {
+		// A remote that went silent is offline. One that still answers means the checkout is what failed
+		// (corrupt objects): clone it again.
+		if ctx.Err() == nil && !errors.Is(err, subprocess.ErrStalled) && r.answers(ctx) {
+			return r.clone(ctx)
+		}
 		return r.fetchErr(ctx, "repository "+r.Name, err)
 	}
 	return nil
+}
+
+// answers reports whether the remote lists its refs, without reading the local checkout.
+func (r *Repository) answers(ctx context.Context) bool {
+	_, err := r.remote(ctx, filepath.Dir(r.Dir), "ls-remote", "--", r.URL, "HEAD")
+	return err == nil
 }
 
 // fetchErr wraps a failed fetch or clone in ErrOffline, unless the caller cancelled it: an interrupted

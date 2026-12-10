@@ -366,6 +366,37 @@ func TestABrokenCheckoutRecovers(t *testing.T) {
 	}
 }
 
+// A checkout with corrupt objects fails its fetch while the remote answers: it is cloned again, not offline.
+func TestACorruptCheckoutIsClonedAgain(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	// file://: a clone of its own objects, never hard links to upstream's.
+	repo := New("infra", "file://"+upstream, "main", "", t.TempDir())
+	if _, err := repo.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := filepath.Glob(filepath.Join(repo.Dir, ".git", "objects", "pack", "*.pack"))
+	if len(packs) != 1 {
+		t.Fatalf("want one pack, got %v", packs)
+	}
+	pack, err := os.ReadFile(packs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(pack[20:], "corrupt corrupt corrupt")
+	if err := os.Chmod(packs[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, packs[0], string(pack))
+
+	writeFile(t, filepath.Join(upstream, "app.yaml"), "two\n")
+	run(t, upstream, "commit", "--quiet", "-am", "second")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	if sha, err := repo.Sync(ctx); err != nil || sha != want {
+		t.Fatalf("Sync() = %s, %v; want %s from a fresh clone", sha, err, want)
+	}
+}
+
 // #60: a new URL that cannot be cloned leaves the old checkout and its commit in place.
 func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	ctx := context.Background()
