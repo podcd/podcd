@@ -1111,3 +1111,112 @@ func TestPlanWarnsWhenStateCannotBeRead(t *testing.T) {
 		t.Fatalf("no WARN:\n%s", logs.String())
 	}
 }
+
+func TestEveryApplicationGetsTheOutcomeOfThePass(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := e.store.Load()
+	for _, app := range []string{"api", "web"} {
+		if r := st.Applications[app]; r.LastOutcome != "applied" || r.LastAttemptAt == "" {
+			t.Fatalf("%s after first pass: %+v", app, r)
+		}
+	}
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = e.store.Load()
+	if st.Applications["api"].LastOutcome != "unchanged" || st.PreviousSuccess == nil || st.PreviousSuccess.At.Equal(st.LastSuccess.At) {
+		t.Fatalf("second pass: api %+v, previousSuccess %+v", st.Applications["api"], st.PreviousSuccess)
+	}
+}
+
+func TestAFailedApplyMarksTheRestNotEvaluated(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = errors.New("pull denied")
+	e, _ := newTestEngine(t, rt, twoApps)
+	_, _ = e.Reconcile(context.Background(), Options{})
+	st, _ := e.store.Load()
+	if r := st.Applications["api"]; r.LastOutcome != "failed" || !strings.Contains(r.LastError, "pull denied") || r.LastErrorAt == "" {
+		t.Fatalf("api: %+v", r)
+	}
+	if r := st.Applications["web"]; r.LastOutcome != "not_evaluated" {
+		t.Fatalf("web: %+v", r)
+	}
+}
+
+func TestARefusedApplicationReadsRefused(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	e, _ := newTestEngine(t, rt, twoApps)
+	_, _ = e.Reconcile(context.Background(), Options{SkipHealth: true})
+	st, _ := e.store.Load()
+	if r := st.Applications["api"]; r.LastOutcome != "refused" || !strings.Contains(r.LastError, "two unit files") {
+		t.Fatalf("api: %+v", r)
+	}
+	if st.Applications["web"].LastOutcome != "applied" {
+		t.Fatalf("web: %+v", st.Applications["web"])
+	}
+}
+
+// A pass that fails before its plan keeps applied information, lastSuccess and old errors.
+func TestAPassThatFailsBeforeThePlanMarksEveryApplicationNotEvaluated(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repoDir := newTestEngine(t, rt, twoApps)
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := e.store.Load()
+	time.Sleep(1100 * time.Millisecond) // lastAttemptAt has second resolution
+	writeRepo(t, repoDir, "apiVersion: v1\nkind: Pod\nmetadata: [not, a, map]\n")
+	if _, err := e.Reconcile(context.Background(), Options{}); err == nil {
+		t.Fatal("want the compile error")
+	}
+	st, _ := e.store.Load()
+	for _, app := range []string{"api", "web"} {
+		r, b := st.Applications[app], before.Applications[app]
+		if r.LastOutcome != "not_evaluated" || r.Revision != b.Revision || r.Image != b.Image || r.LastAttemptAt == b.LastAttemptAt {
+			t.Fatalf("%s: %+v, before %+v", app, r, b)
+		}
+	}
+	if !st.LastSuccess.At.Equal(before.LastSuccess.At) {
+		t.Fatal("lastSuccess changed on a failed pass")
+	}
+}
+
+func TestADegradedApplicationReadsDegraded(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("starting podcd-api.service: failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // rolled back: degraded at once
+	st, _ := e.store.Load()
+	if r := st.Applications["api"]; r.LastOutcome != "failed" || r.LastError == "" {
+		t.Fatalf("after the rollback: %+v", r)
+	}
+	_, _ = e.Reconcile(context.Background(), Options{})
+	st, _ = e.store.Load()
+	if r := st.Applications["api"]; r.LastOutcome != "degraded" || !strings.Contains(r.LastError, "starting podcd-api.service") {
+		t.Fatalf("skipped pass: %+v", r)
+	}
+}
+
+// A pass refused because another holds the lock writes no state.
+func TestABusyPassWritesNothing(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	lock, err := Acquire(e.cfg.LockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if _, err := e.Reconcile(context.Background(), Options{}); err == nil {
+		t.Fatal("want the lock error")
+	}
+	if _, err := os.Stat(e.store.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state written by a busy pass: %v", err)
+	}
+}

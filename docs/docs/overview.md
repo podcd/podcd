@@ -50,6 +50,19 @@ Every agent of a user labels its containers and networks the same way, and treat
 
 `~/.local/state/podcd/state.json`: host identity, last revisions, last success and failure, per-application history. Metadata only, safe to delete; `podcd status` reads it offline.
 
+Each pass records per application `lastOutcome` and `lastAttemptAt`:
+
+| `lastOutcome` | Meaning |
+|---|---|
+| `applied` | Created, updated or restarted |
+| `unchanged` | Reached, nothing to do |
+| `failed` | Its own action failed |
+| `refused` | A Secret, the pod policy or a unit conflict refused it |
+| `not_evaluated` | The pass stopped before reaching it |
+| `degraded` | Git's version skipped: its retries are used up; the previous version runs |
+
+`lastError` and `lastErrorAt`: the latest error of the application itself, whenever it happened. `previousSuccess`: the successful pass before `lastSuccess`.
+
 Agent files, under its user's home:
 
 ```text

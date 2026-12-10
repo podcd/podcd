@@ -331,6 +331,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 
 	desired, offline, revisions, protected, resolveErr := e.desiredState(ctx)
 	if resolveErr != nil && len(protected) == 0 {
+		notEvaluated(&st, started)
 		e.recordFailure(&st, started, offline, revisions, resolveErr)
 		return res, resolveErr
 	}
@@ -339,6 +340,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 
 	actual, err := e.rt.Inspect(ctx)
 	if err != nil {
+		notEvaluated(&st, started)
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
 	}
@@ -358,10 +360,12 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
+		notEvaluated(&st, started)
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
 	}
 	res.Plan = plan
+	recordRefused(&st, desired, protected, resolveErr, started)
 
 	if opts.DryRun {
 		res.Elapsed = time.Since(started)
@@ -369,11 +373,12 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if err := e.login(ctx, desired); err != nil {
+		notEvaluatedFrom(&st, plan.Actions, started)
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
 	}
 
-	applied, retried, applyErr := e.apply(ctx, plan, desired, &st)
+	applied, retried, applyErr := e.apply(ctx, plan, desired, &st, started)
 	res.Applied = applied
 	if applyErr != nil {
 		applyErr = errors.Join(retried, applyErr)
@@ -492,22 +497,37 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 
 // apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
 // once more (podcd reconcile, degradedRetryInterval): each is tried, and they alone do not stop the pass.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
+// apply runs the plan in order and records each application's outcome; an action that stops the run leaves the
+// applications after it not evaluated.
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, started time.Time) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
 	var retries []error
 	defer func() { retried = errors.Join(retries...) }()
+	// stop ends the run at action i: the action itself failed (failed true) or was not reached.
+	stop := func(i int, failed bool, err error) ([]model.Action, error, error) {
+		rest := plan.Actions[i:]
+		if failed {
+			st.RecordOutcome(plan.Actions[i].App, state.OutcomeFailed, err, started)
+			rest = plan.Actions[i+1:]
+		}
+		notEvaluatedFrom(st, rest, started)
+		return applied, nil, err
+	}
 
-	for _, action := range plan.Actions {
+	for i, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
+			if action.Kind != model.KindNetwork {
+				st.RecordOutcome(action.App, outcome(action, state.OutcomeUnchanged), nil, started)
+			}
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return applied, nil, err
+			return stop(i, false, err)
 		}
 
 		if action.Kind == model.KindNetwork {
 			if err := e.applyNetwork(ctx, action); err != nil {
-				return applied, nil, err
+				return stop(i+1, false, err)
 			}
 			applied = append(applied, action)
 			continue
@@ -517,7 +537,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		case model.ActionDelete:
 			e.log.Warn("removing application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Remove(ctx, action.App); err != nil {
-				return applied, nil, fmt.Errorf("removing %s: %w", action.App, err)
+				return stop(i, true, fmt.Errorf("removing %s: %w", action.App, err))
 			}
 			st.Forget(action.App)
 
@@ -543,23 +563,68 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 						e.logDegraded(action.App, *st.Applications[action.App].OutOfSync)
 					}
 					if retry {
-						retries = append(retries, fmt.Errorf("applying %s: %w", action.App, err))
+						err = fmt.Errorf("applying %s: %w", action.App, err)
+						retries = append(retries, err)
+						st.RecordOutcome(action.App, state.OutcomeFailed, err, started)
 						continue
 					}
 				}
-				return applied, nil, fmt.Errorf("applying %s: %w", action.App, err)
+				return stop(i, true, fmt.Errorf("applying %s: %w", action.App, err))
 			}
 			st.RecordApplied(*action.Application, rev, time.Now())
+			st.RecordOutcome(action.App, outcome(action, state.OutcomeApplied), nil, started)
 
 		case model.ActionRestart:
 			e.log.Info("restarting application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Restart(ctx, action.App); err != nil {
-				return applied, nil, fmt.Errorf("restarting %s: %w", action.App, err)
+				return stop(i, true, fmt.Errorf("restarting %s: %w", action.App, err))
 			}
+			st.RecordOutcome(action.App, outcome(action, state.OutcomeApplied), nil, started)
 		}
 		applied = append(applied, action)
 	}
 	return applied, nil, nil
+}
+
+// outcome is an application action's outcome when it did not fail: degraded while Git's version is skipped.
+func outcome(action model.Action, done string) string {
+	if action.Degraded != "" {
+		return state.OutcomeDegraded
+	}
+	return done
+}
+
+// notEvaluated marks every application on record not evaluated: the pass failed before its plan.
+func notEvaluated(st *state.State, at time.Time) {
+	for app := range st.Applications {
+		st.RecordOutcome(app, state.OutcomeNotEvaluated, nil, at)
+	}
+}
+
+// notEvaluatedFrom marks the applications of actions the pass did not reach not evaluated.
+func notEvaluatedFrom(st *state.State, actions []model.Action, at time.Time) {
+	for _, a := range actions {
+		if a.Kind != model.KindNetwork {
+			st.RecordOutcome(a.App, state.OutcomeNotEvaluated, nil, at)
+		}
+	}
+}
+
+// recordRefused marks the applications refused this pass with their own reasons, and drops records kept only for an
+// outcome (never applied) of applications neither desired nor refused any more.
+func recordRefused(st *state.State, desired model.DesiredState, protected map[string]bool, resolveErr error, at time.Time) {
+	var refused *config.ProvisioningError
+	if errors.As(resolveErr, &refused) {
+		for app, why := range refused.Applications {
+			st.RecordOutcome(app, state.OutcomeRefused, why, at)
+		}
+	}
+	for name, rec := range st.Applications {
+		wanted := protected[name] || slices.ContainsFunc(desired.Applications, func(a model.Application) bool { return a.Name == name })
+		if rec.SpecHash == "" && !wanted {
+			st.Forget(name)
+		}
+	}
 }
 
 // degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to
@@ -824,6 +889,7 @@ func (e *Engine) recordSuccess(st *state.State, started time.Time, offline []str
 		Duration:  elapsed.Round(time.Millisecond).String(),
 	}
 	st.LastAttempt = att
+	st.PreviousSuccess = st.LastSuccess
 	st.LastSuccess = att
 	st.FailureCount = 0
 	e.save(st)
