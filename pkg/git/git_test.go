@@ -472,3 +472,12 @@ func TestRevisionFormsThatStillResolve(t *testing.T) {
 		}
 	}
 }
+
+// A user's own stall limits win over podcd's.
+func TestStallLimitsKeepTheUsersOwn(t *testing.T) {
+	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "600")
+	env := strings.Join(New("infra", "https://example.com/r.git", "main", "", t.TempDir()).env(), "\n")
+	if strings.Contains(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000") || strings.Count(env, "GIT_HTTP_LOW_SPEED_TIME=") != 1 {
+		t.Fatalf("podcd overrode the user's stall limits:\n%s", env)
+	}
+}

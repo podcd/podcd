@@ -302,7 +302,9 @@ func (r *Repository) env() []string {
 	)
 
 	// A remote that accepts and then stops answering fails in about 30 s, not at the end of Timeout.
-	env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
+	if os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT") == "" && os.Getenv("GIT_HTTP_LOW_SPEED_TIME") == "" {
+		env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
+	}
 	ssh := "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2"
 	if r.Auth.SSHKeyPath != "" {
 		ssh += " -o IdentitiesOnly=yes -i " + shellQuote(r.Auth.SSHKeyPath)
