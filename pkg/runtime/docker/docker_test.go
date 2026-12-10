@@ -202,13 +202,12 @@ func fileIs(t *testing.T, path string, want []byte) {
 func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 	old, next := app("web"), appImage("web", "docker.io/library/nginx:2")
 	for _, tc := range []struct {
-		name              string
-		failOld, noRecord bool
-		wantText          string
+		name     string
+		failOld  bool
+		wantText string
 	}{
-		{"old version comes back", false, false, "\nthe previous version runs again"},
-		{"old version fails too", true, false, "\nputting the previous version back: starting podcd-web: old broken"},
-		{"no old record", false, true, "\nthe previous version runs again"},
+		{"old version comes back", false, "\nthe previous version runs again"},
+		{"old version fails too", true, "\nputting the previous version back: starting podcd-web: old broken"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, nil)
@@ -216,11 +215,6 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 			u, err := r.rend.Render(old)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if tc.noRecord {
-				if err := os.Remove(u.Path); err != nil {
-					t.Fatal(err)
-				}
 			}
 			var played []string
 			f.respond = func(_ string, args []string) (string, error) {
@@ -241,18 +235,42 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "new broken") || !strings.HasSuffix(err.Error(), tc.wantText) {
 				t.Fatalf("want the new version's error, then %q; got %v", tc.wantText, err)
 			}
-			if _, err := os.Stat(u.Path); tc.noRecord != os.IsNotExist(err) {
-				t.Fatalf("the record is put back as it was (none: %v): %v", tc.noRecord, err)
-			}
-			if !tc.noRecord {
-				fileIs(t, u.Path, u.Content)
-			}
+			fileIs(t, u.Path, u.Content)
 			fileIs(t, u.ManifestPath, u.Manifest)
 			if len(played) != 2 || !strings.Contains(played[1], "image: docker.io/library/nginx:alpine") {
 				t.Fatalf("want the new project up, then the old one: %q", played)
 			}
 		})
 	}
+}
+
+// A manifest without its record is no previous version: a removal, or a first install, cut short between the
+// two files. The failed apply leaves its own files, as a first install does.
+func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
+	next := appImage("web", "docker.io/library/nginx:2")
+	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+		if slices.Contains(args, "up") {
+			return "", errors.New("new broken")
+		}
+		return "", nil
+	})
+	writeRecord(t, r, app("web"), true)
+	u, err := r.rend.Render(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(u.Path); err != nil {
+		t.Fatal(err)
+	}
+	err = r.Apply(context.Background(), next)
+	if err == nil || strings.Contains(err.Error(), "previous version") {
+		t.Fatalf("want the new version's error alone, got %v", err)
+	}
+	if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
+		t.Fatalf("nothing old is brought up: %d ups in %+v", n, f.calls)
+	}
+	fileIs(t, u.Path, u.Content)
+	fileIs(t, u.ManifestPath, u.Manifest)
 }
 
 // What fails before the first file is put in place leaves the old version alone: no up, files as they were.

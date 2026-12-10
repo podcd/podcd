@@ -372,14 +372,16 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		}
 	}
 
-	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
-		oldUnit, unitErr := os.ReadFile(unit.Path)
+	oldManifest, manifestErr := os.ReadFile(unit.ManifestPath)
+	oldUnit, unitErr := os.ReadFile(unit.Path)
+	// Without the record there is no previous version: a removal, or a first install, was cut short.
+	if manifestErr == nil && unitErr == nil {
 		defer func() {
 			if err == nil {
 				return
 			}
 			// On a line of its own: the error may end with the logs' tail.
-			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit, unitErr == nil); restoreErr != nil {
+			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit); restoreErr != nil {
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
 			} else {
 				err = fmt.Errorf("%w\nthe previous version runs again", err)
@@ -397,14 +399,8 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 
 // restore puts back the record and manifest an apply replaced and plays the old manifest. It plays nothing
 // when a file could not be put back: the pair on disk would be neither version.
-func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte, hadUnit bool) error {
-	var err error
-	if hadUnit {
-		err = atomicfile.Write(unit.Path, oldUnit, 0o644)
-	} else {
-		err = removeIfExists(unit.Path)
-	}
-	if err != nil {
+func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, oldManifest, oldUnit []byte) error {
+	if err := atomicfile.Write(unit.Path, oldUnit, 0o644); err != nil {
 		return fmt.Errorf("unit: %w", err)
 	}
 	if err := atomicfile.Write(unit.ManifestPath, oldManifest, 0o600); err != nil {
