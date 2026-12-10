@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,6 +94,7 @@ func (r *Repository) Exists() bool {
 // The checkout is a cache: a broken one, or one of another URL, is cloned again,
 // into a sibling folder swapped in only once the clone succeeded, so a failure never loses the commit on disk.
 func (r *Repository) Fetch(ctx context.Context) error {
+	r.recover()
 	if !r.Exists() {
 		return r.clone(ctx)
 	}
@@ -117,11 +119,43 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
 }
 
+// recover undoes what a killed run left: a checkout moved aside mid-swap, a half clone, git lock files.
+// Callers hold the checkout lock, so no other git runs in Dir.
+func (r *Repository) recover() {
+	fresh, old := r.aside()
+	if _, err := os.Stat(r.Dir); errors.Is(err, os.ErrNotExist) {
+		_ = os.Rename(old, r.Dir)
+	}
+	_ = os.RemoveAll(fresh)
+	root, err := os.OpenRoot(filepath.Join(r.Dir, ".git"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p == "objects":
+			return fs.SkipDir
+		case !d.IsDir() && strings.HasSuffix(p, ".lock"):
+			_ = root.Remove(p)
+		}
+		return nil
+	})
+}
+
+// aside names the sibling folders clone swaps through.
+func (r *Repository) aside() (fresh, old string) {
+	parent, base := filepath.Split(r.Dir)
+	return filepath.Join(parent, ".clone-"+base), filepath.Join(parent, ".old-"+base)
+}
+
 // clone clones into a sibling folder and swaps it in only on success: the checkout on disk stays usable
 // until then, whatever the remote does.
 func (r *Repository) clone(ctx context.Context) error {
-	parent, base := filepath.Split(r.Dir)
-	fresh, old := filepath.Join(parent, ".clone-"+base), filepath.Join(parent, ".old-"+base)
+	parent := filepath.Dir(r.Dir)
+	fresh, old := r.aside()
 	if err := os.MkdirAll(filepath.Dir(r.Dir), 0o755); err != nil {
 		return err
 	}

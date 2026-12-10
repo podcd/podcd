@@ -322,8 +322,8 @@ func TestADeletedRemoteBranchIsMissingNotTheFirstClone(t *testing.T) {
 	}
 }
 
-// #58: a checkout that is not a working repository is cloned again.
-func TestABrokenCheckoutIsClonedAgain(t *testing.T) {
+// #58: a checkout broken by a killed run (not a repository, stale git locks) recovers.
+func TestABrokenCheckoutRecovers(t *testing.T) {
 	for name, breakIt := range map[string]func(t *testing.T, dir string){
 		"HEAD deleted": func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
@@ -338,6 +338,12 @@ func TestABrokenCheckoutIsClonedAgain(t *testing.T) {
 			}
 			run(t, filepath.Dir(dir), "init", "--quiet", dir)
 			run(t, dir, "config", "remote.origin.url", url)
+		},
+		"ref lock left by a killed fetch": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, ".git", "refs", "remotes", "origin", "main.lock"), "")
+		},
+		"index lock left by a killed checkout": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, ".git", "index.lock"), "")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -421,5 +427,34 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Fatalf("a stalled remote took %s to fail", took)
+	}
+}
+
+// A run killed between clone's two renames left the checkout aside; the next pass puts it back.
+func TestACheckoutMovedAsideIsPutBack(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	repo := New("infra", upstream, "main", "", t.TempDir())
+	sha, err := repo.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, old := repo.aside()
+	if err := os.Rename(repo.Dir, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fresh, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	repo.URL = filepath.Join(t.TempDir(), "down.git")
+	if _, err := repo.Sync(ctx); err == nil {
+		t.Fatal("a URL that does not exist must fail")
+	}
+	if head, err := repo.Head(ctx); err != nil || head != sha {
+		t.Fatalf("the checkout moved aside must be put back: head %s, %v; want %s", head, err, sha)
+	}
+	if _, err := os.Stat(fresh); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a half clone must be removed: %v", err)
 	}
 }
