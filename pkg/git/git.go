@@ -111,7 +111,7 @@ func (r *Repository) fetchErr(ctx context.Context, what string, err error) error
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("%s: interrupted: %w", what, ctx.Err())
 	}
-	return fmt.Errorf("%w: %s: %v", ErrOffline, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrOffline, what, err)
 }
 
 func (r *Repository) clone(ctx context.Context) error {
