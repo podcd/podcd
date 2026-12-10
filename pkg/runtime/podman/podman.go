@@ -466,7 +466,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		}()
 	case old != nil:
 		switch _, restoreErr := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); {
-		case restoreErr == nil:
+		case restoreErr == nil: // back as it was
 			if err := atomicfile.Remove(marker); err != nil {
 				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
 			}
@@ -525,10 +525,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 				return fmt.Errorf("writing %s: %w", marker, err)
 			}
 		}
-		// Runs after the rollback below. Kept until a version runs, or the old one is back as it was.
+		// Runs after the rollback below.
 		restored := false
 		defer func() {
-			if runnable && (err == nil || restored) {
+			if newRuns, oldBack := err == nil, restored; runnable && (newRuns || oldBack) {
 				if rmErr := atomicfile.Remove(marker); rmErr != nil {
 					err = errors.Join(err, rmErr)
 				}
@@ -619,7 +619,10 @@ func (r *Runtime) settledState(ctx context.Context, service string) (string, err
 }
 
 // previousVersion is what an apply found on disk and running before it stopped the application.
-// It is also the update marker: on disk from the stop until the apply returns, so a killed apply is undone.
+// It is also the update marker: on disk from the stop until the apply returns, so a killed apply is undone. Only a
+// runnable version is one. The marker goes only when the previous version is back as it was, running or stopped
+// (Apply, Restart), or a newer version of Git's runs (Apply); Remove deletes it with the application, and one that
+// cannot be read is moved aside (setAside). Every other end keeps it.
 type previousVersion struct {
 	Version    int    `json:"version"`
 	Manifest   []byte `json:"manifest"`
@@ -891,7 +894,7 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 		if _, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); err != nil {
 			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)
 		}
-		return atomicfile.Remove(marker)
+		return atomicfile.Remove(marker) // back as it was
 	}
 	if _, err := r.systemctlRun(ctx, "restart", service); err != nil {
 		return fmt.Errorf("restarting %s: %w%s", service, err, r.diagnose(ctx, app))
