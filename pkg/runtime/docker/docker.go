@@ -31,7 +31,12 @@ import (
 var (
 	waitRetries  = 15
 	waitInterval = 2 * time.Second
+	// waitSettle is how long WaitHealthy waits before its first verdict: a version that exits on start runs at first.
+	waitSettle = 2 * time.Second
 )
+
+// restartWindow: a container restarted and started less than this ago is restarting, not healthy. The restart count is cumulative.
+const restartWindow = 30 * time.Second
 
 // labelNetwork marks podcd-created networks, as in the podman runtime.
 const labelNetwork = "io.podcd.network"
@@ -242,6 +247,8 @@ type containerInfo struct {
 	state    string
 	exitCode int
 	health   string
+	restarts int       // read by Health only, docker ps does not tell
+	started  time.Time // read by Health only
 	infra    bool
 }
 
@@ -464,6 +471,7 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 		return model.Health{App: app.Name, CheckedAt: time.Now().UTC()}, err
 	}
 	running := workload(containers[app.Name])
+	r.readStarts(ctx, running)
 	h := healthForContainers(app.Name, running, app.InitContainers, time.Now().UTC())
 	if h.OK() {
 		return h, nil
@@ -472,6 +480,41 @@ func (r *Runtime) Health(ctx context.Context, app model.Application) (model.Heal
 		h.Message += "; " + why
 	}
 	return h, nil
+}
+
+// readStarts fills restarts and started of running containers without a healthcheck from one docker inspect.
+// A failed inspect leaves them zero: the verdict is then the one before restarts were read.
+func (r *Runtime) readStarts(ctx context.Context, containers []containerInfo) {
+	var names []string
+	for _, c := range containers {
+		if c.state == "running" && c.health == "" {
+			names = append(names, c.name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	out, err := r.dockerRun(ctx, append([]string{"inspect", "--format", "{{json .}}"}, names...)...)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		var c struct {
+			Name         string `json:"Name"`
+			RestartCount int    `json:"RestartCount"`
+			State        struct {
+				StartedAt time.Time `json:"StartedAt"`
+			} `json:"State"`
+		}
+		if json.Unmarshal([]byte(line), &c) != nil {
+			continue
+		}
+		for i := range containers {
+			if containers[i].name == strings.TrimPrefix(c.Name, "/") {
+				containers[i].restarts, containers[i].started = c.RestartCount, c.State.StartedAt
+			}
+		}
+	}
 }
 
 func healthForContainers(app string, containers []containerInfo, initNames []string, checkedAt time.Time) model.Health {
@@ -513,6 +556,8 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	for _, c := range regular {
 		if c.state != "running" {
 			notRunning = append(notRunning, fmt.Sprintf("%s is %s", c.name, cmp.Or(c.state, "in an unknown state")))
+		} else if restarting(c, checkedAt) {
+			notRunning = append(notRunning, fmt.Sprintf("%s is restarting (restarted %d time%s)", c.name, c.restarts, plural(c.restarts)))
 		}
 		switch c.health {
 		case "unhealthy":
@@ -541,7 +586,7 @@ func troubled(containers []containerInfo, initNames []string) []string {
 		if model.IsInitContainer(initNames, c.name) && c.state == "exited" && c.exitCode == 0 {
 			continue
 		}
-		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" {
+		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" || restarting(c, time.Now()) {
 			out = append(out, c.name)
 		}
 	}
@@ -616,6 +661,11 @@ func lastLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// restarting: no healthcheck to tell, restarted, and its last start is recent.
+func restarting(c containerInfo, now time.Time) bool {
+	return c.health == "" && c.restarts > 0 && now.Sub(c.started) < restartWindow
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -625,6 +675,10 @@ func plural(n int) string {
 
 // WaitHealthy polls Health until healthy or out of retries.
 func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.Health {
+	select {
+	case <-ctx.Done():
+	case <-time.After(waitSettle):
+	}
 	var last model.Health
 	for attempt := 0; attempt <= waitRetries; attempt++ {
 		if attempt > 0 {

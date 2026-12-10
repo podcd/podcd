@@ -29,6 +29,9 @@ var (
 	waitInterval = 2 * time.Second
 )
 
+// restartWindow: a container restarted and started less than this ago is restarting, not healthy. The restart count is cumulative.
+const restartWindow = 30 * time.Second
+
 // Options configures a Runtime.
 type Options struct {
 	UnitDir string
@@ -59,7 +62,8 @@ type Runtime struct {
 	// stage and commit write an application's files; tests replace them to fail a step.
 	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
 	commit func(*atomicfile.Staged) error
-	// settle is how long a rollback watches the previous version after its restart before it reports it running.
+	// settle is how long a rollback watches the previous version after its restart before it reports it running,
+	// and how long WaitHealthy waits before its first verdict: a version that exits on start runs at first.
 	settle time.Duration
 }
 
@@ -214,6 +218,7 @@ type containerInfo struct {
 	exitCode int
 	health   string // healthcheck verdict, empty without a check
 	restarts int
+	started  time.Time // zero when podman does not tell
 	infra    bool
 }
 
@@ -245,6 +250,7 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		Status   string            `json:"Status"`
 		ExitCode int               `json:"ExitCode"`
 		Restarts int               `json:"Restarts"`
+		Started  int64             `json:"StartedAt"`
 		IsInfra  bool              `json:"IsInfra"`
 		Labels   map[string]string `json:"Labels"`
 	}
@@ -269,10 +275,14 @@ func (r *Runtime) listContainers(ctx context.Context, app string) (map[string][]
 		if len(c.Names) > 0 {
 			name = c.Names[0]
 		}
-		result[app] = append(result[app], containerInfo{
+		info := containerInfo{
 			id: id, name: name, image: c.Image, state: c.State, exitCode: c.ExitCode,
 			health: healthFromStatus(c.Status), restarts: c.Restarts, infra: c.IsInfra,
-		})
+		}
+		if c.Started > 0 {
+			info.started = time.Unix(c.Started, 0)
+		}
+		result[app] = append(result[app], info)
 	}
 	for app := range result {
 		slices.SortFunc(result[app], func(a, b containerInfo) int { return strings.Compare(a.name, b.name) })
@@ -737,7 +747,7 @@ func troubled(containers []containerInfo, initNames []string) []string {
 		if model.IsInitContainer(initNames, c.name) && c.state == "exited" && c.exitCode == 0 {
 			continue
 		}
-		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" {
+		if c.state != "running" || c.health == "unhealthy" || c.health == "starting" || restarting(c, time.Now()) {
 			out = append(out, c.name)
 		}
 	}
@@ -839,6 +849,8 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	for _, c := range regular {
 		if c.state != "running" {
 			notRunning = append(notRunning, fmt.Sprintf("%s is %s", c.name, cmp.Or(c.state, "in an unknown state")))
+		} else if restarting(c, checkedAt) {
+			notRunning = append(notRunning, fmt.Sprintf("%s is restarting (restarted %d time%s)", c.name, c.restarts, plural(c.restarts)))
 		}
 	}
 	if len(notRunning) > 0 {
@@ -873,6 +885,11 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	return h
 }
 
+// restarting: no healthcheck to tell, restarted, and its last start is recent.
+func restarting(c containerInfo, now time.Time) bool {
+	return c.health == "" && c.restarts > 0 && now.Sub(c.started) < restartWindow
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -893,6 +910,11 @@ func splitInitContainers(containers []containerInfo, initNames []string) (regula
 
 // WaitHealthy polls Health until healthy or out of retries.
 func (r *Runtime) WaitHealthy(ctx context.Context, app model.Application) model.Health {
+	// A version that exits on start runs at first: the first verdict waits r.settle.
+	select {
+	case <-ctx.Done():
+	case <-time.After(r.settle):
+	}
 	var last model.Health
 	for attempt := 0; attempt <= waitRetries; attempt++ {
 		if attempt > 0 {

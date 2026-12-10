@@ -274,6 +274,56 @@ func TestHealthExplainsWithInspect(t *testing.T) {
 	}
 }
 
+// docker ps shows a crash-looping container running between two exits; the
+// restart count and last start come from inspect. The count is cumulative, so
+// an old start with restarts behind it is healthy.
+func TestHealthCallsARecentRestartRestarting(t *testing.T) {
+	for _, tc := range []struct {
+		started time.Time
+		status  model.HealthStatus
+	}{
+		{time.Now().Add(-2 * time.Second), model.HealthUnhealthy},
+		{time.Now().Add(-5 * time.Minute), model.HealthHealthy},
+	} {
+		r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "ps":
+				return `{"ID":"abc","Names":"chaos-a-main","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=chaos-a,io.podcd.managed=true"}` + "\n", nil
+			case "inspect":
+				return `{"Name":"/chaos-a-main","RestartCount":22,"State":{"StartedAt":"` + tc.started.UTC().Format(time.RFC3339Nano) + `"}}` + "\n", nil
+			}
+			return "", nil
+		})
+		h, err := r.Health(context.Background(), app("chaos-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Status != tc.status || tc.status == model.HealthUnhealthy && !strings.Contains(h.Message, "chaos-a-main is restarting (restarted 22 times)") {
+			t.Errorf("started %s ago: %+v", time.Since(tc.started).Round(time.Second), h)
+		}
+	}
+}
+
+// A version that exits on start is running at first: the first verdict waits waitSettle.
+func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
+	waitSettle, waitRetries = 100*time.Millisecond, 0
+	t.Cleanup(func() { waitSettle, waitRetries = 2*time.Second, 15 })
+
+	start := time.Now()
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		if args[0] != "ps" {
+			return "", nil
+		}
+		if time.Since(start) < 50*time.Millisecond {
+			return `{"ID":"abc","Names":"api-web","State":"running","Status":"Up 1 second","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+		}
+		return `{"ID":"abc","Names":"api-web","State":"exited","Status":"Exited (3) 1 second ago","Labels":"io.podcd.app=api,io.podcd.managed=true"}` + "\n", nil
+	})
+	if h := r.WaitHealthy(context.Background(), app("api")); h.OK() {
+		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
+	}
+}
+
 func TestApplyNetworkCreatesAdoptsAndRecreates(t *testing.T) {
 	var have bool
 	r, f := newRuntime(t, func(_ string, args []string) (string, error) {

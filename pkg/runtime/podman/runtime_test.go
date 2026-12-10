@@ -90,7 +90,7 @@ func newRuntime(t *testing.T, respond func(bin string, args []string) (string, e
 // Fields podcd does not read are omitted; the ones it reads are exact.
 const psJSON = `[
  {"Id":"daaef2fa2c13aaaa","Names":["947a5a828fed-infra"],"Image":"localhost/podman-pause:5.3.1","State":"running","Status":"Up 22 seconds","ExitCode":0,"Restarts":0,"IsInfra":true,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
- {"Id":"88f54f1c0dc1bbbb","Names":["vault-dev-vault"],"Image":"docker.io/hashicorp/vault:1.17","State":"running","Status":"Up 22 seconds (starting)","ExitCode":0,"Restarts":165,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
+ {"Id":"88f54f1c0dc1bbbb","Names":["vault-dev-vault"],"Image":"docker.io/hashicorp/vault:1.17","State":"running","Status":"Up 22 seconds (starting)","ExitCode":0,"Restarts":165,"StartedAt":1796903998,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
  {"Id":"05be03bb1c1bcccc","Names":["vault-dev-vault-seed"],"Image":"docker.io/curlimages/curl:8.8.0","State":"running","Status":"Up 22 seconds","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.app":"vault-dev","io.podcd.managed":"true"}},
  {"Id":"73b46a5f1513dddd","Names":["demo-app-demo"],"Image":"docker.io/library/busybox:1.36","State":"running","Status":"Up 16 minutes (healthy)","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.app":"demo-app","io.podcd.managed":"true"}},
  {"Id":"eeeeeeeeeeeeeeee","Names":["stray"],"Image":"x","State":"running","Status":"Up","ExitCode":0,"Restarts":0,"IsInfra":false,"Labels":{"io.podcd.managed":"true"}}
@@ -129,7 +129,7 @@ func TestListContainersReadsPodmanPsJSON(t *testing.T) {
 	}
 	v := vault[1]
 	if v.id != "88f54f1c0dc1" || v.image != "docker.io/hashicorp/vault:1.17" || v.state != "running" ||
-		v.health != "starting" || v.restarts != 165 || v.infra {
+		v.health != "starting" || v.restarts != 165 || !v.started.Equal(time.Unix(1796903998, 0)) || v.infra {
 		t.Fatalf("vault container misread: %+v", v)
 	}
 	if !vault[0].infra {
@@ -574,6 +574,27 @@ func TestWaitHealthyGivesUpAndReportsTheLastVerdict(t *testing.T) {
 	h := r.WaitHealthy(context.Background(), model.Application{Name: "api"})
 	if h.OK() || !strings.Contains(h.Message, "api-web is exited") {
 		t.Fatalf("got %+v", h)
+	}
+}
+
+// A version that exits on start is running at first: the first verdict waits r.settle.
+func TestWaitHealthyWaitsTheSettleBeforeItsFirstVerdict(t *testing.T) {
+	waitRetries = 0
+	t.Cleanup(func() { waitRetries = 15 })
+
+	start := time.Now()
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "inspect") {
+			return "[]", nil
+		}
+		if time.Since(start) < 50*time.Millisecond {
+			return `[{"Names":["api-web"],"State":"running","Status":"Up 1 second","Labels":{"io.podcd.app":"api"}}]`, nil
+		}
+		return `[{"Names":["api-web"],"State":"exited","Status":"Exited (3) 1 second ago","Labels":{"io.podcd.app":"api"}}]`, nil
+	})
+	r.settle = 100 * time.Millisecond
+	if h := r.WaitHealthy(context.Background(), model.Application{Name: "api"}); h.OK() {
+		t.Fatalf("a version that exits on start must not read healthy: %+v", h)
 	}
 }
 
