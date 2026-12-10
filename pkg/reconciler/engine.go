@@ -296,7 +296,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			switch {
 			case held[n.Name] != nil:
 				continue
-			case cur.UnitFile != "" && rerr == nil && cur.UnitFileHash != model.HashBytes(u.Content) && users(n.Name) != "":
+			case cur.UnitFile != "" && rerr == nil && (cur.UnitFileHash != model.HashBytes(u.Content) || planner.SubnetDiffers(cur, n)) && users(n.Name) != "":
 				why = fmt.Sprintf("network %q must be recreated, but refused or foreign application %s uses it", n.Name, users(n.Name))
 			default:
 				// A network Git dropped stays while a refused or foreign application uses it, and keeps its subnet.
@@ -607,11 +607,12 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 // apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
 // once more (podcd reconcile, degradedRetryInterval), the failed restarts of applications Git no longer declares, and
 // the failed recoveries of interrupted updates: each is tried, and they alone do not stop the pass. An application
-// whose recovery failed does nothing more this pass.
+// whose recovery failed does nothing more this pass. A network change that fails stays pending: the pass goes on and
+// fails with it, and an application joining that network keeps its version.
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
-	var retries, dropped []error
-	recovering := map[string]bool{}
+	var retries, dropped, pending []error // pending: network changes that failed, and what waits for them
+	recovering, failedNets := map[string]bool{}, map[string]bool{}
 	defer func() { retried = errors.Join(append(retries, dropped...)...) }()
 
 	for _, action := range plan.Actions {
@@ -625,6 +626,14 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			continue
 		}
 
+		// An application joining a network whose change failed keeps its version; restarts still bring back the
+		// versions on disk the change stopped.
+		if a := action.Application; a != nil && action.Type != model.ActionRestart {
+			if i := slices.IndexFunc(a.ManagedNetworks, func(n string) bool { return failedNets[n] }); i >= 0 {
+				pending = append(pending, fmt.Errorf("application %q waits for network %q", action.App, a.ManagedNetworks[i]))
+				continue
+			}
+		}
 		if action.Kind == model.KindNetwork {
 			// A late delete waits on updates moving off the network; one that rolled back or was not put back is
 			// still on it.
@@ -633,7 +642,12 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				continue
 			}
 			if err := e.applyNetwork(ctx, action); err != nil {
-				return applied, nil, err
+				if ctx.Err() != nil {
+					return applied, nil, err
+				}
+				failedNets[action.App] = true
+				pending = append(pending, fmt.Errorf("network %q stays pending: %w", action.App, err))
+				continue
 			}
 			applied = append(applied, action)
 			continue
@@ -706,7 +720,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		}
 		applied = append(applied, action)
 	}
-	return applied, nil, nil
+	return applied, nil, errors.Join(pending...)
 }
 
 // degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to

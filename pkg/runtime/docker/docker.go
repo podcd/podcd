@@ -237,7 +237,31 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		cur.UnitState = model.UnitActive
 		state.Networks[name] = cur
 	}
+	r.readSubnets(ctx, state)
 	return state, nil
+}
+
+// readSubnets fills the subnets of the recorded networks docker has. A network that went in between is left
+// without: the planner then compares the record alone.
+func (r *Runtime) readSubnets(ctx context.Context, state model.ActualState) {
+	var names []string
+	for _, n := range state.NetworkNames() {
+		if cur := state.Networks[n]; cur.Exists && cur.UnitFile != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	out, _ := r.dockerRun(ctx, append([]string{"network", "inspect", "--format", "{{.Name}}{{range .IPAM.Config}} {{.Subnet}}{{end}}"}, names...)...)
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) > 1 {
+			if cur, ok := state.Networks[f[0]]; ok && cur.Exists && cur.UnitFile != "" {
+				cur.Subnets = f[1:]
+				state.Networks[f[0]] = cur
+			}
+		}
+	}
 }
 
 // unitStateOf derives a systemd-like state from the containers: running is active, restarting (the restart

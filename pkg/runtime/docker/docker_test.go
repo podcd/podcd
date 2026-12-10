@@ -977,3 +977,31 @@ func TestInspectRefusesARecordWithoutHeaderOverLabelledContainers(t *testing.T) 
 		t.Fatalf("job: want an ownership conflict, got %+v", job)
 	}
 }
+
+// Inspect reads the subnets docker gives a recorded network, so a failed recreate is seen as one.
+func TestInspectReadsTheSubnetsOfARecordedNetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	u, err := r.rend.RenderNetwork(model.Network{Name: "backend", Subnet: "10.9.0.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(u.Path, u.Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.respond = func(_ string, args []string) (string, error) {
+		switch strings.Join(args[:2], " ") {
+		case "network ls":
+			return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+		case "network inspect":
+			return "backend 10.8.0.0/24\n", nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["backend"].Subnets, ","); got != "10.8.0.0/24" {
+		t.Fatalf("want the subnet docker has, got %q", got)
+	}
+}

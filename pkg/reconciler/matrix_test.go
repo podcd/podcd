@@ -66,7 +66,7 @@ var (
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
-		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "dropped-back"}
+		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "dropped-back", "invisible-on-net"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
 	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
@@ -256,6 +256,7 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.host == "foreign-on-net" && c.git == "create":
 	case c.host == "extraneous" && (c.op != "reconcile" || c.net != "none" && c.net != "subnet" || c.git == "create" || c.git == "update"):
 	case c.host == "dropped-back" && (c.op != "reconcile" || c.git != "none" && c.git != "update"):
+	case c.host == "invisible-on-net" && (c.op != "reconcile" || c.net != "subnet" && c.net != "none" || c.git != "none" && c.git != "update"):
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" && (c.git != "delete-prune" || !slices.Contains([]string{"conflict", "foreign-on-net"}, c.host)) || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
 		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict", "foreign-on-net"}, c.host)):
@@ -314,6 +315,9 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 	case "absent":
 	case "running", "out-of-sync", "degraded", "degraded-due", "dropped-back":
 		install(v1, true)
+	case "invisible-on-net": // and a container on front podcd cannot see: no unit, no label
+		install(v1, true)
+		h.apps["stray"] = &mxApp{foreign: true, ctr: &mxCtr{spec: "stray", state: "running", nets: map[string]int{"front": h.nets["front"].gen}, orphan: true}}
 	case "extraneous": // and old, podcd's, on front, which Git never declares
 		install(v1, true)
 		old := v1
@@ -634,11 +638,13 @@ func (r *mxRun) checkEnd() {
 	if !r.settled {
 		r.violate("inv1: the host never settled: each pass still changes something")
 	}
-	if r.settled && r.lastErr != "" && len(r.lastApply) > 0 {
+	if r.settled && r.lastErr != "" && len(r.lastApply) > 0 && (r.c.host != "invisible-on-net" || !strings.Contains(r.lastErr, `network "front" stays pending`)) {
 		r.violate("inv1: no progress: every pass repeats %s and fails the same way", describeActions(r.lastApply))
 	}
 	for _, refusal := range mxHostRefusals {
-		if strings.Contains(r.lastErr, refusal) {
+		if strings.Contains(r.lastErr, refusal) && r.c.host == "invisible-on-net" && r.c.net == "subnet" {
+			r.design = append(r.design, "inv1: a network a container podcd cannot see uses is recreated every pass: the apps of Git on it restart each time, the network stays pending")
+		} else if strings.Contains(r.lastErr, refusal) {
 			r.violate("inv1: stuck on podcd's own ordering: the host refuses it (%q) on every pass", refusal)
 		}
 	}
@@ -668,6 +674,8 @@ func (r *mxRun) checkEnd() {
 		case r.runsGit(name):
 		case recs[name].Attempts > r.c.limit:
 		case name == "api" && slices.Contains(mxRefused, r.c.host) && regexp.MustCompile(`two unit files|adoption conflict|ownership conflict|recovery conflict`).MatchString(r.lastErr):
+		case r.c.host == "invisible-on-net" && strings.Contains(r.lastErr, `application "`+name+`" waits for network "front"`) &&
+			strings.Contains(r.lastErr, `network "front" stays pending`):
 		case untouchable && regexp.MustCompile(`application "`+name+`": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
 		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
 			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
@@ -686,8 +694,10 @@ func (r *mxRun) checkVisible() {
 	}
 	res, _ := r.e.Plan(context.Background())
 	for _, n := range r.desired.Networks {
-		if regexp.MustCompile(`(?m)^network "`+n.Name+`" `).MatchString(r.lastErr) &&
-			!slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool { return x.Kind == model.KindNetwork && x.App == n.Name && strings.HasPrefix(x.Reason, "held: ") }) {
+		if regexp.MustCompile(`(?m)^network "`+n.Name+`" (must be recreated|needs subnet)`).MatchString(r.lastErr) &&
+			!slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool {
+				return x.Kind == model.KindNetwork && x.App == n.Name && strings.HasPrefix(x.Reason, "held: ")
+			}) {
 			r.violate("inv8: network %s is held, but the plan does not say so", n.Name)
 		}
 	}

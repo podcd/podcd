@@ -187,6 +187,11 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 			recreated[net.Name] = true
 			act(model.ActionUpdate, "configuration in Git changed; the network is recreated and every application on it restarted",
 				unitDiff(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content)))...)
+		case SubnetDiffers(cur, *net):
+			// A recreate that failed after its unit was written: the unit matches Git, the network does not.
+			recreated[net.Name] = true
+			act(model.ActionUpdate, fmt.Sprintf("the network has subnet %s, Git %s; it is recreated and every application on it restarted",
+				strings.Join(cur.Subnets, ", "), net.Subnet))
 		case !cur.Exists, cur.UnitState != model.UnitActive:
 			act(model.ActionRestart, "network should exist")
 		default:
@@ -249,6 +254,11 @@ func onDiskNetworks(unit []byte) []string {
 		}
 	}
 	return names
+}
+
+// SubnetDiffers reports whether a network the runtime has lacks the subnet Git gives it.
+func SubnetDiffers(cur model.ActualNetwork, net model.Network) bool {
+	return net.Subnet != "" && cur.Exists && len(cur.Subnets) > 0 && !slices.Contains(cur.Subnets, net.Subnet)
 }
 
 // OnDiskSubnet is the subnet a network unit on disk sets, or "".

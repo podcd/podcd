@@ -67,7 +67,7 @@ type mxMarker struct {
 type mxNet struct {
 	foreign bool // the unit was not written by podcd
 	unit    []byte
-	subnet  string
+	subnet  string // the network's, once created
 	exists  bool
 	gen     int
 }
@@ -244,8 +244,8 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
 			}
 		}
-		if a.unit == nil && a.ctr == nil && a.marker == nil && !a.bad {
-			continue
+		if a.unit == nil && a.ctr == nil && a.marker == nil && !a.bad || a.foreign && !a.labelled && a.unit == nil {
+			continue // nothing, or a container podman cannot tell from any other: no unit, no label
 		}
 		st.Apps[name] = cur
 	}
@@ -258,7 +258,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			cur.UnitState = model.UnitInactive
 		}
 		if n.exists {
-			cur.UnitState = model.UnitActive
+			cur.UnitState, cur.Subnets = model.UnitActive, []string{n.subnet}
 		}
 		st.Networks[name] = cur
 	}
@@ -508,7 +508,10 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 		return fmt.Errorf("network %s: refused by the fake host", net.Name)
 	}
 	recreate := n.unit != nil
-	n.unit, n.subnet = u.Content, net.Subnet
+	n.unit = u.Content // written first, as both runtimes do
+	if !n.exists {
+		n.subnet = net.Subnet
+	}
 	if h.docker {
 		if n.exists {
 			if !recreate {
@@ -518,7 +521,7 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 			if users := h.runningOn(net.Name); len(users) > 0 {
 				return fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name)
 			}
-			n.exists = false
+			n.exists, n.subnet = false, net.Subnet
 		}
 		return h.createNet(net.Name)
 	}
@@ -527,9 +530,9 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 		if users := h.runningOn(net.Name); len(users) > 0 {
 			return fmt.Errorf("removing network %s so it can be recreated: network %s is being used by %s", net.Name, net.Name, strings.Join(users, ", "))
 		}
-		n.exists = false
+		n.exists, n.subnet = false, net.Subnet
 	}
-	if n.exists { // --ignore adopts it
+	if n.exists { // --ignore adopts it, subnet and all
 		return nil
 	}
 	if err := h.createNet(net.Name); err != nil {

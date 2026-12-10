@@ -313,3 +313,23 @@ func TestAHeldNetworkIsPlannedAsHeld(t *testing.T) {
 		t.Fatalf("want front held, with why, got %+v", p.Actions)
 	}
 }
+
+// A recreate that failed after its unit was written leaves the unit as Git wants it and the network as it was: the
+// subnet the network has, not the unit alone, says it is still to be recreated.
+func TestANetworkWithTheWrongSubnetIsRecreated(t *testing.T) {
+	net := model.Network{Name: "front", Subnet: "10.89.5.0/24"}
+	u, err := rend().RenderNetwork(net)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := model.ActualNetwork{Name: "front", Managed: true, UnitFile: u.Path, UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content,
+		Exists: true, UnitState: model.UnitActive, Subnets: []string{"10.89.1.0/24"}}
+	actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": cur}}
+	p, err := Build(model.DesiredState{Networks: []model.Network{net}}, actual, rend(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionUpdate || !strings.Contains(p.Actions[0].Reason, "subnet 10.89.1.0/24") {
+		t.Fatalf("want front recreated, got %+v", p.Actions)
+	}
+}

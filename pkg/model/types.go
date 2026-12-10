@@ -384,6 +384,8 @@ type ActualNetwork struct {
 
 	// Exists reports whether podman has a network of this name right now.
 	Exists bool `json:"exists"`
+	// Subnets are the ones the network has right now; empty when the runtime does not tell.
+	Subnets []string `json:"subnets,omitempty"`
 }
 
 // ActualState is the observed state of the whole host.

@@ -61,7 +61,7 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 		}
 	}
 
-	existing, err := r.listNetworks(ctx)
+	existing, subnets, err := r.listNetworks(ctx)
 	if err != nil {
 		return err
 	}
@@ -74,34 +74,40 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 			// Labelled as ours but its unit is gone: still ours to remove.
 			cur = model.ActualNetwork{Name: name, Managed: true, UnitName: renderer.NetworkServiceName(name), UnitState: model.UnitMissing}
 		}
-		cur.Exists = true
+		cur.Exists, cur.Subnets = true, subnets[name]
 		state.Networks[name] = cur
 	}
 	return r.fillNetworkUnitStates(ctx, state)
 }
 
-// listNetworks maps every podman network to whether it carries podcd's label.
-func (r *Runtime) listNetworks(ctx context.Context) (map[string]bool, error) {
+// listNetworks maps every podman network to whether it carries podcd's label, and to its subnets.
+func (r *Runtime) listNetworks(ctx context.Context) (map[string]bool, map[string][]string, error) {
 	out, err := r.podmanRun(ctx, "network", "ls", "--format", "json")
 	if err != nil {
-		return nil, fmt.Errorf("listing networks: %w", err)
+		return nil, nil, fmt.Errorf("listing networks: %w", err)
 	}
 	var raw []struct {
-		Name   string            `json:"name"`
-		Labels map[string]string `json:"labels"`
+		Name    string            `json:"name"`
+		Labels  map[string]string `json:"labels"`
+		Subnets []struct {
+			Subnet string `json:"subnet"`
+		} `json:"subnets"`
 	}
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" || trimmed == "null" {
-		return map[string]bool{}, nil
+		return map[string]bool{}, nil, nil
 	}
 	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
-		return nil, fmt.Errorf("parsing podman network ls output: %w", err)
+		return nil, nil, fmt.Errorf("parsing podman network ls output: %w", err)
 	}
-	result := make(map[string]bool, len(raw))
+	result, subnets := make(map[string]bool, len(raw)), make(map[string][]string, len(raw))
 	for _, n := range raw {
 		result[n.Name] = n.Labels[labelNetwork] != ""
+		for _, s := range n.Subnets {
+			subnets[n.Name] = append(subnets[n.Name], s.Subnet)
+		}
 	}
-	return result, nil
+	return result, subnets, nil
 }
 
 // fillNetworkUnitStates asks systemd about every network unit in one call.
@@ -171,7 +177,7 @@ func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}
-	existing, err := r.listNetworks(ctx)
+	existing, _, err := r.listNetworks(ctx)
 	if err != nil {
 		return err
 	}

@@ -72,7 +72,7 @@ func TestInspectReadsNetworkUnitsAndPodmanTogether(t *testing.T) {
 	if !b.Managed || b.Exists || b.UnitState != model.UnitInactive || b.UnitName != "podcd-backend-network.service" {
 		t.Fatalf("backend: %+v", b)
 	}
-	if o := st.Networks["orphan"]; !o.Managed || !o.Exists || o.UnitFile != "" || o.UnitState != model.UnitMissing {
+	if o := st.Networks["orphan"]; !o.Managed || !o.Exists || o.UnitFile != "" || o.UnitState != model.UnitMissing || strings.Join(o.Subnets, ",") != "10.89.2.0/24" {
 		t.Fatalf("a labelled network with no unit is ours and missing its unit: %+v", o)
 	}
 	if st.Networks["foreign"].Managed {
