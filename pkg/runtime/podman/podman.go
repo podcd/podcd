@@ -380,6 +380,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err != nil {
 		return err
 	}
+	// A killed apply leaves its staged files behind, the manifest's with resolved secrets; the reconcile lock
+	// keeps any other apply of this application away.
+	_ = atomicfile.Sweep(unit.ManifestPath)
+	_ = atomicfile.Sweep(unit.Path)
 	// Manifest may contain resolved secrets: readable by the agent user only.
 	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
 	if err != nil {
@@ -541,11 +545,18 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 		files = []string{filepath.Join(r.unitDir, renderer.KubeFileName(app))}
 	}
 	for _, path := range files {
+		// Files a killed apply staged, the manifest's with resolved secrets. Not in stopUnitFile: Apply retires
+		// units through it while its own staged files wait beside the same paths.
+		_ = atomicfile.Sweep(path)
+		if content, err := os.ReadFile(path); err == nil && yamlPathOf(content) != "" {
+			_ = atomicfile.Sweep(yamlPathOf(content))
+		}
 		if err := r.stopUnitFile(ctx, path); err != nil {
 			return err
 		}
 	}
 	_ = removeIfExists(r.rend.ManifestPath(app))
+	_ = atomicfile.Sweep(r.rend.ManifestPath(app))
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}

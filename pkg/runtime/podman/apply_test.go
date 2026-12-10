@@ -315,3 +315,39 @@ func TestARollbackRestartReplacesThePendingStart(t *testing.T) {
 	}
 	requirePrevious(t, old, m, true)
 }
+
+// Files an apply killed before its Commit or Discard staged (the manifest's with resolved secrets) go with
+// the next apply or the removal of the application.
+func TestLeftoverStagedFilesAreSwept(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	u := writeUnit(t, r, app("api"), true)
+	plant := func() []string {
+		var paths []string
+		for _, target := range []string{u.Path, u.ManifestPath} {
+			p := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".tmp12345")
+			if err := os.WriteFile(p, []byte("SECRET=1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, p)
+		}
+		return paths
+	}
+	requireGone := func(when string, paths []string) {
+		t.Helper()
+		for _, p := range paths {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("after %s: %s is still there", when, p)
+			}
+		}
+	}
+	leftovers := plant()
+	if err := r.Apply(context.Background(), app("api")); err != nil {
+		t.Fatal(err)
+	}
+	requireGone("an apply", leftovers)
+	leftovers = plant()
+	if err := r.Remove(context.Background(), "api"); err != nil {
+		t.Fatal(err)
+	}
+	requireGone("a removal", leftovers)
+}

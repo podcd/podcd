@@ -3,9 +3,11 @@ package atomicfile
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Write creates or replaces path with data, atomically, with the given mode.
@@ -73,3 +75,25 @@ func (s *Staged) Commit() error {
 
 // Discard removes the staged file; after a Commit there is nothing left to remove.
 func (s *Staged) Discard() { _ = os.Remove(s.tmp) }
+
+// Sweep removes the files a Stage for path left behind when its process died before Commit or Discard. Call
+// it only while no other Stage for path can be in progress.
+func Sweep(path string) error {
+	dir, base := filepath.Split(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "."+base+".tmp") {
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

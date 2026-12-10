@@ -78,3 +78,31 @@ func TestDiscardLeavesNothingBehind(t *testing.T) {
 		t.Errorf("a discarded stage left %v", entries)
 	}
 }
+
+func TestSweepRemovesOnlyThisFilesLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.yaml")
+	keep := []string{"app.yaml", "other.yaml", ".other.yaml.tmp123", ".app.yaml.tmpdir"}
+	for _, name := range append([]string{".app.yaml.tmp1", ".app.yaml.tmp2"}, keep[:3]...) {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, keep[3]), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sweep(path); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if strings.Join(left, " ") != ".app.yaml.tmpdir .other.yaml.tmp123 app.yaml other.yaml" {
+		t.Errorf("left %v", left)
+	}
+	if err := Sweep(filepath.Join(dir, "missing", "x")); err != nil {
+		t.Errorf("a missing folder: %v", err)
+	}
+}
