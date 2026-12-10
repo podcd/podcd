@@ -193,7 +193,7 @@ func newMxFixture(t *testing.T) *mxFixture {
 		}
 	}
 	for _, br := range slices.Sorted(maps.Keys(branches)) {
-		if err := os.WriteFile(filepath.Join(fx.remote, "config.yaml"), []byte(branches[br]), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(fx.remote, "config.yaml"), []byte(branches[br]), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		runGit(t, fx.remote, "add", "--all")
