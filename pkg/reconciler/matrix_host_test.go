@@ -326,14 +326,14 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if out == "restore-failed" {
 		return fmt.Errorf("%w\nputting the previous version back: injected: restore failed", startErr)
 	}
-	if oldUnit == nil { // podman: the manifest goes back, but no unit runs it
-		return down
-	}
 	if h.docker || wasRunning { // docker's restore always plays the old manifest
 		if err := h.start(app.Name, a.unit, a.manifest); err != nil {
 			return fmt.Errorf("%w\nputting the previous version back: %w", startErr, err)
 		}
 		return mxRolledBack{fmt.Errorf("%w\nthe previous version runs again", startErr)}
+	}
+	if oldUnit == nil || len(oldManifest) == 0 { // podman: the files go back, but they cannot run
+		return down
 	}
 	return mxRolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", startErr)}
 }

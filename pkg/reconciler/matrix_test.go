@@ -48,11 +48,6 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted" && c.git == "delete-keep" }, `interrupted update never put`},
-	{"no runnable version on disk (empty manifest; podman: unit gone): a rolled-back version is retried every pass, degraded or not",
-		func(c mxCell) bool {
-			return (c.host == "manifest-empty" || c.host == "unit-gone") && c.out == "rolled-back"
-		},
-		`degraded api is tried again|never settled`},
 }
 
 type mxKnownBug struct {
