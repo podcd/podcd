@@ -328,7 +328,8 @@ func TestUpdateReasonNamesWhatChanged(t *testing.T) {
 		cur  model.ActualApp
 		says string
 	}{
-		{"manifest deleted", before, onDisk(before, nil, true), "manifest is missing"},
+		{"manifest deleted", before, onDisk(before, nil, true), "manifest is missing or empty"},
+		{"secret added in Git", withManifest(pod + "\n---\n" + secret("YQ==") + "\n---\n" + strings.Replace(secret("Yg=="), "name: db", "name: cache", 1)), onDisk(before, before.Manifest, false), "configuration in Git changed"},
 		{"manifest edited", before, onDisk(before, []byte(pod+"# edited\n"), true), "manifest changed on disk"},
 		{"secret rotated", rotated, onDisk(before, before.Manifest, false), "a secret's value changed (in Git or in its store)"},
 		{"pod and secret changed", edited, onDisk(before, before.Manifest, false), "configuration in Git changed"},

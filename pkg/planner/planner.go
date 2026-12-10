@@ -238,7 +238,7 @@ func updateReason(cur model.ActualApp, unit renderer.Unit) string {
 	case cur.SpecHash != unit.SpecHash:
 		return "configuration in Git changed"
 	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:") && len(cur.ManifestContent) == 0:
-		return "manifest is missing"
+		return "manifest is missing or empty"
 	case strings.HasPrefix(cur.UnitFileHash, "manifest-drift:"):
 		return "manifest changed on disk"
 	}
@@ -253,7 +253,18 @@ func onlySecretsChanged(cur model.ActualApp, unit renderer.Unit) bool {
 	}
 	oldSecrets, oldRest := splitSecretLines(manifestLines(cur.ManifestContent))
 	newSecrets, newRest := splitSecretLines(manifestLines(unit.Manifest))
-	return slices.Equal(oldRest, newRest) && !slices.Equal(oldSecrets, newSecrets)
+	// Same Secrets by name: an added or removed one is a change in Git.
+	return slices.Equal(oldRest, newRest) && !slices.Equal(oldSecrets, newSecrets) &&
+		slices.Equal(secretNames(oldSecrets), secretNames(newSecrets))
+}
+
+func secretNames(lines []string) []string {
+	var names []string
+	for _, l := range lines {
+		name, _, _ := strings.Cut(l, ": (values redacted; hash ")
+		names = append(names, name)
+	}
+	return names
 }
 
 func splitSecretLines(lines []string) (secrets, rest []string) {
