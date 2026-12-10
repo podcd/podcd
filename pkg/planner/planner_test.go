@@ -196,7 +196,7 @@ func TestPruneDisabledReportsOrphansWithoutDeleting(t *testing.T) {
 	if !p.Empty() {
 		t.Fatal("pruning is off, so nothing should change")
 	}
-	if len(p.Actions) != 1 || !strings.Contains(p.Actions[0].Reason, "pruning is disabled") {
+	if len(p.Actions) != 1 || !strings.Contains(p.Actions[0].Reason, "not in Git, pruning disabled (extraneous)") {
 		t.Fatalf("the orphan must still be visible, got %+v", p.Actions)
 	}
 }

@@ -66,7 +66,7 @@ var (
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
-		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled"}
+		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "dropped-back"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
 	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
@@ -251,9 +251,11 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
 	case c.git == "update" && !slices.Contains([]string{"none", "subnet"}, c.net): // the network change already updates api
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
-	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled"}, c.host):
+	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous"}, c.host):
 	case (c.host == "foreign" || c.host == "foreign-labelled") && c.net != "none" && c.net != "subnet": // api is refused, whatever else changes
 	case c.host == "foreign-on-net" && c.git == "create":
+	case c.host == "extraneous" && (c.op != "reconcile" || c.net != "none" && c.net != "subnet" || c.git == "create" || c.git == "update"):
+	case c.host == "dropped-back" && (c.op != "reconcile" || c.git != "none" && c.git != "update"):
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" && (c.git != "delete-prune" || !slices.Contains([]string{"conflict", "foreign-on-net"}, c.host)) || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
 		!slices.Contains([]string{"running", "unit-gone", "degraded", "conflict", "foreign-on-net"}, c.host)):
@@ -305,13 +307,18 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		h.outcome[target.SpecHash()] = c.out
 		h.crashes[target.SpecHash()] = c.out == "exits" // starts, then exits within seconds
 	}
-	if c.host != "absent" && c.git != "create" {
+	if c.host != "absent" && c.git != "create" && c.host != "dropped-back" { // dropped-back: Git dropped it, prune off, now back
 		st.RecordApplied(v1, "before", time.Now())
 	}
 	switch c.host {
 	case "absent":
-	case "running", "out-of-sync", "degraded", "degraded-due":
+	case "running", "out-of-sync", "degraded", "degraded-due", "dropped-back":
 		install(v1, true)
+	case "extraneous": // and old, podcd's, on front, which Git never declares
+		install(v1, true)
+		old := v1
+		old.Name = "old"
+		install(old, true)
 	case "stopped":
 		install(v1, false)
 	case "crash-loop", "crash-loop-deactivating":
@@ -478,6 +485,7 @@ func (r *mxRun) pass(op string) {
 	r.log = append(r.log, fmt.Sprintf("pass %d %s (+%s): calls %v\n    error: %s\n    host: %s", len(r.log), op, r.clock, r.h.calls, errText, r.h.snapshot()))
 	r.checkHost()
 	r.checkDropped(marked)
+	r.checkExtraneous()
 	r.checkRollbacks()
 	r.checkRestarted(ranBefore)
 	if op == "reconcile" {
@@ -512,6 +520,18 @@ func (r *mxRun) checkDropped(marked bool) {
 	}
 	if a := r.h.apps["api"]; marked && a != nil && a.marker == nil {
 		r.recovered = true
+	}
+}
+
+// inv9: an app of podcd's Git does not name (extraneous) is never touched while pruning is off.
+func (r *mxRun) checkExtraneous() {
+	if r.c.git != "delete-keep" {
+		return
+	}
+	for _, call := range r.h.calls {
+		if strings.HasSuffix(call, " old") || strings.Contains(call, " old ") {
+			r.violate("inv9: old, extraneous, is touched while pruning is off: %s", call)
+		}
 	}
 }
 
@@ -665,6 +685,17 @@ func (r *mxRun) checkVisible() {
 		r.violate("inv8: api is refused in host state %s, but the error does not say %q: %s", r.c.host, mxRefusal[r.c.host], firstLine(r.lastErr))
 	}
 	res, _ := r.e.Plan(context.Background())
+	if r.c.host == "extraneous" {
+		old, keep := r.h.apps["old"], r.c.git == "delete-keep"
+		switch {
+		case !keep && old != nil:
+			r.violate("inv9: old, extraneous, is still on the host with pruning on")
+		case keep && (old == nil || old.ctr == nil || old.ctr.state != "running"):
+			r.violate("inv9: old, extraneous, does not run as it did with pruning off")
+		case keep && !slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool { return x.App == "old" && strings.Contains(x.Reason, "(extraneous)") }):
+			r.violate("inv9: the plan does not report old as extraneous")
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(r.h.apps)) {
 		a := r.h.apps[name]
 		if !a.unowned() {

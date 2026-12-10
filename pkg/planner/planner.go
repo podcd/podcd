@@ -109,11 +109,11 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			continue // ours and still wanted, or not ours at all
 		}
 		if !opts.Prune && strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "no longer declared in Git, but pruning is disabled; an update was cut short, its previous version goes back"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "not in Git, pruning disabled (extraneous); an update was cut short, its previous version goes back"})
 			continue
 		}
 		if !opts.Prune {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "no longer declared in Git, but pruning is disabled"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "not in Git, pruning disabled (extraneous)"})
 			continue
 		}
 		plan.Actions = append(plan.Actions, model.Action{

@@ -482,7 +482,7 @@ func TestPruneCanBeDisabledPerRun(t *testing.T) {
 	// The orphan is still reported, so it cannot be forgotten about.
 	found := false
 	for _, a := range res.Plan.Actions {
-		if a.App == "web" && strings.Contains(a.Reason, "pruning is disabled") {
+		if a.App == "web" && strings.Contains(a.Reason, "pruning disabled (extraneous)") {
 			found = true
 		}
 	}
