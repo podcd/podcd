@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
 )
@@ -279,12 +281,13 @@ func manifestLines(manifest []byte) []string {
 	var out []string
 	for _, doc := range strings.Split(string(manifest), "\n---\n") {
 		if strings.Contains(doc, "\nkind: Secret\n") || strings.HasPrefix(doc, "kind: Secret\n") {
+			// Parsed, not scanned: a data key called "name" sorts before metadata and holds a value.
+			var meta struct {
+				Metadata struct{ Name string } `json:"metadata"`
+			}
 			name := "?"
-			for _, l := range strings.Split(doc, "\n") {
-				if v, ok := strings.CutPrefix(l, "  name: "); ok {
-					name = v
-					break
-				}
+			if yaml.Unmarshal([]byte(doc), &meta) == nil && meta.Metadata.Name != "" {
+				name = meta.Metadata.Name
 			}
 			out = append(out, "Secret "+name+": (values redacted; hash "+model.HashBytes([]byte(doc))[:12]+")")
 			continue

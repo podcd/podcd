@@ -344,3 +344,13 @@ func TestUpdateReasonNamesWhatChanged(t *testing.T) {
 		})
 	}
 }
+
+// A Secret's name comes from metadata only: a data key called "name" holds a value.
+func TestSecretNameNeverComesFromItsData(t *testing.T) {
+	// Sorted keys, as the renderer writes them: data before metadata.
+	doc := "apiVersion: v1\ndata:\n  name: c3VwZXJzZWNyZXQ=\nkind: Secret\nmetadata:\n  name: db\n"
+	got := strings.Join(manifestLines([]byte(doc)), "\n")
+	if strings.Contains(got, "c3VwZXJzZWNyZXQ") || !strings.HasPrefix(got, "Secret db: ") {
+		t.Fatalf("manifestLines = %q", got)
+	}
+}
