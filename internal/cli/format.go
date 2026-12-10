@@ -23,6 +23,11 @@ import (
 func printStatus(env *environment, st reconciler.Status) {
 	w := table(env.out)
 	fmt.Fprintf(w, "host\t%s\t(%s)\n", st.Identity.Host, st.Identity.Source)
+	if st.Installation != "" {
+		fmt.Fprintf(w, "installation\t%s\t\n", st.Installation)
+	} else {
+		fmt.Fprintf(w, "installation\tnone yet\t(created at the next agent start)\n")
+	}
 	runtimeNote := "available"
 	if !st.Available {
 		runtimeNote = "UNAVAILABLE: " + st.Why

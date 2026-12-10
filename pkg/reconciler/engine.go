@@ -46,6 +46,8 @@ type Engine struct {
 	logins map[string]model.RegistryLogin
 	// degradedLogged maps an application to the version a degraded WARN was logged for.
 	degradedLogged map[string]string
+	// installation is the installation ID Run ensured; empty when it could not.
+	installation string
 	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
 	stores *storeCache
 }
@@ -155,6 +157,9 @@ func agentSecrets(cfg config.AgentConfig) (*secrets.Resolver, error) {
 
 // Config returns the agent configuration in use.
 func (e *Engine) Config() config.AgentConfig { return e.cfg }
+
+// InstallationID is the ID Run read or created at its start; empty before that or when the file is unusable.
+func (e *Engine) InstallationID() string { return e.installation }
 
 // Identity returns the resolved host identity.
 func (e *Engine) Identity() identity.Identity { return e.ident }
@@ -801,14 +806,16 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 
 // Status is what `podcd status` reports: local, fast, and it works offline.
 type Status struct {
-	Identity  identity.Identity     `json:"identity"`
-	Config    string                `json:"configPath"`
-	Runtime   string                `json:"runtime"`
-	Available bool                  `json:"runtimeAvailable"`
-	Why       string                `json:"runtimeUnavailableReason,omitempty"`
-	State     state.State           `json:"state"`
-	Actual    model.ActualState     `json:"actual"`
-	Repo      config.RepositorySpec `json:"repository"`
+	Identity identity.Identity `json:"identity"`
+	// Installation is the installation ID; empty until the agent first starts, or when its file is unusable.
+	Installation string                `json:"installationId,omitempty"`
+	Config       string                `json:"configPath"`
+	Runtime      string                `json:"runtime"`
+	Available    bool                  `json:"runtimeAvailable"`
+	Why          string                `json:"runtimeUnavailableReason,omitempty"`
+	State        state.State           `json:"state"`
+	Actual       model.ActualState     `json:"actual"`
+	Repo         config.RepositorySpec `json:"repository"`
 	// RetryLimit and Degraded read state.applications.*.outOfSync: degraded once attempts exceed the limit.
 	RetryLimit int      `json:"retryLimit"`
 	Degraded   []string `json:"degradedApplications,omitempty"`
@@ -826,15 +833,17 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		e.log.Warn("local state could not be read", "error", err)
 	}
 	available, why := e.rt.Available(ctx)
+	installation, _ := identity.LoadInstallationID(e.cfg.StateDir) // never created here
 	s := Status{
-		Identity:   e.ident,
-		Config:     e.cfg.Path,
-		Runtime:    e.rt.Name(),
-		Available:  available,
-		Why:        why,
-		State:      st,
-		Repo:       e.cfg.Repository,
-		RetryLimit: e.cfg.RetryLimit,
+		Identity:     e.ident,
+		Installation: installation,
+		Config:       e.cfg.Path,
+		Runtime:      e.rt.Name(),
+		Available:    available,
+		Why:          why,
+		State:        st,
+		Repo:         e.cfg.Repository,
+		RetryLimit:   e.cfg.RetryLimit,
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
 		if Degraded(st.Applications[name], e.cfg.RetryLimit) {

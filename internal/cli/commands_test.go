@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -130,7 +131,7 @@ func TestReconcileAppliesThenReportsHealthThenIsIdle(t *testing.T) {
 	if code != 0 {
 		t.Fatal(out)
 	}
-	for _, want := range []string{"host     vm-1", "(agent config host field)", "APP  UNIT    CONTAINERS  RESTARTS", "api  active  1/1         0", "healthy", "success  20"} {
+	for _, want := range []string{"host          vm-1", "(agent config host field)", "APP  UNIT    CONTAINERS  RESTARTS", "api  active  1/1         0", "healthy", "success  20"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status is missing %q:\n%s", want, out)
 		}
@@ -533,5 +534,25 @@ func TestPlanPrintsDegradedApplications(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("plan is missing %q:\n%s", want, b.String())
 		}
+	}
+}
+
+// podcd status shows no installation ID before the agent first ran; podcd identity reset writes one it then shows.
+func TestIdentityResetWritesAnIDStatusShows(t *testing.T) {
+	h := newFakeHost(t, hostWith("api"))
+	h.reply("podman.ps", "[]")
+	if out, code := run(t, "status"); code != 0 || !strings.Contains(out, "none yet") {
+		t.Fatalf("status before any ID, %d:\n%s", code, out)
+	}
+	out, code := run(t, "identity", "reset")
+	id := regexp.MustCompile(`[0-9a-f]{32}`).FindString(out)
+	if code != 0 || id == "" || !strings.Contains(out, "next agent start") {
+		t.Fatalf("identity reset, %d:\n%s", code, out)
+	}
+	if out, code := run(t, "status"); code != 0 || !strings.Contains(out, id) {
+		t.Fatalf("status after reset lacks %s, %d:\n%s", id, code, out)
+	}
+	if out, _ := run(t, "status", "-o", "json"); !strings.Contains(out, `"installationId": "`+id+`"`) {
+		t.Fatalf("status json lacks the ID:\n%s", out)
 	}
 }

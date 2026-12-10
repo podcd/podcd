@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -142,5 +143,52 @@ func TestOfflineRemoteIsWarnedAboutOncePerOutage(t *testing.T) {
 		if n := strings.Count(got, line); n != want {
 			t.Errorf("%s: logged %d times, want %d\n%s", line, n, want, got)
 		}
+	}
+}
+
+// A bad installation-id file is logged and the agent reconciles all the same.
+func TestRunStartsWithoutAnInstallationID(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	e.cfg.Interval = time.Hour
+	if err := os.WriteFile(filepath.Join(e.cfg.StateDir, "installation-id"), []byte("bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs syncBuffer
+	e.log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	deadline := time.After(5 * time.Second)
+	for rt.appliedCount() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("no pass ran")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if logs.count("installation-id") == 0 || e.InstallationID() != "" {
+		t.Fatalf("want the bad file logged and no ID, got %q", e.InstallationID())
+	}
+}
+
+func TestRunEnsuresAnInstallationID(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	e.cfg.Interval = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	for rt.appliedCount() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if len(e.InstallationID()) != 32 {
+		t.Fatalf("installation ID %q", e.InstallationID())
 	}
 }

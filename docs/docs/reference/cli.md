@@ -75,6 +75,7 @@ podcd install     # write the systemd user service file for the agent
 podcd install --config /srv/podcd/agent.yaml   # ... running `podcd run --config /srv/podcd/agent.yaml`
 podcd uninstall   # stop the agent's systemd user service and remove its unit file
 podcd config      # view, create or edit agent.yaml
+podcd identity reset   # new installation ID for a cloned machine; used from the next agent start
 ```
 
 ```bash

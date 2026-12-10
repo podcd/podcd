@@ -88,6 +88,7 @@ func newRootCommand() *cobra.Command {
 		newPruneCommand(f),
 		newTeardownCommand(f),
 		newConfigCommand(f),
+		newIdentityCommand(f),
 		newVersionCommand(),
 		newOptionsCommand(root),
 	)

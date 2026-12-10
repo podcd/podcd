@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand"
 	"time"
+
+	"github.com/podcd/podcd/pkg/identity"
 )
 
 // Run reconciles until the context is cancelled; failures are retried, never fatal.
@@ -21,6 +23,12 @@ func (e *Engine) Run(ctx context.Context) error {
 	if ok, why := e.rt.Available(ctx); !ok {
 		// Keep going; the runtime may still be installing.
 		e.log.Error("container runtime is not usable yet", "runtime", e.rt.Name(), "reason", why)
+	}
+
+	if id, err := identity.EnsureInstallationID(e.cfg.StateDir); err != nil {
+		e.log.Error("no installation ID: the fleet hub cannot tell this host apart; podcd reconciles all the same", "error", err)
+	} else {
+		e.installation = id
 	}
 
 	backoff := e.cfg.RetryInterval
