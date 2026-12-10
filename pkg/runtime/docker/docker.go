@@ -238,7 +238,35 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		state.Networks[name] = cur
 	}
 	r.readSubnets(ctx, state)
-	return state, nil
+	return state, r.readAttached(ctx, state)
+}
+
+// readAttached records, per network, the containers no application this config manages owns.
+func (r *Runtime) readAttached(ctx context.Context, state model.ActualState) error {
+	out, err := r.dockerRun(ctx, "ps", "--all", "--format", "{{json .}}")
+	if err != nil {
+		return fmt.Errorf("listing the containers on each network: %w", err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		var c struct{ Names, Networks, Labels string }
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			return fmt.Errorf("parsing docker ps output: %w", err)
+		}
+		if state.Apps[parseLabels(c.Labels)[config.LabelApp]].Managed {
+			continue
+		}
+		for _, n := range strings.Split(c.Networks, ",") {
+			if net, ok := state.Networks[n]; ok {
+				net.Attached = append(net.Attached, c.Names)
+				slices.Sort(net.Attached)
+				state.Networks[n] = net
+			}
+		}
+	}
+	return nil
 }
 
 // readSubnets fills the subnets of the recorded networks docker has. A network that went in between is left

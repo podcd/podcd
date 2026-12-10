@@ -1005,3 +1005,35 @@ func TestInspectReadsTheSubnetsOfARecordedNetwork(t *testing.T) {
 		t.Fatalf("want the subnet docker has, got %q", got)
 	}
 }
+
+func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	writeRecord(t, r, app("web"), true)
+	writeNetworkRecord(t, r, "front")
+	var psErr error
+	f.respond = func(_ string, args []string) (string, error) {
+		switch {
+		case strings.Join(args[:2], " ") == "network ls":
+			return `{"Name":"front","Labels":"io.podcd.managed=true,io.podcd.network=front"}` + "\n", nil
+		case strings.Join(args, " ") == "ps --all --format {{json .}}":
+			return `{"Names":"web-nginx","Networks":"front","Labels":"io.podcd.app=web,io.podcd.managed=true"}
+{"Names":"web-infra","Networks":"front","Labels":"io.podcd.app=web,io.podcd.infra=true,io.podcd.managed=true"}
+{"Names":"stray","Networks":"bridge,front","Labels":""}
+{"Names":"ghost-run","Networks":"front","Labels":"io.podcd.app=ghost,io.podcd.managed=true"}
+`, psErr
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["front"].Attached, ","); got != "ghost-run,stray" {
+		t.Fatalf("want every container on front but web's own, got %q", got)
+	}
+
+	psErr = errors.New("cannot connect to the docker daemon")
+	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "listing the containers on each network") {
+		t.Fatalf("a failed query fails the inspect, got %v", err)
+	}
+}

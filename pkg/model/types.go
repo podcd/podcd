@@ -386,6 +386,9 @@ type ActualNetwork struct {
 	Exists bool `json:"exists"`
 	// Subnets are the ones the network has right now; empty when the runtime does not tell.
 	Subnets []string `json:"subnets,omitempty"`
+	// Attached are the containers on the network that no application this config manages owns. podcd never stops
+	// them, so the network is neither recreated nor removed under them.
+	Attached []string `json:"attached,omitempty"`
 }
 
 // ActualState is the observed state of the whole host.

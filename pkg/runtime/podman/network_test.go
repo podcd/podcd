@@ -240,3 +240,47 @@ func TestRemoveNetworkLeavesAnAdoptedNetwork(t *testing.T) {
 		}
 	}
 }
+
+// attachedPsJSON is `podman ps --all --pod --format json`: api's pod (its infra container holds the network and
+// carries no label), a hand-made pod, a plain container, and a labelled container no unit of this config names.
+const attachedPsJSON = `[
+ {"Id":"a1","Names":["1111-infra"],"IsInfra":true,"Networks":["front"],"PodName":"api","Labels":{}},
+ {"Id":"a2","Names":["api-api"],"Networks":[],"PodName":"api","Labels":{"io.podcd.app":"api","io.podcd.managed":"true"}},
+ {"Id":"b1","Names":["2222-infra"],"IsInfra":true,"Networks":["front"],"PodName":"byhand","Labels":{}},
+ {"Id":"c1","Names":["stray"],"Networks":["front","podman"],"PodName":"","Labels":{}},
+ {"Id":"d1","Names":["ghost-ghost"],"Networks":["front"],"PodName":"","Labels":{"io.podcd.app":"ghost","io.podcd.managed":"true"}}
+]`
+
+func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	writeUnit(t, r, app("api"), true)
+	writeNetworkUnit(t, r, model.Network{Name: "front"})
+	var psErr error
+	f.respond = func(bin string, args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case bin == "podman" && strings.HasPrefix(joined, "network ls"):
+			return `[{"name":"front"},{"name":"podman"}]`, nil
+		case bin == "podman" && joined == "ps --all --pod --format json":
+			return attachedPsJSON, psErr
+		case bin == "podman":
+			return "[]", nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["front"].Attached, ","); got != "2222-infra,ghost-ghost,stray" {
+		t.Fatalf("want every container on front but api's own, its infra container included, got %q", got)
+	}
+	if _, ok := st.Networks["podman"]; ok {
+		t.Fatal("a network that is not podcd's is not reported")
+	}
+
+	psErr = errors.New("cannot connect to podman")
+	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "listing the containers on each network") {
+		t.Fatalf("a failed query fails the inspect, got %v", err)
+	}
+}

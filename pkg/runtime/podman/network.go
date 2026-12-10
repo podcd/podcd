@@ -4,14 +4,17 @@ package podman
 // recreate (Quadlet's --ignore keeps an existing one) and remove them.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/podcd/podcd/internal/atomicfile"
+	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
 )
@@ -77,7 +80,43 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 		cur.Exists, cur.Subnets = true, subnets[name]
 		state.Networks[name] = cur
 	}
+	if err := r.readAttached(ctx, state); err != nil {
+		return err
+	}
 	return r.fillNetworkUnitStates(ctx, state)
+}
+
+// readAttached records, per network, the containers no application this config manages owns. A pod's infra container
+// holds the pod's networks and carries no label: its pod is named after the application (--pod fills PodName).
+func (r *Runtime) readAttached(ctx context.Context, state *model.ActualState) error {
+	out, err := r.podmanRun(ctx, "ps", "--all", "--pod", "--format", "json")
+	if err != nil {
+		return fmt.Errorf("listing the containers on each network: %w", err)
+	}
+	var raw []struct {
+		Names    []string          `json:"Names"`
+		Networks []string          `json:"Networks"`
+		PodName  string            `json:"PodName"`
+		Labels   map[string]string `json:"Labels"`
+	}
+	if trimmed := strings.TrimSpace(out); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+			return fmt.Errorf("parsing podman ps output: %w", err)
+		}
+	}
+	for _, c := range raw {
+		if state.Apps[cmp.Or(c.Labels[config.LabelApp], c.PodName)].Managed || len(c.Names) == 0 {
+			continue
+		}
+		for _, n := range c.Networks {
+			if net, ok := state.Networks[n]; ok {
+				net.Attached = append(net.Attached, c.Names[0])
+				slices.Sort(net.Attached)
+				state.Networks[n] = net
+			}
+		}
+	}
+	return nil
 }
 
 // listNetworks maps every podman network to whether it carries podcd's label, and to its subnets.
