@@ -89,7 +89,7 @@ type AgentConfig struct {
 	Jitter                time.Duration `yaml:"jitter,omitempty" doc:"Random extra delay on top of interval, so a fleet does not hit Git in lockstep."`
 	RetryInterval         time.Duration `yaml:"retryInterval,omitempty" doc:"Wait after a failed reconcile; doubles on each further failure."`
 	MaxRetryInterval      time.Duration `yaml:"maxRetryInterval,omitempty" doc:"Cap for the retry backoff."`
-	RetryLimit            int           `yaml:"retryLimit" doc:"How often a version of an application is tried again after its update failed and was rolled back. Then the application is degraded: tried only every degradedRetryInterval until Git changes it; podcd reconcile always tries it. 0: no retry."`
+	RetryLimit            int           `yaml:"retryLimit" doc:"How often a version of an application is tried again after its update failed and was rolled back. Then the application is degraded: tried only every degradedRetryInterval until Git changes it; podcd reconcile always tries it. 0: no retry. Failures that roll nothing back (pull, create, a failed restore) are not counted: tried on every pass."`
 	DegradedRetryInterval time.Duration `yaml:"degradedRetryInterval" doc:"How often a degraded application is tried once more. 0s: never, it waits for Git or podcd reconcile."`
 	ImagePrune            time.Duration `yaml:"imagePrune,omitempty" doc:"How often to remove images no container uses, after a successful reconcile. 0s (the default) disables it. It covers every unused image of the agent user (podman) or the whole daemon (docker), not only podcd's."`
 
