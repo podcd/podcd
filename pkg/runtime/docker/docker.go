@@ -432,7 +432,7 @@ func (r *Runtime) restore(ctx context.Context, app string, unit renderer.Unit, o
 
 // settled reads the project's containers until they have stayed running for r.settle and names those that
 // have not: a version that exits right after its start shows as running at first. Init containers are done
-// once up returns; a listing that fails is no answer, as podman's unread state is none.
+// once up returns. A listing that fails confirms nothing, so it fails the restore.
 func (r *Runtime) settled(ctx context.Context, app string, manifest []byte) error {
 	m, err := parseManifest(manifest)
 	if err != nil {
@@ -446,7 +446,7 @@ func (r *Runtime) settled(ctx context.Context, app string, manifest []byte) erro
 	for {
 		containers, err := r.listContainers(ctx, app)
 		if err != nil {
-			return nil
+			return err
 		}
 		var down []string
 		running := 0

@@ -224,6 +224,7 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 		{"old version exits after its start", false, strings.Replace(psWebRunning, `"State":"running"`, `"State":"exited"`, 1),
 			"\nputting the previous version back: web-nginx is exited after its start"},
 		{"old version has no container", false, "", "\nputting the previous version back: no container runs after its start"},
+		{"containers cannot be listed", false, "fail", "\nputting the previous version back: listing containers: daemon gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, nil)
@@ -234,6 +235,9 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 			}
 			var played []string
 			f.respond = func(_ string, args []string) (string, error) {
+				if args[0] == "ps" && tc.ps == "fail" {
+					return "", errors.New("daemon gone")
+				}
 				if args[0] == "ps" {
 					return tc.ps, nil
 				}
