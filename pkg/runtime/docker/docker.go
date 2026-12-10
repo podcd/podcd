@@ -237,7 +237,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	return state, nil
 }
 
-// unitStateOf derives a systemd-like state from the containers: running is active, stopped inactive.
+// unitStateOf derives a systemd-like state from the containers: running is active, restarting (the restart
+// policy's crash loop) restarting, stopped inactive.
 func unitStateOf(containers []containerInfo) (model.UnitState, string) {
 	var states []string
 	for _, c := range workload(containers) {
@@ -245,6 +246,9 @@ func unitStateOf(containers []containerInfo) (model.UnitState, string) {
 	}
 	if slices.Contains(states, "running") {
 		return model.UnitActive, "running"
+	}
+	if slices.Contains(states, "restarting") {
+		return model.UnitRestarting, "restarting"
 	}
 	if len(states) == 0 {
 		return model.UnitInactive, "dead"

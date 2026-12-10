@@ -478,6 +478,13 @@ func TestRemoveTakesDownAndForgets(t *testing.T) {
 	}
 }
 
+func TestUnitStateOfACrashLoop(t *testing.T) {
+	st, sub := unitStateOf([]containerInfo{{name: "web-main", state: "restarting"}, {name: "web-side", state: "exited"}})
+	if st != model.UnitRestarting || sub != "restarting" {
+		t.Fatalf("a container the restart policy restarts is crash-looping, not stopped: %q %q", st, sub)
+	}
+}
+
 func TestHealthVerdicts(t *testing.T) {
 	now := time.Now()
 	c := func(name, state string, exit int, health string) containerInfo {

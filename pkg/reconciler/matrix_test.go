@@ -50,8 +50,6 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool { return c.git == "delete-keep" && c.net == "subnet" }, `api ran before the pass and is down`},
 	{"a network recreate stops its pods; an update failing later in the pass ends it before their restart",
 		func(c mxCell) bool { return c.net == "subnet" }, `(api|cache) ran before the pass and is down after it \(apply network front\)`},
-	{"docker reports a crash-looping container as inactive: podcd restarts it every pass",
-		func(c mxCell) bool { return c.rt == "docker" && (c.host == "crash-loop" || c.out == "exits") }, `repeats \[restart api\]`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
 		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 	{"an interrupted update of an app Git dropped with prune: false never puts its previous version back",

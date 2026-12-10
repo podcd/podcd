@@ -292,8 +292,11 @@ const (
 // InterruptedUpdate prefixes the UnitFileHash of an application whose last update was cut short.
 const InterruptedUpdate = "interrupted-update:"
 
-// CrashLooping says a unit is in a crash loop, with systemd's restart count.
+// CrashLooping says a unit is in a crash loop, with systemd's restart count when known.
 func CrashLooping(restarts int) string {
+	if restarts == 0 {
+		return "unit is crash-looping"
+	}
 	if restarts == 1 {
 		return "unit is crash-looping (restarted 1 time)"
 	}

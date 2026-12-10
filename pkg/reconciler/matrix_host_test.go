@@ -214,8 +214,10 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			switch {
 			case h.docker && c.state == "running":
 				cur.UnitState = model.UnitActive
+			case h.docker && c.state == "restarting":
+				cur.UnitState = model.UnitRestarting // as docker.go's unitStateOf maps it
 			case h.docker:
-				cur.UnitState = model.UnitInactive // docker.go: a container restarting is not running
+				cur.UnitState = model.UnitInactive
 			case c.orphan:
 			case c.state == "running":
 				cur.UnitState = model.UnitActive
