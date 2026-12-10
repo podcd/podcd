@@ -288,6 +288,7 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	pod.Labels[LabelApp] = name
 
 	pod, secretDocs = scopeSecrets(name, pod, secretDocs)
+	pod = readOnlyProjections(pod)
 	manifest, err := renderManifest(pod, configMaps, secretDocs)
 	if err != nil {
 		return model.Application{}, fmt.Errorf("pod %q: %w", name, err)
@@ -559,13 +560,15 @@ func kubeRestartPolicy(p corev1.RestartPolicy) string {
 // hostPaths lists every host path the pod reaches: each hostPath volume, mounted or not, and each
 // subPath beneath one. The host's pod policy judges them, so a path the agent cannot judge is refused here.
 func hostPaths(pod corev1.Pod, p *problems) []model.HostPath {
-	for key := range pod.Annotations {
+	for _, key := range slices.Sorted(maps.Keys(pod.Annotations)) {
 		switch {
 		case strings.HasPrefix(key, "io.podman.annotations.volumes-from/"):
 			p.add("annotation %s: mounting another container's volumes is not supported", key)
 		case strings.HasPrefix(key, "io.podman.annotations.cid-file"):
 			// podman removes the file this names along with the container.
 			p.add("annotation %s: naming a container ID file on the host is not supported", key)
+		case runtimeAnnotation(key) && !passedAnnotation(key):
+			p.add("annotation %s is read by the container runtime and is not passed on; podcd passes on %s", key, strings.Join(passedAnnotations, ", "))
 		}
 	}
 	var paths []model.HostPath
@@ -595,4 +598,51 @@ func hostPaths(pod corev1.Pod, p *problems) []model.HostPath {
 		}
 	}
 	return paths
+}
+
+// runtimeAnnotationPrefixes are the annotation namespaces podman and the OCI runtime act on. Some name files
+// on the host, replace the seccomp filter or change the container's groups, so only passedAnnotations of
+// them reach the runtime; any other annotation is a label to it.
+var runtimeAnnotationPrefixes = []string{"io.podman.", "io.containers.", "io.kubernetes.cri-o.", "io.kubernetes.cri.", "run.oci.", "bind-mount-options"}
+
+// passedAnnotations are the runtime annotations a pod may carry: an exact key, or a key with a /container suffix.
+var passedAnnotations = []string{
+	"io.podman.annotations.init", "io.podman.annotations.init.container.type", "io.podman.annotations.autoremove",
+	"io.podman.annotations.infra.name", "io.podman.annotations.kube.health.check",
+	"io.containers.autoupdate", "io.containers.sdnotify",
+}
+
+func runtimeAnnotation(key string) bool {
+	return slices.ContainsFunc(runtimeAnnotationPrefixes, func(prefix string) bool { return strings.HasPrefix(key, prefix) })
+}
+
+func passedAnnotation(key string) bool {
+	base, _, _ := strings.Cut(key, "/")
+	return slices.Contains(passedAnnotations, base)
+}
+
+// readOnlyProjections mounts every ConfigMap, Secret, projected and downwardAPI volume read-only, as
+// Kubernetes does. The runtime writes their files again at each start; a container that could swap one for
+// a link would have the content written wherever the link points. It edits a deep copy.
+func readOnlyProjections(pod corev1.Pod) corev1.Pod {
+	projected := map[string]bool{}
+	for _, v := range pod.Spec.Volumes {
+		if v.ConfigMap != nil || v.Secret != nil || v.Projected != nil || v.DownwardAPI != nil {
+			projected[v.Name] = true
+		}
+	}
+	if len(projected) == 0 {
+		return pod
+	}
+	pod = *pod.DeepCopy()
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range cs {
+			for j := range cs[i].VolumeMounts {
+				if m := &cs[i].VolumeMounts[j]; projected[m.Name] {
+					m.ReadOnly = true
+				}
+			}
+		}
+	}
+	return pod
 }

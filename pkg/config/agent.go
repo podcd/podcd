@@ -51,7 +51,7 @@ type RepoAuth struct {
 type PodPolicy struct {
 	AllowHostPaths    []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files."`
 	AllowAgentPaths   []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access."`
-	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Let pods set hostPID. Such a pod sees every process of the host, the agent's and its environment included."`
+	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Let pods set hostPID. Such a pod sees every process of the host and can signal them."`
 	AllowPrivileged   bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Let containers run privileged. With docker that is root on the host; with rootless podman it is every device and no confinement, as the agent's user."`
 	AllowHostNetwork  bool     `yaml:"allowHostNetwork,omitempty" example:"true" doc:"Let pods set hostNetwork. Such a pod shares the host's network, so it reaches every service listening on the host's loopback."`
 	AllowHostIPC      bool     `yaml:"allowHostIPC,omitempty" example:"true" doc:"Let pods set hostIPC. Such a pod shares the host's shared memory and message queues."`

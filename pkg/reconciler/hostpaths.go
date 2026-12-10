@@ -62,22 +62,53 @@ func agentPaths(cfg config.AgentConfig, home string) []string {
 	return slices.DeleteFunc(paths, func(p string) bool { return p == "" })
 }
 
-// realPath follows symlinks as far as the path exists, so a link to a protected file is the file.
-func realPath(path string) string {
-	path = filepath.Clean(path)
+// resolvePath follows the symlinks in path one component at a time, a dangling one too, as the kernel would
+// when the runtime mounts it. It returns where the path leads, every link it passed through, and the first of
+// those a pod could have made: with rootless podman a pod cannot make a link root owns, otherwise it can
+// make any.
+func resolvePath(path string, podsRunAsRoot bool) (real string, links []string, planted string) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	rest := ""
-	for dir := path; ; dir = filepath.Dir(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(real, rest)
+	todo := strings.Split(filepath.Clean(path), "/")
+	real = "/"
+	for hops := 0; len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			real = filepath.Dir(real)
+			continue
 		}
-		if dir == filepath.Dir(dir) {
-			return path
+		next := filepath.Join(real, name)
+		fi, err := os.Lstat(next)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			real = next
+			continue
 		}
-		rest = filepath.Join(filepath.Base(dir), rest)
+		links = append(links, next)
+		if planted == "" && (podsRunAsRoot || !ownedByRoot(fi)) {
+			planted = next
+		}
+		target, err := os.Readlink(next)
+		if hops++; err != nil || hops > 40 {
+			// Unreadable or a loop: nothing to trust.
+			return next, links, cmp.Or(planted, next)
+		}
+		if filepath.IsAbs(target) {
+			real = "/"
+		}
+		todo = append(strings.Split(filepath.Clean(target), "/"), todo...)
 	}
+	return real, links, planted
+}
+
+// realPath is where path leads, for the agent's own and the administrator's paths.
+func realPath(path string) string {
+	real, _, _ := resolvePath(path, false)
+	return real
 }
 
 // within reports whether path is dir or lies inside it.
@@ -104,12 +135,14 @@ var agentHome = func() (string, error) {
 //   - A path must lie inside an allowHostPaths folder; with no list every path does.
 //   - A path that is, holds or lies inside one of the agent's own files is refused whatever that list says,
 //     unless allowAgentPaths names it exactly as the pod writes it.
-//   - A path inside a folder any pod on the host mounts read-write is refused: that pod can replace it with
-//     a link to anywhere, and the runtime follows the link at the next start.
+//   - A path that passes through a symlink a pod could have made is refused: the link can be changed, or
+//     point at a file that does not exist yet for the runtime to create.
+//   - A path inside a folder any pod on the host mounts read-write is refused, and so is one that passes
+//     through a link inside such a folder: that pod can replace it with a link to anywhere, and the runtime
+//     follows the link at the next start.
 //
-// shortcut: checked at reconcile time only. A link made by something other than a pod, or by a pod already
-// running before this policy, is caught at the next reconcile, which refuses the pod's next version but
-// leaves it running; upgrade to a check at container start.
+// shortcut: checked at reconcile time only. A pod that makes a link after the check is caught at the next
+// reconcile, which refuses the pod's next version but leaves it running; upgrade to a check at container start.
 func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string]error {
 	refused := map[string]error{}
 	// Fail closed: without the home folder the agent's own files cannot be told apart, so every host path is
@@ -139,10 +172,12 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		}
 	}
 	policy := cmp.Or(cfg.PodPolicy, &config.PodPolicy{})
+	// Docker's containers and a root agent's pods run as root on the host: no link is beyond them.
+	podsRunAsRoot := cfg.Runtime == "docker" || os.Getuid() == 0
 	for _, app := range apps {
 		var errs []error
 		if app.HostPID && !policy.AllowHostPID {
-			errs = append(errs, errors.New("hostPID shows the pod every process on the host, the agent's and its environment included. To allow it for every pod on this host, set podPolicy.allowHostPID in agent.yaml"))
+			errs = append(errs, errors.New("hostPID shows the pod every process on the host and lets it signal them. To allow it for every pod on this host, set podPolicy.allowHostPID in agent.yaml"))
 		}
 		if app.Privileged && !policy.AllowPrivileged {
 			errs = append(errs, errors.New("a privileged container is not confined to what the pod mounts. To allow it for every pod on this host, set podPolicy.allowPrivileged in agent.yaml"))
@@ -163,8 +198,13 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 			if homeErr != nil {
 				break
 			}
-			real := realPath(hp.Path)
-			if i := slices.IndexFunc(writable, func(w string) bool { return w != real && within(w, real) }); i >= 0 {
+			real, links, planted := resolvePath(hp.Path, podsRunAsRoot)
+			if planted != "" {
+				errs = append(errs, fmt.Errorf("host path %s passes through the symlink %s, which a pod could have made and can change; name the real path, %s", hp.Path, planted, real))
+				continue
+			}
+			// The path itself, and every link on the way to it, must lie outside what pods can rewrite.
+			if i := swappable(writable, append(links, real)); i >= 0 {
 				errs = append(errs, fmt.Errorf("host path %s lies inside %s, which a pod on this host mounts read-write and could replace with a link; mount that folder read-only or move this path out of it", hp.Path, writable[i]))
 				continue
 			}
@@ -184,6 +224,14 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 		}
 	}
 	return refused
+}
+
+// swappable returns the index of the writable mount that holds one of paths beneath it, or -1. What lies
+// beneath a writable mount, its pod can replace; the mount's own root it cannot.
+func swappable(writable, paths []string) int {
+	return slices.IndexFunc(writable, func(w string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return w != p && within(w, p) })
+	})
 }
 
 // baselineCapabilities may be added without consent: the Kubernetes baseline Pod Security Standard,
