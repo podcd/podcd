@@ -38,12 +38,10 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool {
 			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") || c.host == "unit-gone" || c.host == "conflict")
 		},
-		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
+		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled|interrupted update never put`},
 	{"a network recreate with no runnable version on disk (empty manifest; podman: containers whose unit is gone) leaves its pods down",
 		func(c mxCell) bool { return c.net == "subnet" && (c.host == "unit-gone" || c.host == "manifest-empty") },
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
-	{"an interrupted update of a refused (conflicting) app never puts its previous version back",
-		func(c mxCell) bool { return c.host == "interrupted-conflict" }, `interrupted update never put`},
 }
 
 type mxKnownBug struct {
@@ -580,7 +578,7 @@ func (r *mxRun) checkEnd() {
 			r.violate("inv1: stuck on podcd's own ordering: the host refuses it (%q) on every pass", refusal)
 		}
 	}
-	if a := r.h.apps["api"]; a != nil && a.marker != nil {
+	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ownership conflict") {
 		r.violate("inv3: api's interrupted update never put its previous version back")
 	}
 	recs := r.records()

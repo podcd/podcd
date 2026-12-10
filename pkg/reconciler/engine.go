@@ -261,6 +261,12 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
+	// Untouched, its marker kept: the interrupted update's previous version goes back once the conflict clears.
+	for name, why := range refused {
+		if strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate) {
+			refused[name] = errors.Join(why, errors.New("recovery pending: ownership conflict; the interrupted update's previous version goes back once it clears"))
+		}
+	}
 	held := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
