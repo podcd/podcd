@@ -28,7 +28,7 @@ Per application of the `Host`, desired against actual:
 
 ## Ownership
 
-podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header names the application (docker: a record), or a valid update marker in its `stateDir`. Container labels alone are not: they name no agent.
+podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header names the application (docker: a record), or a valid update marker in its `stateDir` whose unit is podcd's or absent. Container labels alone are not: they name no agent. A marker under a unit without podcd's header is reported (`recovery pending`), never adopted: the application stays foreign.
 
 | Class | Evidence | Behaviour |
 |---|---|---|
@@ -39,10 +39,11 @@ podcd acts only on an application whose ownership is established: a unit file in
 
 - An extraneous application back in Git is managed again.
 - A foreign application keeps its `adoption conflict` until it is removed by hand, or its podcd header is restored.
-- Only container labels, or a marker set aside as `.bad`: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`.
+- Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message names what is left and how to remove it: the containers with `podman pod rm -f <app>` (docker: `docker compose -p podcd-<app> down`), a marker by its path.
 - Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers name, or a unit file whose header names one application while its file name and the containers' labels name another.
 - An update marker whose unit on disk is neither the one it replaced nor the one it wrote is a `recovery conflict`: kept, the application refused. A marker of an earlier podcd (version 1) is recovered when the unit on disk is the one it replaced, or none.
-- A network is never removed or recreated while an application that is not managed may use it: extraneous, foreign, unverified, in conflict, or with networks unknown. It is `held` in `podcd plan`, with why, and fails the pass. See [Networks](configuration/networks.md#what-podcd-will-not-touch).
+- A network is podcd's only by its `.network` unit in `unitDir` (docker: its record). One that only carries podcd's label is not: never removed or recreated.
+- A network is never removed or recreated while something podcd may not stop is on it: an application that is not managed (extraneous, foreign, unverified, in conflict, or with networks unknown), a container no application of this config owns, or an application that runs with no runnable version on disk. It is `held` in `podcd plan`, with why: nothing on it is stopped, and the pass fails. A new network that needs the subnet of a network in use is held the same way. See [Networks](configuration/networks.md#what-podcd-will-not-touch).
 
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.
 - Destructive actions are logged before they run. The first failure stops the run and is recorded, with what the pass refused or held, except a failed recovery of an interrupted update (that app stops, the others go on) and a failed network change (it stays pending, the applications joining that network keep their version, the others go on).
@@ -58,7 +59,7 @@ podcd acts only on an application whose ownership is established: a unit file in
 | One agent per host | Supported |
 | Several agents on one host | Possible, but experimental and not encouraged |
 
-Every agent of a user labels its containers and networks the same way. Labels alone establish no ownership of an application, but every agent treats a labelled network as its own, and agents sharing a `unitDir` or `stateDir` treat each other's applications as their own. To run more than one agent anyway:
+Every agent of a user labels its containers and networks the same way. Labels alone establish no ownership, of an application or of a network, but agents sharing a `unitDir` or `stateDir` treat each other's applications and networks as their own. To run more than one agent anyway:
 
 - Give each its own `unitDir` and `stateDir`.
 - Declare each application name in one agent only.

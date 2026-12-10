@@ -122,7 +122,7 @@ When a `Network` document first appears for a name the host already has, podcd w
 
 ### Removal
 
-Removal comes after every pod on it is gone: if an unmanaged container is still attached, podman's `network is being used` fails the reconcile until you detach it. `podcd remove --all`, `prune` and `teardown` remove managed networks after the applications; `podcd remove NAME` removes applications only.
+Removal comes after every pod on it is gone. While a container that is not podcd's is attached, the network is held (`Git dropped it, but container ... is attached`) until you detach it. `podcd remove --all`, `prune` and `teardown` remove managed networks after the applications, but none that an application they leave, or such a container, still uses: `networks in use, left alone`. `podcd remove NAME` removes applications only.
 
 ## Overrides and templates
 
@@ -155,10 +155,15 @@ spec:
 
 ## What podcd will not touch
 
-A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, extraneous with pruning off (once an interrupted update of it is put back), or only labelled, whose networks are unknown and count as all. The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it. `podcd plan` shows such a network as `held: <why>`.
+A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is, nothing on it stopped, while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, extraneous with pruning off (once an interrupted update of it is put back), or only labelled, whose networks are unknown and count as all. The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it. `podcd plan` shows such a network as `held: <why>`.
 
-A recreate or removal the runtime refuses, for a container podcd cannot see (no unit, no label) on the network, stays pending: the pass fails with `network ... stays pending`, the applications joining it keep their version (`application ... waits for network ...`), and the next pass tries again. The planner compares the subnet the network has, not only its unit. Each try stops the applications of Git on the network, and the pass starts them again.
-A network that would be recreated under an application that runs with no runnable version on disk (its manifest empty or gone) is held too: that application's update is applied first, on the network as it is, and the next pass recreates the network (`runs with no runnable version on disk; its update goes first`).
-A new network never takes a subnet from a network that is in use, by an application of any class or a container: it is held, its applications waiting on their running version (`needs subnet ..., which network ... keeps while ... uses it`); give it another subnet.
-A podman network with neither a podcd unit nor podcd's label is never removed or recreated.
-A podcd network whose unit was deleted by hand is still recognised by its `io.podcd.network` label; the next reconcile rewrites the unit, or removes the network if Git no longer defines it.
+A network with a container on it that no application of this config owns (no unit, no podcd label, or another agent's) is held as well, before anything is stopped: `container "x" is attached and podcd does not manage it; remove it from the network to continue`. `podcd status` lists the container beside the network. Limits: a container that shares another's network namespace (`network_mode: container:X`) is not seen, and goes down with X; one attached after the pass inspected the host is not seen either.
+
+A recreate or removal the runtime then refuses stays pending: the pass fails with `network ... stays pending`, the network's old unit is put back so the change is planned again, the applications on it are started again, and the applications joining it keep their version (`application ... waits for network ...`). The next pass sees the container and holds the network. The planner compares the subnet the network has, not only its unit.
+
+Also held, or left alone:
+
+- A network that would be recreated under an application that runs with no runnable version on disk (its manifest empty or gone) is held too: that application's update is applied first, on the network as it is, and the next pass recreates the network (`runs with no runnable version on disk; its update goes first`).
+- A new network never takes a subnet from a network that is in use, by an application of any class or a container: it is held, its applications waiting on their running version (`needs subnet ..., which network ... keeps while ... uses it`); give it another subnet.
+- A podman network without a podcd unit in `unitDir` is not podcd's, whether or not it carries podcd's `io.podcd.network` label: never removed or recreated.
+- A podcd network whose unit was deleted by hand is adopted again while Git defines it: the next reconcile rewrites the unit. Once Git does not, it is left alone; remove it with `podman network rm`.
