@@ -4,6 +4,15 @@ title: Welcome
 slug: /
 ---
 
+import ThemedImage from '@theme/ThemedImage';
+import useBaseUrl from '@docusaurus/useBaseUrl';
+
+<ThemedImage
+  className="welcome-mark"
+  alt=""
+  sources={{light: useBaseUrl('/podcd-mark-on-light.svg'), dark: useBaseUrl('/podcd-mark-on-dark.svg')}}
+/>
+
 # podcd
 
 <p className="lead">A Git-driven reconciler for Linux workloads.</p>
