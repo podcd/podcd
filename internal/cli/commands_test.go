@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/reconciler"
 	"github.com/podcd/podcd/pkg/state"
 )
@@ -457,5 +458,19 @@ func TestStatusShowsOutOfSyncAndDegraded(t *testing.T) {
 	}
 	if strings.Contains(out, "ok") {
 		t.Errorf("an application in sync is listed:\n%s", out)
+	}
+}
+
+// A degraded application shows in the plan with why; a restart of its version on disk says so too.
+func TestPlanPrintsDegradedApplications(t *testing.T) {
+	var b strings.Builder
+	printPlan(&b, reconciler.Result{Plan: model.Plan{Actions: []model.Action{
+		{Type: model.ActionNoOp, App: "api", Reason: "degraded", Degraded: "version abc failed 6 times"},
+		{Type: model.ActionRestart, App: "web", Reason: "unit is failed", Degraded: "version def failed 2 times"},
+	}}})
+	for _, want := range []string{"! degraded api - version abc failed 6 times\n", "> restart web - unit is failed\n      degraded: version def failed 2 times\n", "1 change(s)"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("plan is missing %q:\n%s", want, b.String())
+		}
 	}
 }

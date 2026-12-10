@@ -231,12 +231,28 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 		} else {
 			d.Networks = []model.Network{net}
 		}
-		p, err := Build(d, s, rend(), Options{Prune: true, Degraded: map[string]bool{"api": c.degraded}})
+		p, err := Build(d, s, rend(), Options{Prune: true, Degraded: map[string]string{"api": map[bool]string{true: "used up"}[c.degraded]}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Join(summary(p), " "); got != c.want {
 			t.Errorf("%s: plan %q, want %q", c.name, got, c.want)
 		}
+		for _, a := range p.Actions {
+			if a.Kind == "" && c.degraded && a.Degraded != "used up" {
+				t.Errorf("%s: action %+v does not say it is degraded", c.name, a)
+			}
+		}
+	}
+
+	// Gone from the host: not created again while degraded.
+	p, err := Build(desired(bad), actual(), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil || len(p.Changes()) != 0 || p.Actions[0].Degraded != "used up" {
+		t.Errorf("a degraded application gone from the host: %+v, %v", p.Actions, err)
+	}
+	// In sync with Git: not degraded, whatever the record says.
+	p, err = Build(desired(bad), actual(running(t, bad)), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil || p.Actions[0].Degraded != "" || p.Actions[0].Reason != "up to date" {
+		t.Errorf("an application in sync: %+v, %v", p.Actions, err)
 	}
 }

@@ -128,7 +128,14 @@ func printPlan(w io.Writer, res reconciler.Result) {
 		fmt.Fprintf(w, "  warning: repository %q could not be refreshed; using the commit already on disk\n", r)
 	}
 	changes := res.Plan.Changes()
-	if len(changes) == 0 {
+	degraded := 0
+	for _, a := range res.Plan.Actions {
+		if a.Type == model.ActionNoOp && a.Degraded != "" {
+			degraded++
+			fmt.Fprintf(w, "  ! degraded %s - %s\n", a.App, a.Degraded)
+		}
+	}
+	if len(changes) == 0 && degraded == 0 {
 		fmt.Fprintf(w, "  no changes (%d application(s) and %d network(s) already match Git)\n", len(res.Desired.Applications), len(res.Desired.Networks))
 		return
 	}
@@ -138,6 +145,9 @@ func printPlan(w io.Writer, res reconciler.Result) {
 			destructive = "  [destructive]"
 		}
 		fmt.Fprintf(w, "  %s %s - %s%s\n", actionSymbol(a.Type), a.Subject(), a.Reason, destructive)
+		if a.Degraded != "" {
+			fmt.Fprintf(w, "      degraded: %s\n", a.Degraded)
+		}
 		for _, d := range a.Details {
 			fmt.Fprintf(w, "      %s\n", d)
 		}

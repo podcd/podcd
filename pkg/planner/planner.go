@@ -21,7 +21,8 @@ type Options struct {
 	// Protected applications failed to compile transiently (e.g. ExternalSecret); never pruned.
 	Protected map[string]bool
 	// Degraded applications keep the version on disk: no update to Git's version, but a restart of the one on disk.
-	Degraded map[string]bool
+	// The value says why, for the plan.
+	Degraded map[string]string
 }
 
 // Build computes the plan that would make actual match desired.
@@ -41,8 +42,9 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	for i := range apps {
 		app := &apps[i]
 		seen[app.Name] = true
+		degraded := opts.Degraded[app.Name]
 		act := func(t model.ActionType, reason string, details ...string) {
-			plan.Actions = append(plan.Actions, model.Action{Type: t, App: app.Name, Reason: reason, Details: details, Application: app})
+			plan.Actions = append(plan.Actions, model.Action{Type: t, App: app.Name, Reason: reason, Details: details, Application: app, Degraded: degraded})
 		}
 
 		unit, err := rend.Render(*app)
@@ -53,17 +55,22 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		cur, exists := actual.Apps[app.Name]
 		stale := cur.UnitFileHash != model.HashBytes(unit.Content)
 		running := *app // the version whose containers and networks run: Git's, or the one on disk when degraded
-		if stale && opts.Degraded[app.Name] {
+		if !stale {
+			degraded = ""
+		}
+		if degraded != "" {
 			running = model.Application{InitContainers: onDiskInitContainers(cur.ManifestContent), ManagedNetworks: onDiskNetworks(cur.UnitContent)}
 		}
 		switch {
+		case !exists && degraded != "":
+			act(model.ActionNoOp, "degraded")
 		case !exists:
 			act(model.ActionCreate, "not present on this host", imageDetails(*app)...)
 		case !cur.Managed:
 			// Somebody else owns this unit, guessing would be how you delete someone's database.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
-		case stale && !opts.Degraded[app.Name]:
+		case stale && degraded == "":
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
 		case cur.UnitState == model.UnitActivating:
 			act(model.ActionNoOp, "unit is starting")
@@ -75,7 +82,7 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		case len(changedNetworks(running, recreated)) > 0:
 			act(model.ActionRestart, "network "+strings.Join(changedNetworks(running, recreated), ", ")+" is recreated")
 		case stale:
-			act(model.ActionNoOp, "degraded: the previous version runs until a new commit or `podcd reconcile`")
+			act(model.ActionNoOp, "degraded")
 		default:
 			act(model.ActionNoOp, "up to date")
 		}

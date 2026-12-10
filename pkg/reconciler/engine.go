@@ -257,7 +257,13 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	}
 	res.Actual = actual
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected})
+	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
+	st, err := e.store.Load()
+	if err != nil {
+		e.log.Debug("local state could not be read", "error", err)
+	}
+	clearOutOfSync(&st, desired, actual, protected)
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})
 	if err != nil {
 		return res, err
 	}
@@ -301,6 +307,9 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 
 	clearOutOfSync(&st, desired, actual, protected)
 	degraded := e.degraded(st, actual, opts.Manual)
+	for _, app := range slices.Sorted(maps.Keys(degraded)) {
+		e.logDegraded(app, *st.Applications[app].OutOfSync)
+	}
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
@@ -318,7 +327,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	applied, applyErr := e.apply(ctx, plan, desired, &st, degraded)
+	applied, applyErr := e.apply(ctx, plan, desired, &st)
 	res.Applied = applied
 	if applyErr != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
@@ -434,7 +443,7 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State, degraded map[string]bool) (applied []model.Action, err error) {
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, err error) {
 	rev := desired.RevisionString()
 	// Rollbacks of degraded applications tried once more (podcd reconcile, degradedRetryInterval): each is tried.
 	var retried []error
@@ -469,10 +478,6 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			st.Forget(action.App)
 
 		case model.ActionCreate, model.ActionUpdate:
-			// Retries used up for this version: skipped, reported by status and metrics, not a failed pass.
-			if degraded[action.App] {
-				continue
-			}
 			e.log.Info(string(action.Type)+" application", "app", action.App, "reason", action.Reason,
 				"image", action.Application.Image)
 			for _, d := range action.Details {
@@ -513,16 +518,20 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 	return applied, nil
 }
 
-// degraded lists the applications whose version is skipped this pass: retries used up, no retry due, not by hand.
-// The planner still restarts the version on disk. An update cut short is never skipped: its marker puts the previous
-// version back first.
-func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool) map[string]bool {
-	out := map[string]bool{}
+// degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to
+// why, for the plan. The planner still restarts the version on disk. An update cut short is never skipped: its marker
+// puts the previous version back first.
+func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool) map[string]string {
+	out := map[string]string{}
 	for name, rec := range st.Applications {
 		interrupted := strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate)
-		if Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) && !interrupted {
-			e.logDegraded(name, *rec.OutOfSync)
-			out[name] = true
+		if o := rec.OutOfSync; Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(o) && !interrupted {
+			next := "on a new commit"
+			if at, err := time.Parse(time.RFC3339, o.At); err == nil && e.cfg.DegradedRetryInterval > 0 {
+				next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or on a new commit"
+			}
+			out[name] = fmt.Sprintf("version %s failed %d times, previous version runs; next try %s; podcd reconcile tries it now",
+				model.ShortRev(o.SpecHash), o.Attempts, next)
 		}
 	}
 	return out

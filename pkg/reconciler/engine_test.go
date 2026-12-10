@@ -727,6 +727,39 @@ func TestAProtectedApplicationKeepsItsOutOfSyncRecord(t *testing.T) {
 	}
 }
 
+// podcd plan reads the degraded set from state.json, as a pass does: no update, the restart of the version on disk,
+// and why.
+func TestPlanShowsADegradedApplication(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repo := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	st, _ := e.store.Load()
+	at, _ := time.Parse(time.RFC3339, st.Applications["api"].OutOfSync.At)
+	next := "next try " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
+	for _, want := range []model.ActionType{model.ActionNoOp, model.ActionRestart} {
+		res, err := e.Plan(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := res.Plan.Actions[0]; a.Type != want || !strings.Contains(a.Degraded, "failed 1 times") || !strings.Contains(a.Degraded, next) {
+			t.Errorf("plan %+v, want %s and why it is degraded (%s)", a, want, next)
+		}
+		cur := rt.apps["api"]
+		cur.UnitState = model.UnitFailed
+		rt.apps["api"] = cur
+	}
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:dddd", 1))
+	if res, err := e.Plan(context.Background()); err != nil || res.Plan.Actions[0].Type != model.ActionUpdate {
+		t.Errorf("a new commit is planned as an update: %+v, %v", res.Plan.Actions, err)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)

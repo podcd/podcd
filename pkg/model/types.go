@@ -398,6 +398,8 @@ type Action struct {
 
 	// Destructive marks actions that remove something a human might miss.
 	Destructive bool `json:"destructive,omitempty"`
+	// Degraded says why Git's version of the application is not applied: its retries are used up.
+	Degraded string `json:"degraded,omitempty"`
 
 	// Application is the desired spec; empty for deletes and for networks.
 	Application *Application `json:"-"`
