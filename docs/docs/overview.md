@@ -39,7 +39,7 @@ podcd acts only on an application whose ownership is established: a unit file in
 
 - An extraneous application back in Git is managed again.
 - A foreign application keeps its `adoption conflict` until it is removed by hand, or its podcd header is restored.
-- Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message names what is left and how to remove it: the containers with `podman pod rm -f <app>` (docker: `docker compose -p podcd-<app> down`), a marker by its path.
+- Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message names what is left: the containers with their pod (docker: project), a marker by its path. It suggests no removal of the containers: another podcd configuration may own them, so identify the one that does first.
 - Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers name, or a unit file whose header names one application while its file name and the containers' labels name another.
 - An update marker whose unit on disk is neither the one it replaced nor the one it wrote is a `recovery conflict`: kept, the application refused. A marker of an earlier podcd (version 1) is recovered when the unit on disk is the one it replaced, or none.
 - A network is podcd's only by its `.network` unit in `unitDir` (docker: its record). One that only carries podcd's label is not: never removed or recreated.

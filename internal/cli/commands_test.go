@@ -547,7 +547,7 @@ func TestPlanAndPruneLeaveALabelledAppWithoutAUnitAlone(t *testing.T) {
 	h := newFakeHost(t, hostWith("api"))
 	h.reply("podman.ps", psRunning("old"))
 	out, _ := run(t, "plan")
-	if !strings.Contains(out, "= old - ownership not verified: no podcd unit file names it, only containers old-app (remove them: podman pod rm -f old); never pruned") {
+	if !strings.Contains(out, "= old - ownership not verified: no podcd unit file of this configuration names it, only containers old-app of pod old (they may belong to another podcd configuration: identify the one that owns them before removing anything); never pruned") {
 		t.Fatalf("plan should list old as not verified, with what is left of it and how to remove it:\n%s", out)
 	}
 	out, code := run(t, "prune", "--yes")

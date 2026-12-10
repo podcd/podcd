@@ -288,7 +288,7 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	desired.Applications = []model.Application{{Name: "api", Networks: []string{"front"}}}
 	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || strings.Contains(err.Error(), "recovery pending") ||
-		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file names it, only update marker /kube/.api.update, which cannot be read`) {
+		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only update marker /kube/.api.update, which cannot be read`) {
 		t.Errorf("want api refused with the marker to delete and no recovery promised, got %v", err)
 	}
 }
@@ -363,10 +363,11 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 	}
 }
 
-// An application Git names that only containers name on the host: the refusal says what is left and how to remove it.
-func TestAnAdoptionConflictSaysHowToClearIt(t *testing.T) {
-	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api (remove them: podman pod rm -f api)"}}).Error()
-	want := "adoption conflict: ownership not verified: no podcd unit file names it, only containers api-api (remove them: podman pod rm -f api); Git's version is applied once that is gone"
+// An application Git names that only containers name on the host: the refusal says what is left, and suggests no
+// removal.
+func TestAnAdoptionConflictNamesWhatIsLeft(t *testing.T) {
+	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}).Error()
+	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything); Git's version is not applied over it"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
 	}

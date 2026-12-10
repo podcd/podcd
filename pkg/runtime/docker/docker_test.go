@@ -137,7 +137,7 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 	if job.Managed || !job.Unverified() || job.UnitState != model.UnitInactive || job.SubState != "exited" {
 		t.Fatalf("job has containers but no record: labels establish no ownership: %+v", job)
 	}
-	if want := "ownership not verified: no podcd unit file names it, only containers job-run (remove them: docker compose -p podcd-job down)"; job.WhyNotVerified() != want {
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only containers job-run of project podcd-job (they may belong to another podcd configuration: identify the one that owns them before removing anything)"; job.WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, job.WhyNotVerified())
 	}
 	if n, ok := st.Networks["backend"]; ok {

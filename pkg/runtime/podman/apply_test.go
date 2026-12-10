@@ -545,14 +545,14 @@ func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 			t.Fatalf("%s: a marker set aside or unreadable establishes no ownership: %+v", app, a)
 		}
 	}
-	if want := "ownership not verified: no podcd unit file names it, only update marker " + r.markerPath("corrupt") + ", which cannot be read and may hold the manifest's secrets (delete it)"; state.Apps["corrupt"].WhyNotVerified() != want {
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only update marker " + r.markerPath("corrupt") + ", which cannot be read and may hold the manifest's secrets (delete it)"; state.Apps["corrupt"].WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, state.Apps["corrupt"].WhyNotVerified())
 	}
 	if _, err := os.Stat(r.markerPath("corrupt")); err != nil {
 		t.Fatalf("an inspect only reads: the marker that cannot be read stays where it is: %v", err)
 	}
 	// The message names the file and says what to do with it.
-	if want := "ownership not verified: no podcd unit file names it, only set-aside update marker " + r.markerPath("bad") + ".bad, which holds the manifest's secrets (delete it)"; state.Apps["bad"].WhyNotVerified() != want {
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only set-aside update marker " + r.markerPath("bad") + ".bad, which holds the manifest's secrets (delete it)"; state.Apps["bad"].WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, state.Apps["bad"].WhyNotVerified())
 	}
 	if err := r.Remove(context.Background(), "gone"); err != nil {

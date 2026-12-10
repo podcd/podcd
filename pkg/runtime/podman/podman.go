@@ -25,6 +25,10 @@ import (
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
+// notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
+// they are, so no removal is suggested.
+const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
+
 // WaitHealthy polling, and restartWindow: a container restarted and started less than this ago is restarting,
 // not healthy (the restart count is cumulative). Variables so tests can shorten them.
 var (
@@ -207,7 +211,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 		}
 		if cur.UnitFile == "" {
-			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s (remove them: podman pod rm -f %s)", containerNames(all), app))
+			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s of pod %s"+notThisConfig, containerNames(all), app))
 		}
 		// One container stands for the workload in the reporting fields.
 		if c := workload(all); len(c) > 0 {

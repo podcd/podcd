@@ -29,6 +29,10 @@ import (
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
+// notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
+// they are, so no removal is suggested.
+const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
+
 // How long WaitHealthy keeps asking after a change is applied.
 var (
 	waitRetries  = 15
@@ -213,7 +217,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 			for _, c := range all {
 				names = append(names, c.name)
 			}
-			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s (remove them: docker compose -p %s down)", strings.Join(names, ", "), projectName(app)))
+			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s of project %s"+notThisConfig, strings.Join(names, ", "), projectName(app)))
 		}
 		cur.UnitState, cur.SubState = unitStateOf(all)
 		if c := workload(all); len(c) > 0 {

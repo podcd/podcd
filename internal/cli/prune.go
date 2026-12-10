@@ -123,7 +123,7 @@ func printRemoveResult(w io.Writer, res reconciler.RemoveResult) {
 		fmt.Fprintln(w, "not managed by podcd, left alone: "+strings.Join(res.Skipped, ", "))
 	}
 	if len(res.Unverified) > 0 {
-		fmt.Fprintln(w, "ownership not verified, left alone: "+strings.Join(res.Unverified, ", ")+" (podcd plan says how to remove them)")
+		fmt.Fprintln(w, "ownership not verified, left alone: "+strings.Join(res.Unverified, ", ")+" (podcd plan lists what is left of each)")
 	}
 	if len(res.InUse) > 0 {
 		fmt.Fprintln(w, "networks in use, left alone: "+strings.Join(res.InUse, ", "))
