@@ -109,8 +109,21 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 		})
 	}
 
+	// A network an update moves an application off goes after that update: the old version runs on it until then.
+	updated := map[string]bool{}
+	for _, a := range plan.Actions {
+		if a.Kind == model.KindApplication && a.Type == model.ActionUpdate {
+			updated[a.App] = true
+		}
+	}
+	order := func(a model.Action) int {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && usedBy(a.App, actual, updated) {
+			return 6
+		}
+		return rank(a)
+	}
 	slices.SortStableFunc(plan.Actions, func(a, b model.Action) int {
-		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.App, b.App))
+		return cmp.Or(cmp.Compare(order(a), order(b)), cmp.Compare(a.App, b.App))
 	})
 	return plan, nil
 }

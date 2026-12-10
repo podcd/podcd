@@ -506,6 +506,11 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		}
 
 		if action.Kind == model.KindNetwork {
+			// A late delete waits on updates moving off the network; one that rolled back still runs on it.
+			if action.Type == model.ActionDelete && len(retries) > 0 {
+				e.log.Info("network kept: an update this pass rolled back", "network", action.App)
+				continue
+			}
 			if err := e.applyNetwork(ctx, action); err != nil {
 				return applied, nil, err
 			}

@@ -190,7 +190,8 @@ func TestUnmanagedNetworkUnitIsRefused(t *testing.T) {
 	}
 }
 
-// A renamed network: the old one goes, the new one comes, and the pod moves.
+// A renamed network: the new one comes, the pod moves, then the old one goes: the pod's old version runs on it until
+// its update.
 func TestFullOrderingAcrossKinds(t *testing.T) {
 	oldNet, newNet := network("old", ""), network("new", "")
 	oldApp := appOn("gone", "old")
@@ -203,7 +204,7 @@ func TestFullOrderingAcrossKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(summary(p), " ")
-	want := ":delete:gone network:delete:old network:create:new :update:api"
+	want := ":delete:gone network:create:new :update:api network:delete:old"
 	if got != want {
 		t.Fatalf("want %q\n got %q", want, got)
 	}

@@ -2,10 +2,12 @@ package reconciler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 const twoAppsOnANetwork = `apiVersion: gitops.podcd.io/v1
@@ -138,7 +140,7 @@ func TestReconcileRemovesANetworkNobodyJoinsAnyMoreAfterItsPods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := applied(res); got != "delete web, delete network backend, update api" {
+	if got := applied(res); got != "delete web, update api, delete network backend" {
 		t.Fatalf("got %q", got)
 	}
 	if strings.Join(rt.networksRemoved, ",") != "backend" {
@@ -147,6 +149,28 @@ func TestReconcileRemovesANetworkNobodyJoinsAnyMoreAfterItsPods(t *testing.T) {
 	actual, _ := rt.Inspect(context.Background())
 	if len(actual.Networks) != 0 {
 		t.Fatalf("network still there: %+v", actual.Networks)
+	}
+}
+
+// An update moving off a network that rolls back still runs on it: a retried one does not stop the pass, and the
+// network delete planned after it waits.
+func TestARolledBackUpdateKeepsTheNetworkItLeaves(t *testing.T) {
+	rt := newFakeRuntime()
+	e, repoDir := newTestEngine(t, rt, twoAppsOnANetwork)
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repoDir, oneApp) // api stays, off any network; web goes
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e.cfg.RetryLimit = 0
+	if _, err := e.Reconcile(context.Background(), Options{}); err == nil {
+		t.Fatal("want the rollback reported")
+	}
+	if _, err := e.Reconcile(context.Background(), Options{Manual: true}); err == nil || rt.tried != 4 {
+		t.Fatalf("want api tried again and its rollback reported: tried %d, %v", rt.tried, err)
+	}
+	if len(rt.networksRemoved) != 0 {
+		t.Fatalf("backend removed under api's previous version: %v", rt.networksRemoved)
 	}
 }
 
