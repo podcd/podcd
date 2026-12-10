@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/podcd/podcd/pkg/config"
@@ -47,11 +48,21 @@ type Engine struct {
 	stores *storeCache
 }
 
-// Close ends the secret store logins the engine holds. Call it once the engine is no longer used.
+// Close ends the Vault logins the engine holds, its SecretStores' and agent.yaml's own, together and within
+// revokeTimeout. Call it once the engine is no longer used.
 func (e *Engine) Close() {
+	var wg sync.WaitGroup
 	if e.stores != nil {
-		e.stores.close()
+		wg.Go(e.stores.close)
 	}
+	if e.source != nil && e.source.Secrets != nil {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+			defer cancel()
+			_ = e.source.Secrets.Revoke(ctx) // best effort: a token left behind expires with its TTL
+		})
+	}
+	wg.Wait()
 }
 
 // NewEngine builds an engine from the agent configuration.

@@ -46,6 +46,17 @@ func Default(secretsDir, envFile string) *Resolver {
 	return NewResolver(EnvProvider{File: envFile}, FileProvider{Root: secretsDir})
 }
 
+// Revoke ends the logins the resolver's providers hold, such as a Vault AppRole token.
+func (r *Resolver) Revoke(ctx context.Context) error {
+	var errs []error
+	for _, p := range r.providers {
+		if l, ok := p.(interface{ Revoke(context.Context) error }); ok {
+			errs = append(errs, l.Revoke(ctx))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Schemes lists the registered schemes, sorted.
 func (r *Resolver) Schemes() []string { return slices.Sorted(maps.Keys(r.providers)) }
 

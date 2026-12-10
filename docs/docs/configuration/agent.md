@@ -97,7 +97,8 @@ repository:
 # A Vault or OpenBao server the agent reads its own credentials from, for
 # vault: references in this file (repository.auth.token,
 # repository.auth.sshKey, registry username and password). Git cannot use
-# it: SecretStores in Git name their own server and login.
+# it: SecretStores in Git name their own server and login. The login is
+# revoked, best effort, when a podcd command or the agent ends.
 # vault:
 #   server: https://bao.example.internal:8200
 #   namespace: team-a

@@ -233,3 +233,31 @@ func TestTheAgentsVaultNamespaceIsSent(t *testing.T) {
 		t.Errorf("namespaces sent = %q; want team-a on the login and the read", seen)
 	}
 }
+
+// Closing the engine revokes the agent's own AppRole login from agent.yaml, not only the SecretStores'.
+func TestClosingTheEngineRevokesTheAgentsOwnLogin(t *testing.T) {
+	f, url := newFakeVault(t)
+	resolver, err := agentSecrets(vaultConfig(t, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Resolve(context.Background(), "vault:secret/demo/db/password"); err != nil {
+		t.Fatal(err)
+	}
+	ix := indexFrom(t, strings.ReplaceAll(vaultRepoTemplate, "SERVER", url))
+	stores := newStoreCache()
+	store, err := stores.fetcher("by-approle", ix.SecretStores["by-approle"].Spec.Provider, resolverWith(t, "VAULT_ROLE_ID=rid\nVAULT_SECRET_ID=sid\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.fetchAll(context.Background(), "secret/demo/tls"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.logins.Load(); got != 2 {
+		t.Fatalf("want the agent's and the store's login, got %d logins", got)
+	}
+	(&Engine{source: &Source{Secrets: resolver}, stores: stores}).Close()
+	if got := f.revokes.Load(); got != 2 {
+		t.Errorf("want both logins revoked, got %d", got)
+	}
+}
