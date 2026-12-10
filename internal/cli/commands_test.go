@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/reconciler"
+	"github.com/podcd/podcd/pkg/state"
 )
 
 func TestValidateCompilesTheHostFromGit(t *testing.T) {
@@ -488,5 +492,46 @@ func TestInitScaffoldsARepositoryThatValidates(t *testing.T) {
 	}
 	if out, code := run(t, "lint", dir); code != 0 {
 		t.Fatalf("the scaffold should lint clean: %s", out)
+	}
+}
+
+// status names an out-of-sync application, its attempts against the limit, and why the update failed (#64).
+func TestStatusShowsOutOfSyncAndDegraded(t *testing.T) {
+	var b strings.Builder
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, State: state.State{Applications: map[string]state.AppRecord{
+		"api": {OutOfSync: &state.OutOfSync{SpecHash: "abcdef0123456789", Attempts: 2, Error: "applying api: starting failed\nthe previous version runs again"}},
+		"web": {OutOfSync: &state.OutOfSync{SpecHash: "0123", Attempts: 1, Error: "x"}},
+		"ok":  {},
+	}}})
+	out := b.String()
+	for _, want := range []string{"out of sync\n", "api", "DEGRADED, previous version runs", "2 failed of 1+1", "abcdef012345", "applying api: starting failed (the previous version runs again)", "web", "retrying"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ok") {
+		t.Errorf("an application in sync is listed:\n%s", out)
+	}
+
+	// Nothing of a degraded application on the host: no previous version runs.
+	b.Reset()
+	printOutOfSync(&b, reconciler.Status{RetryLimit: 1, Actual: model.ActualState{Apps: map[string]model.ActualApp{}},
+		State: state.State{Applications: map[string]state.AppRecord{"api": {OutOfSync: &state.OutOfSync{SpecHash: "ab", Attempts: 2, Error: "x"}}}}})
+	if !strings.Contains(b.String(), "not on this host") || strings.Contains(b.String(), "previous version") {
+		t.Errorf("a degraded application gone from the host claims a previous version:\n%s", b.String())
+	}
+}
+
+// A degraded application shows in the plan with why; a restart of its version on disk says so too.
+func TestPlanPrintsDegradedApplications(t *testing.T) {
+	var b strings.Builder
+	printPlan(&b, reconciler.Result{Plan: model.Plan{Actions: []model.Action{
+		{Type: model.ActionNoOp, App: "api", Reason: "degraded", Degraded: "version abc failed 6 times"},
+		{Type: model.ActionRestart, App: "web", Reason: "unit is failed", Degraded: "version def failed 2 times"},
+	}}})
+	for _, want := range []string{"! degraded api - version abc failed 6 times\n", "> restart web - unit is failed\n      degraded: version def failed 2 times\n", "1 change(s)"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("plan is missing %q:\n%s", want, b.String())
+		}
 	}
 }

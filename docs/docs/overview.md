@@ -28,7 +28,7 @@ Per application of the `Host`, desired against actual:
 
 - One reconcile at a time, under a file lock: `podcd reconcile` and the agent loop never overlap.
 - Destructive actions are logged before they run. The first failure stops the run and is recorded.
-- An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running. Each retry of the same commit repeats the update, and its downtime, until it succeeds or Git changes.
+- An update stops the old version, then starts the new one: a brief downtime, since both may need the same host port. With podman, missing images are pulled before the stop, and a failed update, its start included, puts the old version back and starts it again if it was running; an agent killed midway leaves a marker beside the manifest, and the next pass does the same. A rolled-back version is tried again on the retry backoff, `retryLimit` times (default 5), each try with its downtime. Then the application is degraded: skipped without failing the pass, tried again every `degradedRetryInterval`, on a new commit, or by `podcd reconcile`. Only an update that itself rolled back counts; one put back from a marker does not. `podcd plan` (`! degraded`, JSON `degraded`), `podcd status` and the gauges below show both.
 - A failed reconcile is retried after `retryInterval`, doubling up to `maxRetryInterval`. After a success, `interval` resumes.
 - `jitter` adds a random delay to `interval`, so a fleet does not hit Git in lockstep.
 - `imagePrune` (off by default, e.g. `24h`): after a successful reconcile, remove images no container uses (`podman image prune --all`).
@@ -70,9 +70,13 @@ Agent files, under its user's home:
 | `podcd_last_success_timestamp_seconds` | start of the last successful reconcile; 0 if never, so an age alert fires on a host that never succeeded |
 | `podcd_consecutive_failures` | failed reconciles since the last success |
 | `podcd_repository_info{repository,target_revision,last_attempt_revision,last_success_revision}` | always 1; see [Revisions](#revisions) |
-| `podcd_repository_behind{repository}` | 1 if the host does not run the commit the last reconcile tried to deploy |
+| `podcd_repository_behind{repository}` | 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync |
 | `podcd_repository_offline{repository}` | 1 if the last reconcile used the commit on disk because the remote was unreachable |
 | `podcd_application_healthy{application}` | 1 if the application's last health check passed |
+| `podcd_application_out_of_sync{application,reason}` | 1 while the application does not run Git's version, per reason. `rolled_back`: its update failed, the previous version runs again |
+| `podcd_application_degraded{application}` | 1 once that version used up `retryLimit` |
+
+Degraded: retried every `degradedRetryInterval` (default `1h`; `0s`: never, like Argo CD).
 
 The port is bound once, at start. If that fails, the agent logs it and reconciles without metrics; restart the agent after freeing the port.
 
@@ -97,6 +101,7 @@ time() - podcd_last_success_timestamp_seconds > 900   # stuck, failing or gone; 
 podcd_consecutive_failures > 3
 podcd_repository_behind == 1                          # for 30m: a commit does not land
 podcd_application_healthy == 0
+podcd_application_degraded == 1                       # retries used up, the previous version runs
 podcd_repository_offline == 1                         # for longer than an outage you tolerate
 ```
 
@@ -110,7 +115,7 @@ Per repository, in `state.json` and `podcd_repository_info`:
 | `last_attempt_revision` | commit the target resolved to on the last reconcile: what podcd tried to deploy (`lastAttempt.revisions`) |
 | `last_success_revision` | commit of the last successful reconcile, applied and healthy: what the host runs (`lastSuccess.revisions`) |
 
-`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet.
+`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then names a commit that application does not run.
 
 - While the remote is unreachable, podcd compares against the commit on disk: check `podcd_repository_offline` too.
 - It reads 0 when the last reconcile failed before the commit was known, e.g. on an authentication error.

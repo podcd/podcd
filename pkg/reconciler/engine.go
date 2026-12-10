@@ -44,6 +44,8 @@ type Engine struct {
 
 	// logins maps a registry to the credentials last logged in with.
 	logins map[string]model.RegistryLogin
+	// degradedLogged maps an application to the version a degraded WARN was logged for.
+	degradedLogged map[string]string
 	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
 	stores *storeCache
 }
@@ -171,6 +173,8 @@ type Options struct {
 	Prune *bool
 	// SkipHealth skips the post-apply health wait. Used by `podcd plan`.
 	SkipHealth bool
+	// Manual is a reconcile asked for by hand (`podcd reconcile`): degraded applications are tried once more.
+	Manual bool
 }
 
 // Result is everything one reconcile learned and did.
@@ -292,7 +296,13 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
 	res.Desired = desired
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected})
+	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
+	st, err := e.store.Load()
+	if err != nil {
+		e.log.Warn("local state could not be read", "error", err)
+	}
+	clearOutOfSync(&st, desired, actual, protected, e.rend)
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})
 	if err != nil {
 		return res, err
 	}
@@ -336,7 +346,17 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
 	res.Desired = desired
 
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected})
+	clearOutOfSync(&st, desired, actual, protected, e.rend)
+	for app := range e.degradedLogged { // record gone: a later degradation is WARNed again
+		if st.Applications[app].OutOfSync == nil {
+			delete(e.degradedLogged, app)
+		}
+	}
+	degraded := e.degraded(st, actual, opts.Manual)
+	for _, app := range slices.Sorted(maps.Keys(degraded)) {
+		e.logDegraded(app, *st.Applications[app].OutOfSync)
+	}
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
@@ -353,24 +373,26 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	applied, applyErr := e.apply(ctx, plan, desired, &st)
+	applied, retried, applyErr := e.apply(ctx, plan, desired, &st)
 	res.Applied = applied
 	if applyErr != nil {
+		applyErr = errors.Join(retried, applyErr)
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
 		return res, applyErr
 	}
 
 	if !opts.SkipHealth {
-		health, unhealthy := e.checkHealth(ctx, desired, applied, &st)
+		health, unhealthy := e.checkHealth(ctx, desired, actual, applied, &st)
 		res.Health = health
 		if unhealthy != nil {
+			unhealthy = errors.Join(retried, unhealthy)
 			e.recordFailure(&st, started, offline, desired.Revisions, unhealthy)
 			return res, unhealthy
 		}
 	}
-	if resolveErr != nil {
-		e.recordFailure(&st, started, offline, desired.Revisions, resolveErr)
-		return res, resolveErr
+	if err := errors.Join(retried, resolveErr); err != nil {
+		e.recordFailure(&st, started, offline, desired.Revisions, err)
+		return res, err
 	}
 
 	res.Elapsed = time.Since(started)
@@ -468,22 +490,24 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 	return nil
 }
 
-// apply executes the plan, one action at a time, loudly.
-func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) ([]model.Action, error) {
-	var applied []model.Action
+// apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
+// once more (podcd reconcile, degradedRetryInterval): each is tried, and they alone do not stop the pass.
+func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
+	var retries []error
+	defer func() { retried = errors.Join(retries...) }()
 
 	for _, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return applied, err
+			return applied, nil, err
 		}
 
 		if action.Kind == model.KindNetwork {
 			if err := e.applyNetwork(ctx, action); err != nil {
-				return applied, err
+				return applied, nil, err
 			}
 			applied = append(applied, action)
 			continue
@@ -493,7 +517,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		case model.ActionDelete:
 			e.log.Warn("removing application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Remove(ctx, action.App); err != nil {
-				return applied, fmt.Errorf("removing %s: %w", action.App, err)
+				return applied, nil, fmt.Errorf("removing %s: %w", action.App, err)
 			}
 			st.Forget(action.App)
 
@@ -503,20 +527,110 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			for _, d := range action.Details {
 				e.log.Debug("change", "app", action.App, "detail", d)
 			}
-			if err := e.rt.Apply(ctx, *action.Application); err != nil {
-				return applied, fmt.Errorf("applying %s: %w", action.App, err)
+			retry := Degraded(st.Applications[action.App], e.cfg.RetryLimit)
+			err := e.rt.Apply(ctx, *action.Application)
+			if errors.Is(err, runtime.ErrWarning) { // applied: the note alone fails nothing
+				e.log.Warn("applied with a warning", "app", action.App, "warning", err)
+				err = nil
+			}
+			if err != nil {
+				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt.
+				if errors.Is(err, runtime.ErrRolledBack) && ctx.Err() == nil {
+					hash := action.Application.SpecHash()
+					n := st.RecordRolledBack(*action.Application, rev, err, time.Now())
+					e.log.Warn("update failed, previous version back", "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)
+					if n > e.cfg.RetryLimit {
+						e.logDegraded(action.App, *st.Applications[action.App].OutOfSync)
+					}
+					if retry {
+						retries = append(retries, fmt.Errorf("applying %s: %w", action.App, err))
+						continue
+					}
+				}
+				return applied, nil, fmt.Errorf("applying %s: %w", action.App, err)
 			}
 			st.RecordApplied(*action.Application, rev, time.Now())
 
 		case model.ActionRestart:
 			e.log.Info("restarting application", "app", action.App, "reason", action.Reason)
 			if err := e.rt.Restart(ctx, action.App); err != nil {
-				return applied, fmt.Errorf("restarting %s: %w", action.App, err)
+				return applied, nil, fmt.Errorf("restarting %s: %w", action.App, err)
 			}
 		}
 		applied = append(applied, action)
 	}
-	return applied, nil
+	return applied, nil, nil
+}
+
+// degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to
+// why, for the plan. The planner still restarts the version on disk. An update cut short is never skipped: its marker
+// puts the previous version back first.
+func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool) map[string]string {
+	out := map[string]string{}
+	for name, rec := range st.Applications {
+		interrupted := strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate)
+		if o := rec.OutOfSync; Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(o) && !interrupted {
+			next := "on a new commit"
+			if at, err := time.Parse(time.RFC3339, o.At); err == nil && e.cfg.DegradedRetryInterval > 0 {
+				next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or on a new commit"
+			}
+			out[name] = fmt.Sprintf("version %s failed %d times, previous version runs; next try %s; podcd reconcile tries it now",
+				model.ShortRev(o.SpecHash), o.Attempts, next)
+		}
+	}
+	return out
+}
+
+// degradedRetryDue reports whether degradedRetryInterval has passed since the last attempt at the version.
+func (e *Engine) degradedRetryDue(o *state.OutOfSync) bool {
+	at, err := time.Parse(time.RFC3339, o.At)
+	return e.cfg.DegradedRetryInterval > 0 && (err != nil || time.Since(at) >= e.cfg.DegradedRetryInterval)
+}
+
+// logDegraded WARNs the first time this agent finds an application degraded at a version, then DEBUGs; after a
+// restart or a lowered retryLimit too.
+func (e *Engine) logDegraded(app string, o state.OutOfSync) {
+	msg := degradedMessage(app, o.SpecHash, o.Attempts)
+	if e.degradedLogged[app] == o.SpecHash {
+		e.log.Debug(msg)
+		return
+	}
+	if e.degradedLogged == nil {
+		e.degradedLogged = map[string]string{}
+	}
+	e.degradedLogged[app] = o.SpecHash
+	e.log.Warn(msg)
+}
+
+// degradedMessage says why an application is skipped.
+func degradedMessage(app, hash string, attempts int) string {
+	return fmt.Sprintf("application %s degraded: version %s failed %d times, previous version runs; waiting for a new commit or `podcd reconcile`", app, model.ShortRev(hash), attempts)
+}
+
+// clearOutOfSync drops records whose application Git no longer wants at that version, or whose version is on disk
+// (an apply that succeeded without its record saved). A protected application (its own resolution failed) keeps its
+// record: Git may still want that version.
+func clearOutOfSync(st *state.State, desired model.DesiredState, actual model.ActualState, protected map[string]bool, rend *renderer.Renderer) {
+	want, unitHash := map[string]string{}, map[string]string{}
+	for _, a := range desired.Applications {
+		want[a.Name] = a.SpecHash()
+		if u, err := rend.Render(a); err == nil {
+			unitHash[a.Name] = model.HashBytes(u.Content)
+		}
+	}
+	for name, rec := range st.Applications {
+		o, cur := rec.OutOfSync, actual.Apps[name]
+		if o == nil {
+			continue
+		}
+		// The rendered unit, not the spec hash: a rollback of a hand-edited manifest leaves the same spec hash on disk.
+		h, rendered := unitHash[name]
+		onDisk := want[name] == o.SpecHash && rendered && cur.UnitFileHash == h
+		if !protected[name] && want[name] != o.SpecHash || onDisk {
+			rec.OutOfSync = nil
+			st.Applications[name] = rec
+		}
+	}
 }
 
 // applyNetwork executes one network action; networks have no state.json record.
@@ -540,7 +654,7 @@ func (e *Engine) applyNetwork(ctx context.Context, action model.Action) error {
 }
 
 // checkHealth probes every desired application, waiting only on the ones that just changed.
-func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, applied []model.Action, st *state.State) ([]model.Health, error) {
+func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, actual model.ActualState, applied []model.Action, st *state.State) ([]model.Health, error) {
 	changed := map[string]bool{}
 	for _, a := range applied {
 		if a.Kind == model.KindApplication {
@@ -552,6 +666,7 @@ func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, ap
 	var results []model.Health
 	var bad []string
 	for _, app := range desired.Applications {
+		app = onDisk(app, *st, actual)
 		var h model.Health
 		if changed[app.Name] && canWait {
 			h = waiter.WaitHealthy(ctx, app)
@@ -578,6 +693,15 @@ func (e *Engine) checkHealth(ctx context.Context, desired model.DesiredState, ap
 	return results, nil
 }
 
+// onDisk is the application health judges: while Git's version is out of sync, the one on disk runs, with its own
+// init containers.
+func onDisk(app model.Application, st state.State, actual model.ActualState) model.Application {
+	if st.Applications[app.Name].OutOfSync != nil {
+		app.InitContainers = planner.OnDiskInitContainers(actual.Apps[app.Name].ManifestContent)
+	}
+	return app
+}
+
 // Index fetches the repository and returns its documents, unresolved.
 func (e *Engine) Index(ctx context.Context, only ...string) (*config.Index, config.Values, map[string]string, []string, error) {
 	return e.source.LoadIndex(ctx, only...)
@@ -589,9 +713,19 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := e.store.Load()
+	if err != nil {
+		e.log.Warn("local state could not be read", "error", err)
+	}
+	var actual model.ActualState
+	if slices.ContainsFunc(desired.Applications, func(a model.Application) bool { return st.Applications[a.Name].OutOfSync != nil }) {
+		if actual, err = e.rt.Inspect(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var out []model.Health
 	for _, app := range desired.Applications {
-		h, err := e.rt.Health(ctx, app)
+		h, err := e.rt.Health(ctx, onDisk(app, st, actual))
 		if err != nil {
 			h = model.Health{App: app.Name, Status: model.HealthUnknown, Message: err.Error(), CheckedAt: time.Now().UTC()}
 		}
@@ -610,6 +744,14 @@ type Status struct {
 	State     state.State           `json:"state"`
 	Actual    model.ActualState     `json:"actual"`
 	Repo      config.RepositorySpec `json:"repository"`
+	// RetryLimit and Degraded read state.applications.*.outOfSync: degraded once attempts exceed the limit.
+	RetryLimit int      `json:"retryLimit"`
+	Degraded   []string `json:"degradedApplications,omitempty"`
+}
+
+// Degraded reports whether an application's retries for its out-of-sync version are used up.
+func Degraded(rec state.AppRecord, retryLimit int) bool {
+	return rec.OutOfSync != nil && rec.OutOfSync.Attempts > retryLimit
 }
 
 // Status reports what the agent knows without contacting Git.
@@ -620,13 +762,19 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 	}
 	available, why := e.rt.Available(ctx)
 	s := Status{
-		Identity:  e.ident,
-		Config:    e.cfg.Path,
-		Runtime:   e.rt.Name(),
-		Available: available,
-		Why:       why,
-		State:     st,
-		Repo:      e.cfg.Repository,
+		Identity:   e.ident,
+		Config:     e.cfg.Path,
+		Runtime:    e.rt.Name(),
+		Available:  available,
+		Why:        why,
+		State:      st,
+		Repo:       e.cfg.Repository,
+		RetryLimit: e.cfg.RetryLimit,
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
+		if Degraded(st.Applications[name], e.cfg.RetryLimit) {
+			s.Degraded = append(s.Degraded, name)
+		}
 	}
 	actual, err := e.rt.Inspect(ctx)
 	if err != nil {

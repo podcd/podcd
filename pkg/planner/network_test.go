@@ -160,6 +160,21 @@ func TestNetworkOfAProtectedApplicationIsKept(t *testing.T) {
 	}
 }
 
+// A network a degraded application's version on disk joins is kept: that version still runs on it.
+func TestNetworkOfADegradedApplicationIsKept(t *testing.T) {
+	n := network("backend", "")
+	cur := running(t, appOn("api", "backend"))
+	cur.ManifestContent = []byte("kind: Pod\n")
+	act := withNetworks(actual(cur), existing(t, n))
+	p, err := Build(desired(app("api", "img@sha256:b")), act, rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(summary(p), " "); got != "" {
+		t.Fatalf("want nothing removed, got %q", got)
+	}
+}
+
 func TestUnmanagedNetworkUnitIsRefused(t *testing.T) {
 	d := desired(appOn("api", "backend"))
 	d.Networks = []model.Network{network("backend", "")}
@@ -191,5 +206,91 @@ func TestFullOrderingAcrossKinds(t *testing.T) {
 	want := ":delete:gone network:delete:old network:create:new :update:api"
 	if got != want {
 		t.Fatalf("want %q\n got %q", want, got)
+	}
+}
+
+// A degraded application keeps the version on disk: no update to Git's version, but a restart when the one on disk
+// goes down, judged by its own init containers and networks (#64).
+func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
+	old := appOn("api", "backend")
+	manifest := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: api\nspec:\n  initContainers:\n    - name: setup\n      image: img@sha256:a\n  containers:\n    - name: api\n      image: img@sha256:a\n"
+	old.SetManifest([]byte(manifest))
+	bad := app("api", "img@sha256:b") // no init container, no network
+	net := network("backend", "10.90.0.0/24")
+	cases := []struct {
+		name     string
+		change   func(*model.ActualApp)
+		newNet   string
+		degraded bool
+		want     string
+	}{
+		{"not degraded", func(*model.ActualApp) {}, "", false, ":update:api"},
+		{"running", func(*model.ActualApp) {}, "", true, ""},
+		{"its init container exited", func(c *model.ActualApp) {
+			c.Containers = []model.ContainerStatus{{Name: "api-setup", State: "exited"}, {Name: "api-api", State: "running"}}
+		}, "", true, ""},
+		{"unit failed", func(c *model.ActualApp) { c.UnitState = model.UnitFailed }, "", true, ":restart:api"},
+		// systemd restarts it already: reported, not restarted (a restart resets its count).
+		{"its unit crash-loops", func(c *model.ActualApp) { c.UnitState, c.UnitRestarts = model.UnitRestarting, 3 }, "", true, ""},
+		{"container died", func(c *model.ActualApp) {
+			c.Containers = []model.ContainerStatus{{Name: "api-api", State: "exited"}}
+		}, "", true, ":restart:api"},
+		{"its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", true, "network:update:backend :restart:api"},
+	}
+	for _, c := range cases {
+		cur := running(t, old)
+		cur.ManifestContent = []byte(manifest)
+		c.change(&cur)
+		d := desired(bad)
+		s := withNetworks(actual(cur), existing(t, net))
+		if c.newNet != "" {
+			d.Networks = []model.Network{network("backend", c.newNet)}
+		} else {
+			d.Networks = []model.Network{net}
+		}
+		p, err := Build(d, s, rend(), Options{Prune: true, Degraded: map[string]string{"api": map[bool]string{true: "used up"}[c.degraded]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(summary(p), " "); got != c.want {
+			t.Errorf("%s: plan %q, want %q", c.name, got, c.want)
+		}
+		for _, a := range p.Actions {
+			if a.Kind == "" && c.degraded && a.Degraded != "used up" {
+				t.Errorf("%s: action %+v does not say it is degraded", c.name, a)
+			}
+		}
+	}
+
+	// Gone from the host: no previous version to protect, Git's version is created and not called degraded.
+	p, err := Build(desired(bad), actual(), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil || p.Actions[0].Type != model.ActionCreate || p.Actions[0].Degraded != "" {
+		t.Errorf("a degraded application gone from the host: %+v, %v", p.Actions, err)
+	}
+	// In sync with Git: not degraded, whatever the record says.
+	p, err = Build(desired(bad), actual(running(t, bad)), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+	if err != nil || p.Actions[0].Degraded != "" || p.Actions[0].Reason != "up to date" {
+		t.Errorf("an application in sync: %+v, %v", p.Actions, err)
+	}
+}
+
+// A degraded application whose unit or manifest is gone has no version on disk to restart: Git's is applied.
+func TestADegradedApplicationWithoutItsFilesIsUpdated(t *testing.T) {
+	gone := map[string]func(*model.ActualApp){
+		"unit": func(c *model.ActualApp) {
+			c.UnitFile, c.UnitFileHash, c.UnitContent, c.UnitState = "", "", nil, model.UnitMissing
+		},
+		"manifest": func(c *model.ActualApp) {
+			c.UnitFileHash, c.ManifestContent, c.UnitState = "manifest-drift:"+c.UnitFileHash, nil, model.UnitFailed
+		},
+	}
+	for name, change := range gone {
+		cur := running(t, app("api", "img@sha256:a"))
+		cur.ManifestContent = []byte("kind: Pod\n")
+		change(&cur)
+		p, err := Build(desired(app("api", "img@sha256:b")), actual(cur), rend(), Options{Prune: true, Degraded: map[string]string{"api": "used up"}})
+		if err != nil || p.Actions[0].Type != model.ActionUpdate || p.Actions[0].Degraded != "" {
+			t.Errorf("%s gone: %+v, %v; want Git's version applied, not called degraded", name, p.Actions, err)
+		}
 	}
 }

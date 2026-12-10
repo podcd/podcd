@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -98,5 +99,43 @@ func TestHealthIsRecorded(t *testing.T) {
 	st.RecordHealth(model.Health{App: "api", Status: model.HealthHealthy, Message: "GET /health: 200", CheckedAt: time.Now()})
 	if st.Applications["api"].Health != "healthy" {
 		t.Fatalf("health was not recorded: %+v", st.Applications["api"])
+	}
+}
+
+// Rolled-back updates count per desired version; a success clears the record (#64).
+func TestRolledBackAttemptsCountPerVersion(t *testing.T) {
+	var s State
+	a := model.Application{Name: "api", Image: "a"}
+	b := model.Application{Name: "api", Image: "b"}
+	cause := errors.New("failed")
+	for i, step := range []struct {
+		app  model.Application
+		want int
+	}{{a, 1}, {a, 2}, {b, 1}} {
+		if got := s.RecordRolledBack(step.app, "rev", cause, time.Now()); got != step.want {
+			t.Errorf("step %d: %d attempts, want %d", i, got, step.want)
+		}
+	}
+	if r := s.Applications["api"].OutOfSync.Reason; r != ReasonRolledBack {
+		t.Errorf("reason %q, want %q", r, ReasonRolledBack)
+	}
+	s.RecordApplied(b, "rev", time.Now())
+	if s.Applications["api"].OutOfSync != nil {
+		t.Error("a successful apply left the record")
+	}
+}
+
+// A record written before reasons existed loads as rolled_back, the only reason then.
+func TestAnOutOfSyncRecordWithoutReasonLoadsAsRolledBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte(`{"applications":{"api":{"name":"api","outOfSync":{"specHash":"x","attempts":2}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewFileStore(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := s.Applications["api"].OutOfSync; o == nil || o.Reason != ReasonRolledBack || o.Attempts != 2 {
+		t.Fatalf("record %+v, want reason %q", o, ReasonRolledBack)
 	}
 }

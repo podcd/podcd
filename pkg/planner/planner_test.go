@@ -311,6 +311,15 @@ func TestPlanNeverPrintsManifestSecretValues(t *testing.T) {
 	}
 }
 
+// An update cut short has the new spec on disk; its reason must not blame a hand edit (#63).
+func TestAnInterruptedUpdateSaysSo(t *testing.T) {
+	unit := renderer.Unit{SpecHash: "h"}
+	got := updateReason(model.ActualApp{SpecHash: "h", UnitFileHash: model.InterruptedUpdate + "x"}, unit)
+	if got != "an update was cut short; the previous version goes back first" {
+		t.Errorf("reason %q", got)
+	}
+}
+
 // The update reason names what moved: a missing or edited manifest on disk,
 // or a secret value alone, is not a change in Git.
 func TestUpdateReasonNamesWhatChanged(t *testing.T) {

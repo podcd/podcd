@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/podcd/podcd/pkg/config"
+	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/state"
 )
 
@@ -18,14 +20,15 @@ func TestMetricsRenderTheState(t *testing.T) {
 	e := &Engine{store: store, log: slog.New(slog.DiscardHandler)}
 	e.ident.Host = "vm-1"
 	e.cfg.Repository = config.RepositorySpec{Name: "infra", Revision: "main"}
+	e.cfg.RetryLimit = 1
 	at := time.Unix(1700000000, 0)
 	if err := store.Save(state.State{
 		LastAttempt:  &state.Attempt{At: at.Add(time.Minute), Revisions: map[string]string{"infra": "a", "apps": "b"}, Offline: []string{"apps"}},
 		LastSuccess:  &state.Attempt{At: at, Revisions: map[string]string{"infra": "z"}},
 		FailureCount: 2,
 		Applications: map[string]state.AppRecord{
-			"web":   {Name: "web", Health: "unhealthy"},
-			"api":   {Name: "api", Health: "healthy"},
+			"web":   {Name: "web", Health: "unhealthy", OutOfSync: &state.OutOfSync{Attempts: 2}},
+			"api":   {Name: "api", Health: "healthy", OutOfSync: &state.OutOfSync{Attempts: 1}},
 			"fresh": {Name: "fresh"}, // never probed: no sample
 		},
 	}); err != nil {
@@ -51,7 +54,7 @@ podcd_consecutive_failures 2
 # HELP podcd_repository_info Always 1: the revision agent.yaml targets and the commits of the last reconcile and the last successful one.
 # TYPE podcd_repository_info gauge
 podcd_repository_info{repository="infra",target_revision="main",last_attempt_revision="a",last_success_revision="z"} 1
-# HELP podcd_repository_behind 1 if the host does not run the commit the last reconcile tried to deploy.
+# HELP podcd_repository_behind 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync.
 # TYPE podcd_repository_behind gauge
 podcd_repository_behind{repository="infra"} 1
 # HELP podcd_repository_offline 1 if the last reconcile used the commit on disk because the remote was unreachable.
@@ -62,9 +65,64 @@ podcd_repository_offline{repository="infra"} 0
 # TYPE podcd_application_healthy gauge
 podcd_application_healthy{application="api"} 1
 podcd_application_healthy{application="web"} 0
+# HELP podcd_application_out_of_sync 1 while the application does not run Git's version, for that reason: rolled_back (its update failed, the previous version runs again).
+# TYPE podcd_application_out_of_sync gauge
+podcd_application_out_of_sync{application="api",reason="rolled_back"} 1
+podcd_application_out_of_sync{application="fresh",reason="rolled_back"} 0
+podcd_application_out_of_sync{application="web",reason="rolled_back"} 1
+# HELP podcd_application_degraded 1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.
+# TYPE podcd_application_degraded gauge
+podcd_application_degraded{application="api"} 0
+podcd_application_degraded{application="fresh"} 0
+podcd_application_degraded{application="web"} 1
 `
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A degraded application is skipped by a pass that succeeds; the repository stays behind until it is in sync.
+func TestMetricsStayBehindWhileAnApplicationIsOutOfSync(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	rt.onHost("api")
+	e.cfg.RetryLimit = 0
+	behind := func(want string) {
+		t.Helper()
+		var b strings.Builder
+		if err := e.WriteMetrics(&b, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		if line := `podcd_repository_behind{repository="infra"} ` + want + "\n"; !strings.Contains(b.String(), line) {
+			t.Errorf("missing %q in:\n%s", line, b.String())
+		}
+	}
+	_, _ = e.Reconcile(context.Background(), Options{})
+	reconcile(t, e) // skipped as degraded: the pass succeeds
+	behind("1")
+	rt.applyErr = nil
+	if _, err := e.Reconcile(context.Background(), Options{Manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	behind("0")
+}
+
+// Each out-of-sync reason is its own series: a record for another reason is 0 for rolled_back.
+func TestOutOfSyncIsLabelledWithItsReason(t *testing.T) {
+	store := state.NewFileStore(filepath.Join(t.TempDir(), "state.json"))
+	e := &Engine{store: store, log: slog.New(slog.DiscardHandler)}
+	if err := store.Save(state.State{Applications: map[string]state.AppRecord{
+		"api": {Name: "api", OutOfSync: &state.OutOfSync{Reason: "conflict"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := e.WriteMetrics(&b, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if line := `podcd_application_out_of_sync{application="api",reason="rolled_back"} 0` + "\n"; !strings.Contains(b.String(), line) {
+		t.Errorf("missing %q in:\n%s", line, b.String())
 	}
 }
 

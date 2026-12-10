@@ -289,6 +289,9 @@ const (
 	UnitUnknown    UnitState = "unknown"
 )
 
+// InterruptedUpdate prefixes the UnitFileHash of an application whose last update was cut short.
+const InterruptedUpdate = "interrupted-update:"
+
 // CrashLooping says a unit is in a crash loop, with systemd's restart count.
 func CrashLooping(restarts int) string {
 	if restarts == 1 {
@@ -305,7 +308,7 @@ type ActualApp struct {
 	Managed bool `json:"managed"`
 
 	UnitFile     string `json:"unitFile,omitempty"`
-	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit
+	UnitFileHash string `json:"unitFileHash,omitempty"` // sha256 of the on-disk unit; InterruptedUpdate prefixes it
 	// UnitContent and ManifestContent are read from disk to explain changes; never stored.
 	UnitContent     []byte `json:"-"`
 	ManifestContent []byte `json:"-"`
@@ -413,6 +416,8 @@ type Action struct {
 
 	// Destructive marks actions that remove something a human might miss.
 	Destructive bool `json:"destructive,omitempty"`
+	// Degraded says why Git's version of the application is not applied: its retries are used up.
+	Degraded string `json:"degraded,omitempty"`
 
 	// Application is the desired spec; empty for deletes and for networks.
 	Application *Application `json:"-"`

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +76,8 @@ func printStatus(env *environment, st reconciler.Status) {
 		w.Flush()
 	}
 
+	printOutOfSync(env.out, st)
+
 	if len(st.Actual.Networks) == 0 {
 		return
 	}
@@ -99,6 +102,35 @@ func printStatus(env *environment, st reconciler.Status) {
 	w.Flush()
 }
 
+// printOutOfSync lists applications whose update to the version in Git failed and was rolled back.
+func printOutOfSync(out io.Writer, st reconciler.Status) {
+	var w *tabwriter.Writer
+	for _, name := range slices.Sorted(maps.Keys(st.State.Applications)) {
+		rec := st.State.Applications[name]
+		o := rec.OutOfSync
+		if o == nil {
+			continue
+		}
+		if w == nil {
+			fmt.Fprintln(out, "\nout of sync")
+			w = table(out)
+		}
+		verdict := "retrying"
+		if reconciler.Degraded(rec, st.RetryLimit) {
+			verdict = "DEGRADED, previous version runs"
+		}
+		if _, ok := st.Actual.Apps[name]; !ok && st.Actual.Apps != nil {
+			verdict = "not on this host: created every pass"
+		}
+		lines := strings.Split(o.Error, "\n")
+		fmt.Fprintf(w, "  %s\t%s\t%d failed of 1+%d\t%s\t%s (%s)\n", name, verdict, o.Attempts, st.RetryLimit,
+			model.ShortRev(o.SpecHash), lines[0], lines[len(lines)-1])
+	}
+	if w != nil {
+		_ = w.Flush()
+	}
+}
+
 func printPlan(w io.Writer, res reconciler.Result) {
 	fmt.Fprintf(w, "plan for %s at %s\n", res.Desired.Host, res.Desired.RevisionString())
 	for _, r := range res.Offline {
@@ -110,7 +142,14 @@ func printPlan(w io.Writer, res reconciler.Result) {
 		}
 	}
 	changes := res.Plan.Changes()
-	if len(changes) == 0 {
+	degraded := 0
+	for _, a := range res.Plan.Actions {
+		if a.Type == model.ActionNoOp && a.Degraded != "" {
+			degraded++
+			fmt.Fprintf(w, "  ! degraded %s - %s\n", a.App, a.Degraded)
+		}
+	}
+	if len(changes) == 0 && degraded == 0 {
 		fmt.Fprintf(w, "  no changes (%d application(s) and %d network(s) already match Git)\n", len(res.Desired.Applications), len(res.Desired.Networks))
 		return
 	}
@@ -120,6 +159,9 @@ func printPlan(w io.Writer, res reconciler.Result) {
 			destructive = "  [destructive]"
 		}
 		fmt.Fprintf(w, "  %s %s - %s%s\n", actionSymbol(a.Type), a.Subject(), a.Reason, destructive)
+		if a.Degraded != "" {
+			fmt.Fprintf(w, "      degraded: %s\n", a.Degraded)
+		}
 		for _, d := range a.Details {
 			fmt.Fprintf(w, "      %s\n", d)
 		}
