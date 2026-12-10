@@ -181,9 +181,6 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		case !cur.Managed:
 			return nil, fmt.Errorf("network %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", net.Name, cur.UnitFile)
-		case cur.UnitFile == "":
-			// Labelled as ours, unit gone: write it again.
-			act(model.ActionCreate, "unit file is missing")
 		case cur.UnitFileHash != model.HashBytes(unit.Content):
 			recreated[net.Name] = true
 			act(model.ActionUpdate, "configuration in Git changed; the network is recreated and every application on it restarted",

@@ -140,8 +140,8 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 	if want := "ownership not verified: no podcd unit file names it, only containers job-run (remove them: docker compose -p podcd-job down)"; job.WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, job.WhyNotVerified())
 	}
-	if n := st.Networks["backend"]; !n.Managed || !n.Exists || n.UnitFile != "" {
-		t.Fatalf("a labelled network without a record is still ours: %+v", n)
+	if n, ok := st.Networks["backend"]; ok {
+		t.Fatalf("a labelled network without a record here is not this config's: %+v", n)
 	}
 	if _, ok := st.Networks["bridge"]; ok {
 		t.Fatal("docker's own network is not ours")
@@ -1065,5 +1065,25 @@ func TestAFailedRecreateKeepsTheOldNetworkRecord(t *testing.T) {
 				t.Fatalf("want the old record back, got\n%s", content)
 			}
 		})
+	}
+}
+
+// A network that cannot be removed keeps its record: it stays podcd's, and the next removal tries again.
+func TestRemoveNetworkKeepsTheRecordWhileTheNetworkIsNotGone(t *testing.T) {
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		switch strings.Join(args[:min(2, len(args))], " ") {
+		case "network ls":
+			return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+		case "network rm":
+			return "", errors.New("Error response from daemon: network backend has active endpoints")
+		}
+		return "", nil
+	})
+	writeNetworkRecord(t, r, "backend")
+	if err := r.RemoveNetwork(context.Background(), "backend"); err == nil {
+		t.Fatal("want the removal to fail")
+	}
+	if _, err := os.Stat(filepath.Join(r.unitDir, renderer.NetworkFileName("backend"))); err != nil {
+		t.Fatalf("want the record kept: %v", err)
 	}
 }

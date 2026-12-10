@@ -232,17 +232,13 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	if err != nil {
 		return state, err
 	}
-	for name, ours := range existing {
-		cur, ok := state.Networks[name]
-		if !ok {
-			if !ours {
-				continue
-			}
-			cur = model.ActualNetwork{Name: name, Managed: true, UnitState: model.UnitMissing}
+	// A network without a record here is not this config's, whatever its labels say.
+	for name := range existing {
+		if cur, ok := state.Networks[name]; ok {
+			cur.Exists = true
+			cur.UnitState = model.UnitActive
+			state.Networks[name] = cur
 		}
-		cur.Exists = true
-		cur.UnitState = model.UnitActive
-		state.Networks[name] = cur
 	}
 	r.readSubnets(ctx, state)
 	return state, r.readAttached(ctx, state)
@@ -1056,24 +1052,24 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 	return nil
 }
 
-// RemoveNetwork deletes a network's record, and the network if podcd created
-// it (an adopted one is left alone), stopping podcd's containers on it, never forcing.
+// RemoveNetwork removes a network if podcd created it (an adopted one is left alone), stopping podcd's containers
+// on it, never forcing, and deletes its record. The record stays until the network is gone: a removal that fails is
+// tried again.
 func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
-	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
-		return fmt.Errorf("removing unit for network %s: %w", network, err)
-	}
 	existing, err := r.listNetworks(ctx)
 	if err != nil {
 		return err
 	}
-	if !existing[network] {
-		return nil
+	if existing[network] {
+		if err := r.stopOn(ctx, network); err != nil {
+			return err
+		}
+		if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
+			return fmt.Errorf("removing network %s: %w", network, err)
+		}
 	}
-	if err := r.stopOn(ctx, network); err != nil {
-		return err
-	}
-	if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
-		return fmt.Errorf("removing network %s: %w", network, err)
+	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
+		return fmt.Errorf("removing unit for network %s: %w", network, err)
 	}
 	return nil
 }

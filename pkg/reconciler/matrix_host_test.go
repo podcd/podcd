@@ -278,12 +278,12 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 	}
 	runtime.CheckOwnership(st)
 	for name, n := range h.nets {
-		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitMissing, Exists: n.exists}
-		if n.unit != nil {
-			cur.UnitFile, cur.UnitFileHash, cur.UnitContent = "/units/"+renderer.NetworkFileName(name), model.HashBytes(n.unit), n.unit
-			cur.SpecHash = renderer.ParseMarkers(n.unit).SpecHash
-			cur.UnitState = model.UnitInactive
+		if n.unit == nil {
+			continue // no unit: not podcd's, whatever its labels say
 		}
+		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitInactive, Exists: n.exists}
+		cur.UnitFile, cur.UnitFileHash, cur.UnitContent = "/units/"+renderer.NetworkFileName(name), model.HashBytes(n.unit), n.unit
+		cur.SpecHash = renderer.ParseMarkers(n.unit).SpecHash
 		if n.exists {
 			cur.UnitState, cur.Subnets = model.UnitActive, []string{n.subnet}
 		}
@@ -609,8 +609,7 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 		}
 		h.violations = append(h.violations, fmt.Sprintf("inv4: removing network %s stopped %s's running version, which uses it", name, app))
 	}
-	n.unit = nil
-	if users := h.runningOn(name); len(users) > 0 && n.exists {
+	if users := h.runningOn(name); len(users) > 0 && n.exists { // the unit stays until the network is gone
 		if h.docker {
 			return fmt.Errorf("removing network %s: Error response from daemon: error while removing network: network %s has active endpoints", name, name)
 		}

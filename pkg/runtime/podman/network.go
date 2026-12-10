@@ -19,10 +19,11 @@ import (
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
-// labelNetwork marks podcd networks, so one without a unit is still recognised.
+// labelNetwork marks the networks podcd created: the ones it removes with their unit. An adopted one is left.
 const labelNetwork = "io.podcd.network"
 
-// inspectNetworks fills state.Networks from units on disk and labelled podman networks.
+// inspectNetworks fills state.Networks from the units on disk, and what podman has of them. A network without a unit
+// here is not this config's, whatever its labels say: labels name no podcd instance.
 func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState) error {
 	state.Networks = map[string]model.ActualNetwork{}
 
@@ -68,17 +69,11 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 	if err != nil {
 		return err
 	}
-	for name, ours := range existing {
-		cur, ok := state.Networks[name]
-		if !ok {
-			if !ours {
-				continue // somebody else's network, or podman's own
-			}
-			// Labelled as ours but its unit is gone: still ours to remove.
-			cur = model.ActualNetwork{Name: name, Managed: true, UnitName: renderer.NetworkServiceName(name), UnitState: model.UnitMissing}
+	for name := range existing {
+		if cur, ok := state.Networks[name]; ok {
+			cur.Exists, cur.Subnets = true, subnets[name]
+			state.Networks[name] = cur
 		}
-		cur.Exists, cur.Subnets = true, subnets[name]
-		state.Networks[name] = cur
 	}
 	if err := r.readAttached(ctx, state); err != nil {
 		return err
@@ -217,30 +212,26 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 	return nil
 }
 
-// RemoveNetwork stops and deletes the unit, and removes the network if podcd
-// created it (an adopted one is left alone), never forcing.
+// RemoveNetwork stops the unit, removes the network if podcd created it (an adopted one is left alone), never
+// forcing, and deletes the unit. The unit stays until the network is gone: a removal that fails is tried again.
 func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
 	service := renderer.NetworkServiceName(network)
 	if _, err := r.systemctlRun(ctx, "stop", service); err != nil && !unitUnknown(err) {
 		return fmt.Errorf("stopping %s: %w", service, err)
 	}
-	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
-		return fmt.Errorf("removing unit for network %s: %w", network, err)
-	}
-	if err := r.daemonReload(ctx); err != nil {
-		return err
-	}
 	existing, _, err := r.listNetworks(ctx)
 	if err != nil {
 		return err
 	}
-	if !existing[network] {
-		return nil
+	if existing[network] {
+		if _, err := r.podmanRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
+			return fmt.Errorf("removing network %s: %w", network, err)
+		}
 	}
-	if _, err := r.podmanRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
-		return fmt.Errorf("removing network %s: %w", network, err)
+	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
+		return fmt.Errorf("removing unit for network %s: %w", network, err)
 	}
-	return nil
+	return r.daemonReload(ctx)
 }
 
 // unitUnknown reports a systemctl error that means "no such unit": already
