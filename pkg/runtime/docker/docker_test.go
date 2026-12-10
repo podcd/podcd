@@ -17,6 +17,7 @@ import (
 	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 type call struct {
@@ -257,6 +258,10 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 			err = r.Apply(context.Background(), next)
 			if err == nil || !strings.Contains(err.Error(), "new broken") || !strings.HasSuffix(err.Error(), tc.wantText) {
 				t.Fatalf("want the new version's error, then %q; got %v", tc.wantText, err)
+			}
+			// The engine counts only a rollback that brought the old version back.
+			if errors.Is(err, runtime.ErrRolledBack) != (tc.name == "old version comes back") {
+				t.Fatalf("errors.Is(err, runtime.ErrRolledBack) = %v: %v", errors.Is(err, runtime.ErrRolledBack), err)
 			}
 			fileIs(t, u.Path, u.Content)
 			fileIs(t, u.ManifestPath, u.Manifest)

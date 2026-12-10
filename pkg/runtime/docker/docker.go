@@ -26,6 +26,7 @@ import (
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // How long WaitHealthy keeps asking after a change is applied.
@@ -414,7 +415,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit); restoreErr != nil {
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
 			} else {
-				err = fmt.Errorf("%w\nthe previous version runs again", err)
+				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again", err)}
 			}
 		}()
 	}
@@ -423,6 +424,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	}
 	return r.up(ctx, app.Name, data, files)
 }
+
+// rolledBack is an apply's error once the previous version runs again.
+type rolledBack struct{ error }
+
+func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
+func (e rolledBack) Unwrap() error        { return e.error }
 
 // restore puts back the record and manifest an apply replaced, plays the old manifest and requires its
 // containers running r.settle later. It plays nothing when a file could not be put back: the pair on disk
