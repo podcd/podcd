@@ -618,7 +618,7 @@ func TestLintPassesWithAWarning(t *testing.T) {
 			"\n      ports:\n        - containerPort: 80\n          hostPort: 8080\n          hostIP: \"" + ip + "\"\n---\n"
 	}
 	repo := pod("v4", "0.0.0.0") + pod("v6", "::1") + "apiVersion: gitops.podcd.io/v1\nkind: Host\nmetadata: {name: vm-1}\nspec: {applications: [v4, v6]}\n"
-	if err := os.WriteFile(filepath.Join(dir, "apps.yaml"), []byte(repo), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "apps.yaml"), []byte(repo), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := run(t, "lint", dir); code != 0 || !strings.Contains(out, "host vm-1: warning: ") || !strings.Contains(out, "rootless podman") {
