@@ -299,7 +299,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Debug("local state could not be read", "error", err)
+		e.log.Warn("local state could not be read", "error", err)
 	}
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})

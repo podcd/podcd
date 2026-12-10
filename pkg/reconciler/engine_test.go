@@ -1093,3 +1093,20 @@ func TestHealthIsCheckedAfterARetriedRollback(t *testing.T) {
 		t.Fatalf("health %+v, %v; want both checked and the rollbacks and web reported", res.Health, err)
 	}
 }
+
+// podcd plan WARNs when state.json cannot be read, as a pass does: the degraded set it shows comes from there.
+func TestPlanWarnsWhenStateCannotBeRead(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, oneApp)
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := os.WriteFile(e.cfg.StatePath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Plan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN msg=\"local state could not be read\"") {
+		t.Fatalf("no WARN:\n%s", logs.String())
+	}
+}
