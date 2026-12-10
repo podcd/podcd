@@ -34,11 +34,11 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again",
+	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; a refused app keeps it and its subnet",
 		func(c mxCell) bool {
 			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted"))
 		},
-		`ran before the pass and is down after it \(remove network front\)|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
+		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"unit file gone, containers running: a network they use is removed or recreated first and fails every pass",
 		func(c mxCell) bool { return c.host == "unit-gone" && c.net != "none" && c.net != "add" },
 		`is being used|active endpoints|stopped api.s running version|ran before the pass and is down after it \(apply network front\)`},
@@ -59,11 +59,6 @@ var mxKnown = []mxKnownBug{
 		func(c mxCell) bool { return c.rt == "docker" && (c.host == "crash-loop" || c.out == "exits") }, `repeats \[restart api\]`},
 	{"podman: a crash-looping unit caught deactivating between attempts is restarted every pass",
 		func(c mxCell) bool { return c.host == "crash-loop-deactivating" }, `repeats \[restart api\]`},
-	{"an interrupted update's old version uses a network Git dropped: the network goes first, the marker's version cannot start",
-		func(c mxCell) bool {
-			return c.host == "interrupted-late" && c.net != "none" && c.net != "add" && c.net != "subnet"
-		},
-		`cannot start again|not found|interrupted update never put|ran before|ran \S+ before`},
 	{"an unmanaged unit file for one declared app or network fails the whole plan: no other app updates",
 		func(c mxCell) bool { return c.host == "foreign" || c.host == "foreign-net" }, `not managed by podcd`},
 	{"an interrupted update of a refused (conflicting) app never puts its previous version back",

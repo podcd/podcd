@@ -205,7 +205,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			}
 		}
 		if a.marker != nil && !h.docker {
-			cur.UnitFileHash = model.InterruptedUpdate + cur.UnitFileHash
+			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
 		}
 		if c := a.ctr; c != nil && !a.foreign { // a foreign app's containers carry no podcd label
 			state := c.state

@@ -313,6 +313,8 @@ type ActualApp struct {
 	UnitContent     []byte `json:"-"`
 	ManifestContent []byte `json:"-"`
 	SpecHash        string `json:"specHash,omitempty"` // marker written by the renderer
+	// PreviousUnit is the unit an interrupted update puts back first; nil without one.
+	PreviousUnit []byte `json:"-"`
 
 	UnitName  string    `json:"unitName,omitempty"`
 	UnitState UnitState `json:"unitState,omitempty"`

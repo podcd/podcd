@@ -238,11 +238,13 @@ func onDiskSubnet(unit []byte) string {
 	return ""
 }
 
-// usedBy reports whether the on-disk unit of one of these applications names this network.
+// usedBy reports whether the on-disk unit of one of these applications, or the one an interrupted update of it
+// puts back, names this network.
 func usedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
 	ref := "Network=" + renderer.NetworkFileName(network)
 	for app := range apps {
-		for _, line := range strings.Split(string(actual.Apps[app].UnitContent), "\n") {
+		cur := actual.Apps[app]
+		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
 			if strings.TrimSpace(line) == ref {
 				return true
 			}
