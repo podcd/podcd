@@ -13,12 +13,12 @@ import (
 // An application Git dropped while pruning is off: its interrupted update is put back once, then podcd leaves it
 // alone, with or without state.json, its unit file or its labels. A later subnet change of its network is held: the
 // network, and cache on it, wait with a reason in the pass error, the plan and the status, and the repository stays
-// behind.
+// behind. Nothing on the network is stopped.
 func TestADroppedAppIsLeftAlone(t *testing.T) {
 	fx := newMxFixture(t)
-	held := `network "front" must be recreated, but refused or foreign application api uses it; waiting until it leaves`
 	for _, variant := range []string{"as-is", "state-gone", "labels-gone", "unit-gone", "unit-and-labels-gone"} {
 		t.Run(variant, func(t *testing.T) {
+			held := `network "front" is held: it must be recreated, but refused or foreign application api uses it; waiting until it leaves`
 			c := mxCell{rt: "podman", op: "reconcile", net: "none", host: "interrupted", git: "delete-keep", out: "ok", limit: 1}
 			h := newMxHost(false)
 			r := &mxRun{c: c, h: h, retriedAt: map[string]time.Duration{}}
@@ -58,20 +58,12 @@ func TestADroppedAppIsLeftAlone(t *testing.T) {
 				r.pass("reconcile")
 			}
 			use("subnet") // Git changes front's subnet; api still runs on front
-			r.pass("reconcile")
-			first := r.lastErr
-			for range 2 {
+			for range 3 {
 				r.pass("reconcile")
 			}
 
-			if variant == "unit-and-labels-gone" {
-				// Invisible to podcd: the host refuses the recreate while api's container is on front, and api runs on.
-				// cache, podcd's own, is stopped with the network service until the next pass restarts it.
-				apiViolations := slices.DeleteFunc(slices.Clone(r.violations), func(v string) bool { return !strings.Contains(v, "api") })
-				if api.ctr == nil || api.ctr.state != "running" || len(apiViolations) > 0 || !strings.Contains(first, "network front is being used by api") {
-					t.Errorf("want api running, never touched, the recreate refused: %v, %s", apiViolations, first)
-				}
-				return
+			if variant == "unit-and-labels-gone" { // a container like any other: seen on front, held for it
+				held = `network "front" is held: it must be recreated, but container "api" is attached and podcd does not manage it; remove it from the network to continue`
 			}
 			if api.ctr == nil || api.ctr.state != "running" || len(r.violations) > 0 {
 				t.Fatalf("want api running, never touched: %v\n%s", r.violations, strings.Join(r.log, "\n"))

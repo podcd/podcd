@@ -89,14 +89,15 @@ func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, 
 		wantedNet[n.Name] = true
 	}
 	// Prune updates nothing: a network an application staying on the host joins stays too. So does one a foreign
-	// application or a conflicting one, whose removal is refused, joins: as in a reconcile, they are its users.
+	// application or a conflicting one, whose removal is refused, joins, and one a container that is not podcd's is
+	// attached to: as in a reconcile, they are its users.
 	for name, a := range actual.Apps {
 		if !slices.Contains(apps, name) || a.Conflict != "" {
 			staying[name] = true
 		}
 	}
 	for _, n := range managedNetworkNames(actual) {
-		if !wantedNet[n] && !planner.UsedBy(n, actual, staying) {
+		if !wantedNet[n] && !planner.UsedBy(n, actual, staying) && len(actual.Networks[n].Attached) == 0 {
 			networks = append(networks, n)
 		}
 	}

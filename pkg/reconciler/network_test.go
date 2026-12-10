@@ -300,7 +300,7 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 	policy := &config.ProvisioningError{Applications: map[string]error{"api": errors.New("refused by the pod policy")}}
 	_, err = refuseConflicts(&desired, actual, rend, true, map[string]bool{"api": true}, policy)
 	if len(desired.Networks) != 0 || !errors.As(err, new(*config.ProvisioningError)) ||
-		!strings.Contains(fmt.Sprint(err), `network "front" must be recreated, but refused or foreign application legacy uses it; waiting until it leaves`) {
+		!strings.Contains(fmt.Sprint(err), `network "front" is held: it must be recreated, but refused or foreign application legacy uses it; waiting until it leaves`) {
 		t.Errorf("want front held with its reason, api still refused; got networks %v, error %v", desired.Networks, err)
 	}
 }

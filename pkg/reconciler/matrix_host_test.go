@@ -36,6 +36,7 @@ type mxHost struct {
 	calls      []string        // this pass's runtime calls, for the pass log
 	probed     []string        // this pass's health probes
 	applies    []mxApplyRec    // this pass's applies
+	netStops   []mxStop        // this pass's stops by a network operation: nothing planned them for the app itself
 	violations []string        // what the host saw that breaks an invariant
 }
 
@@ -71,6 +72,12 @@ type mxNet struct {
 	subnet  string // the network's, once created
 	exists  bool
 	gen     int
+}
+
+// mxStop is an app a network operation stopped, and the networks it was on.
+type mxStop struct {
+	app, op string
+	nets    []string
 }
 
 type mxApplyRec struct {
@@ -269,6 +276,14 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 		}
 		if n.exists {
 			cur.UnitState, cur.Subnets = model.UnitActive, []string{n.subnet}
+		}
+		// As ps --all tells: every container on the network but those of an application whose ownership is established.
+		for _, app := range slices.Sorted(maps.Keys(h.apps)) {
+			if c := h.apps[app].ctr; c != nil && !st.Apps[app].Managed {
+				if _, on := c.nets[name]; on {
+					cur.Attached = append(cur.Attached, app)
+				}
+			}
 		}
 		st.Networks[name] = cur
 	}
@@ -480,6 +495,7 @@ func (h *mxHost) stopDependents(net string) []string {
 			if a.unowned() {
 				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
 			}
+			h.netStops = append(h.netStops, mxStop{name, h.calls[len(h.calls)-1], slices.Sorted(maps.Keys(a.ctr.nets))})
 			h.stop(name)
 			stopped = append(stopped, name)
 		}
@@ -495,6 +511,7 @@ func (h *mxHost) stopLabelled(net string) []string {
 			if a.unowned() {
 				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
 			}
+			h.netStops = append(h.netStops, mxStop{name, h.calls[len(h.calls)-1], slices.Sorted(maps.Keys(a.ctr.nets))})
 			a.ctr.state = "exited"
 			stopped = append(stopped, name)
 		}

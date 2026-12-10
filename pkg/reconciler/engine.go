@@ -240,11 +240,12 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 
 // refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
-// pruned. A network Git changes, so that it would be recreated, is left as it is while a refused or foreign
-// application uses it, and every application of Git on it is refused too, until that one leaves: a recreate would stop
-// it. So is a network of Git that needs the subnet of a network such an application keeps. A foreign application is
-// protected: no network it uses is removed. An application Git dropped while pruning is off counts as foreign once
-// any interrupted update of it is put back.
+// pruned. A network is held, left as it is, while something podcd may not stop is on it: a refused or foreign
+// application, or a container that is not podcd's. Held: a network Git changes, so that it would be recreated, with
+// every application of Git on it refused too; a network of Git that needs the subnet of a network such a user keeps;
+// and, when pruning, a network Git dropped that such a container is attached to. A foreign application is protected:
+// no network it uses is removed. An application Git dropped while pruning is off counts as foreign once any
+// interrupted update of it is put back.
 func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, prune bool, protected map[string]bool, err error) (map[string]bool, error) {
 	inGit := map[string]bool{}
 	for _, app := range desired.Applications {
@@ -272,51 +273,63 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
-	// The refused and foreign applications on the host that use a network.
+	// What podcd may not stop on a network, each with its next step: the refused and foreign applications that use it,
+	// and the containers on it that are not podcd's.
 	users := func(network string) string {
-		var names []string
+		var names, why []string
 		for _, name := range actual.Names() {
 			if (refused[name] != nil || foreign(name)) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
 				names = append(names, name)
 			}
 		}
-		return strings.Join(names, ", ")
+		if len(names) > 0 {
+			why = append(why, fmt.Sprintf("refused or foreign application %s uses it; waiting until it leaves", strings.Join(names, ", ")))
+		}
+		if c := actual.Networks[network].Attached; len(c) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(c, `", "`)))
+		}
+		return strings.Join(why, "; ")
 	}
 	wanted := map[string]bool{}
 	for _, n := range desired.Networks {
 		wanted[n.Name] = true
 	}
-	held := map[string]error{} // why a network Git changes is left as it is
+	held := map[string]error{} // why a network is left as it is
+	hold := func(network, why string) { held[network] = fmt.Errorf("network %q is held: %s", network, why) }
 	for changed := true; changed; {
 		changed = false
 		for _, n := range desired.Networks {
 			cur := actual.Networks[n.Name]
 			u, rerr := rend.RenderNetwork(n)
-			var why string
 			switch {
 			case held[n.Name] != nil:
 				continue
 			case cur.UnitFile != "" && rerr == nil && (cur.UnitFileHash != model.HashBytes(u.Content) || planner.SubnetDiffers(cur, n)) && users(n.Name) != "":
-				why = fmt.Sprintf("network %q must be recreated, but refused or foreign application %s uses it", n.Name, users(n.Name))
+				hold(n.Name, "it must be recreated, but "+users(n.Name))
 			default:
-				// A network Git dropped stays while a refused or foreign application uses it, and keeps its subnet.
+				// A network Git dropped stays while such a user is on it, and keeps its subnet.
 				for _, m := range actual.NetworkNames() {
 					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && users(m) != "" {
-						why = fmt.Sprintf("network %q needs subnet %s, but network %q keeps it while refused or foreign application %s uses it", n.Name, n.Subnet, m, users(m))
+						hold(n.Name, fmt.Sprintf("it needs subnet %s, but network %q keeps it while %s", n.Subnet, m, users(m)))
 						break
 					}
 				}
 			}
-			if why == "" {
+			if held[n.Name] == nil {
 				continue
 			}
-			held[n.Name] = fmt.Errorf("%s; waiting until it leaves", why)
 			for _, app := range desired.Applications {
 				if slices.Contains(app.Networks, n.Name) {
 					changed = changed || refused[app.Name] == nil
 					refused[app.Name] = errors.Join(refused[app.Name], held[n.Name])
 				}
 			}
+		}
+	}
+	// A network Git dropped is not removed under a container that is not podcd's.
+	for _, m := range actual.NetworkNames() {
+		if cur := actual.Networks[m]; prune && !wanted[m] && cur.Managed && cur.Conflict == "" && len(cur.Attached) > 0 {
+			hold(m, fmt.Sprintf("Git dropped it, but container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
 		}
 	}
 	// Untouched, its marker kept: the interrupted update's previous version goes back once the conflict clears.
@@ -371,7 +384,7 @@ func adoptionConflict(a model.ActualApp) error {
 	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
 }
 
-// heldNetworks maps the networks of Git left as they are to why.
+// heldNetworks maps the networks left as they are to why.
 func heldNetworks(err error) map[string]string {
 	var failed *config.ProvisioningError
 	if !errors.As(err, &failed) {
@@ -379,7 +392,7 @@ func heldNetworks(err error) map[string]string {
 	}
 	out := map[string]string{}
 	for n, why := range failed.Networks {
-		out[n] = why.Error()
+		out[n] = strings.TrimPrefix(why.Error(), fmt.Sprintf("network %q is held: ", n))
 	}
 	return out
 }

@@ -1,0 +1,115 @@
+package reconciler
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/podcd/podcd/pkg/model"
+)
+
+// newMxRun seeds one matrix cell on a fresh fake host.
+func newMxRun(t *testing.T, fx *mxFixture, c mxCell) *mxRun {
+	t.Helper()
+	h := newMxHost(c.rt == "docker")
+	branch := mxBranch(c.net, c.git)
+	e := newMxEngine(t, fx, h, branch)
+	e.cfg.RetryLimit = c.limit
+	r := &mxRun{c: c, e: e, h: h, store: e.store.(*mxStore), desired: fx.after[branch], retriedAt: map[string]time.Duration{}}
+	h.subnets = map[string]bool{}
+	for _, n := range r.desired.Networks {
+		h.subnets[n.Subnet] = true
+	}
+	fx.seed(t, c, h, r.store)
+	return r
+}
+
+// heldInPlan reports whether the plan shows the network as held, with why.
+func heldInPlan(r *mxRun, network, why string) bool {
+	res, _ := r.e.Plan(context.Background())
+	return slices.ContainsFunc(res.Plan.Actions, func(a model.Action) bool {
+		return a.Kind == model.KindNetwork && a.App == network && a.Type == model.ActionNoOp && a.Reason == "held: "+why
+	}) && !slices.ContainsFunc(res.Plan.Actions, func(a model.Action) bool {
+		return a.Kind == model.KindNetwork && a.App == network && a.Type != model.ActionNoOp
+	})
+}
+
+// A container that is not podcd's on a network Git changes: the network is held and nothing on it is stopped, pass
+// after pass. The plan, the pass error, the status and the metrics say so. Once the container leaves, the network is
+// recreated.
+func TestANetworkUnderAContainerThatIsNotPodcdsIsHeld(t *testing.T) {
+	fx := newMxFixture(t)
+	why := `it must be recreated, but container "stray" is attached and podcd does not manage it; remove it from the network to continue`
+	held := `network "front" is held: ` + why
+	for _, rt := range mxRuntimes {
+		t.Run(rt, func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "subnet", host: "invisible-on-net", git: "none", out: "ok", limit: 1})
+			h := r.h
+			api, cache := h.apps["api"].ctr, h.apps["cache"].ctr
+			for pass := range 3 {
+				r.pass("reconcile")
+				if len(h.netStops) > 0 || strings.Contains(strings.Join(h.calls, ","), "network front") || h.apps["api"].ctr != api || h.apps["cache"].ctr != cache {
+					t.Fatalf("pass %d: want nothing on front stopped, got stops %v, calls %v", pass, h.netStops, h.calls)
+				}
+				if !strings.Contains(r.lastErr, held) || !strings.Contains(r.lastErr, `application "api": `+held) {
+					t.Fatalf("pass %d: want front held and api waiting on it, got %s", pass, r.lastErr)
+				}
+			}
+			if len(r.violations) > 0 || !r.runsGit("web") {
+				t.Fatalf("want web updated and no violation: %v\n%s", r.violations, strings.Join(r.log, "\n"))
+			}
+			if !heldInPlan(r, "front", why) {
+				t.Error("plan: want front held, with why")
+			}
+			s, _ := r.e.Status(context.Background())
+			if f := s.State.LastFailure; f == nil || !strings.Contains(f.Error, held) || !s.State.LastAttempt.At.Equal(f.At) ||
+				strings.Join(s.Actual.Networks["front"].Attached, ",") != "stray" {
+				t.Errorf("status: want the last attempt failed with the hold and the container listed, got %+v, %+v", f, s.Actual.Networks["front"])
+			}
+			var b strings.Builder
+			if err := r.e.WriteMetrics(&b, "test"); err != nil || !strings.Contains(b.String(), `podcd_repository_behind{repository="infra"} 1`) {
+				t.Errorf("metrics: want behind 1: %v", err)
+			}
+
+			delete(h.apps, "stray")
+			r.pass("reconcile")
+			if r.lastErr != "" || h.nets["front"].subnet != "10.89.5.0/24" || !r.runsGit("api") || !r.runsGit("cache") || len(r.violations) > 0 {
+				t.Fatalf("want front recreated with Git's subnet and its apps running: %s, %v\n%s", r.lastErr, r.violations, strings.Join(r.log, "\n"))
+			}
+		})
+	}
+}
+
+// A network Git dropped, with a container that is not podcd's still on it: a pruning pass holds it and says so, and
+// podcd prune leaves it out.
+func TestADroppedNetworkUnderAContainerThatIsNotPodcdsIsHeld(t *testing.T) {
+	fx := newMxFixture(t)
+	why := `Git dropped it, but container "stray" is attached and podcd does not manage it; remove it from the network to continue`
+	for _, rt := range mxRuntimes {
+		t.Run(rt, func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "delete", host: "running", git: "none", out: "ok", limit: 1})
+			h := r.h
+			h.apps["stray"] = &mxApp{foreign: true, ctr: &mxCtr{spec: "stray", state: "running", nets: map[string]int{"front": h.nets["front"].gen}, orphan: true}}
+			for pass := range 2 {
+				r.pass("reconcile")
+				if strings.Contains(strings.Join(h.calls, ","), "network front") || !strings.Contains(r.lastErr, `network "front" is held: `+why) {
+					t.Fatalf("pass %d: want front held and untouched, got calls %v, error %s", pass, h.calls, r.lastErr)
+				}
+			}
+			if !r.runsGit("api") || len(r.violations) > 0 || !heldInPlan(r, "front", why) {
+				t.Fatalf("want api moved off front, front held in the plan: %v\n%s", r.violations, strings.Join(r.log, "\n"))
+			}
+			if _, nets, _, err := r.e.PruneCandidates(context.Background()); err != nil || slices.Contains(nets, "front") {
+				t.Errorf("prune: want front left out, got %v, %v", nets, err)
+			}
+
+			delete(h.apps, "stray")
+			r.pass("reconcile")
+			if r.lastErr != "" || h.nets["front"] != nil {
+				t.Fatalf("want front removed once the container left: %s\n%s", r.lastErr, strings.Join(r.log, "\n"))
+			}
+		})
+	}
+}

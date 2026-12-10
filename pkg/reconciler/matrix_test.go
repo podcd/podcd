@@ -478,7 +478,7 @@ func (r *mxRun) pass(op string) {
 	marked := r.h.apps["api"] != nil && r.h.apps["api"].marker != nil
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r.h.cancel, r.h.calls, r.h.applies, r.h.probed = cancel, nil, nil, nil
+	r.h.cancel, r.h.calls, r.h.applies, r.h.probed, r.h.netStops = cancel, nil, nil, nil, nil
 	var err error
 	if op == "prune" {
 		var res RemoveResult
@@ -501,6 +501,7 @@ func (r *mxRun) pass(op string) {
 	}
 	r.log = append(r.log, fmt.Sprintf("pass %d %s (+%s): calls %v\n    error: %s\n    host: %s", len(r.log), op, r.clock, r.h.calls, errText, r.h.snapshot()))
 	r.checkHost()
+	r.checkHeld(errText)
 	r.checkDropped(marked)
 	r.checkExtraneous()
 	r.checkRollbacks()
@@ -519,6 +520,21 @@ func (r *mxRun) checkHost() {
 	r.h.violations = nil
 	for _, lost := range r.h.lostNetworks() {
 		r.violate("inv4: %s runs with that network gone or recreated under it", lost)
+	}
+}
+
+// inv10: a held network is left as it is: no pass stops an app on it. A network operation that fails has stopped
+// nothing: what it took down, it brings back.
+func (r *mxRun) checkHeld(errText string) {
+	for _, st := range r.h.netStops {
+		for _, n := range st.nets {
+			if strings.Contains(errText, `network "`+n+`" is held: `) {
+				r.violate("inv10: network %s is held, but %s stopped %s on it", n, st.op, st.app)
+			}
+		}
+		if strings.Contains(errText, `network "`+strings.TrimPrefix(strings.TrimPrefix(st.op, "apply network "), "remove network ")+`" stays pending`) {
+			r.violate("inv10: %s stopped %s, then failed", st.op, st.app)
+		}
 	}
 }
 
@@ -651,13 +667,11 @@ func (r *mxRun) checkEnd() {
 	if !r.settled {
 		r.violate("inv1: the host never settled: each pass still changes something")
 	}
-	if r.settled && r.lastErr != "" && len(r.lastApply) > 0 && (r.c.host != "invisible-on-net" || !strings.Contains(r.lastErr, `network "front" stays pending`)) {
+	if r.settled && r.lastErr != "" && len(r.lastApply) > 0 {
 		r.violate("inv1: no progress: every pass repeats %s and fails the same way", describeActions(r.lastApply))
 	}
 	for _, refusal := range mxHostRefusals {
-		if strings.Contains(r.lastErr, refusal) && r.c.host == "invisible-on-net" && r.c.net == "subnet" {
-			r.design = append(r.design, "inv1: a network a container podcd cannot see uses is recreated every pass: the apps of Git on it restart each time, the network stays pending")
-		} else if strings.Contains(r.lastErr, refusal) {
+		if strings.Contains(r.lastErr, refusal) {
 			r.violate("inv1: stuck on podcd's own ordering: the host refuses it (%q) on every pass", refusal)
 		}
 	}
@@ -668,6 +682,9 @@ func (r *mxRun) checkEnd() {
 	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net" || r.c.git == "delete-keep" // api dropped, unpruned: foreign
 	if strings.Contains(r.lastErr, "waiting until it leaves") && !untouchable {
 		r.violate("inv1: a network waits for a refused or foreign app, but there is none: %s", firstLine(r.lastErr))
+	}
+	if strings.Contains(r.lastErr, "is attached and podcd does not manage it") && !untouchable && r.c.host != "invisible-on-net" {
+		r.violate("inv1: a network waits for a container that is not podcd's, but there is none: %s", firstLine(r.lastErr))
 	}
 	for _, n := range r.desired.Networks {
 		if got := r.h.nets[n.Name]; (got == nil || !got.exists || got.subnet != n.Subnet) && !strings.Contains(r.lastErr, fmt.Sprintf("network %q", n.Name)) {
@@ -687,9 +704,7 @@ func (r *mxRun) checkEnd() {
 		case r.runsGit(name):
 		case recs[name].Attempts > r.c.limit:
 		case name == "api" && slices.Contains(mxRefused, r.c.host) && regexp.MustCompile(`two unit files|adoption conflict|ownership conflict|recovery conflict`).MatchString(r.lastErr):
-		case r.c.host == "invisible-on-net" && strings.Contains(r.lastErr, `application "`+name+`" waits for network "front"`) &&
-			strings.Contains(r.lastErr, `network "front" stays pending`):
-		case untouchable && regexp.MustCompile(`application "`+name+`": network "\w+" (must be recreated|needs subnet)[^\n]*waiting until it leaves`).MatchString(r.lastErr):
+		case regexp.MustCompile(`application "` + name + `": network "\w+" is held: `).MatchString(r.lastErr): // checkVisible: the plan says so too
 		case name == "api" && r.crashesAtGit(name) && recs[name].Attempts == 0:
 			r.design = append(r.design, "inv1: Git's version of api starts, then exits: applied, no rollback, no record; every pass fails unhealthy")
 		case name == "api" && r.settled && strings.Contains(r.lastErr, "injected"):
@@ -709,12 +724,11 @@ func (r *mxRun) checkVisible() {
 		r.violate("inv8: a marker in recovery conflict is gone")
 	}
 	res, _ := r.e.Plan(context.Background())
-	for _, n := range r.desired.Networks {
-		if regexp.MustCompile(`(?m)^network "`+n.Name+`" (must be recreated|needs subnet)`).MatchString(r.lastErr) &&
-			!slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool {
-				return x.Kind == model.KindNetwork && x.App == n.Name && strings.HasPrefix(x.Reason, "held: ")
-			}) {
-			r.violate("inv8: network %s is held, but the plan does not say so", n.Name)
+	for _, m := range regexp.MustCompile(`(?m)^network "(\w+)" is held: `).FindAllStringSubmatch(r.lastErr, -1) {
+		if !slices.ContainsFunc(res.Plan.Actions, func(x model.Action) bool {
+			return x.Kind == model.KindNetwork && x.App == m[1] && strings.HasPrefix(x.Reason, "held: ")
+		}) {
+			r.violate("inv8: network %s is held, but the plan does not say so", m[1])
 		}
 	}
 	if r.c.host == "extraneous" {
@@ -865,7 +879,8 @@ func runMxCell(t *testing.T, fx *mxFixture, c mxCell, sum *mxSummary) {
 			if phase == 0 && i == 0 && c.op == "prune" {
 				r.pass("prune")
 			}
-			if s := r.snapshot(); s == prev {
+			// The same host after a pass that stopped apps is a stop and restart every pass, not a fixed point.
+			if s := r.snapshot(); s == prev && len(r.h.netStops) == 0 {
 				r.settled = true
 				break
 			} else {
