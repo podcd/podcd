@@ -10,6 +10,7 @@ import (
 
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // networkLsJSON is `podman network ls --format json` from podman 4.9 with
@@ -282,26 +283,49 @@ func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
 	}
 }
 
-// A recreate that fails, at the removal or at the start, leaves the old unit on disk: the next pass still plans the
-// change, whatever setting it is.
-func TestAFailedRecreateKeepsTheOldNetworkUnit(t *testing.T) {
-	for _, failing := range []string{"podman network rm", "systemctl --user start"} {
-		t.Run(failing, func(t *testing.T) {
+// A recreate that fails puts the previous network back from the old unit, and says so only when podman lists it:
+// the removal refused (the network never left), or the new network refused and the old one created again. One that
+// does not start, or that podman does not list after, is reported as lost.
+func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failRm     bool
+		failStarts int  // how many starts of the network's service fail: 1 is the new network, 2 the old one too
+		listed     bool // podman lists the network after the restore
+		lost       bool
+	}{
+		"removal refused":                    {failRm: true, listed: true},
+		"new one refused, old one back":      {failStarts: 1, listed: true},
+		"new one refused, old one refused":   {failStarts: 2, lost: true},
+		"new one refused, old one not there": {failStarts: 1, lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			starts := 0
 			r, f := newRuntime(t, func(bin string, args []string) (string, error) {
-				if strings.HasPrefix(bin+" "+strings.Join(args, " "), failing) {
-					return "", errors.New("injected")
+				switch call := bin + " " + strings.Join(args, " "); {
+				case tc.failRm && strings.HasPrefix(call, "podman network rm"):
+					return "", errors.New("injected: network is being used")
+				case strings.HasPrefix(call, "systemctl --user start"):
+					if starts++; starts <= tc.failStarts {
+						return "", errors.New("injected: subnet is already used")
+					}
+				case strings.HasPrefix(call, "podman network ls") && tc.listed:
+					return `[{"name":"backend","labels":{"io.podcd.network":"backend"}}]`, nil
+				case strings.HasPrefix(call, "podman network ls"):
+					return "[]", nil
 				}
 				return "", nil
 			})
 			old := writeNetworkUnit(t, r, model.Network{Name: "backend"})
-			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true}); err == nil {
-				t.Fatal("want the recreate to fail")
+			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true})
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
 			}
 			if content, _ := os.ReadFile(old.Path); string(content) != string(old.Content) {
 				t.Fatalf("want the old unit back, got\n%s", content)
 			}
-			if got := calls(f); got[len(got)-1] != "systemctl --user daemon-reload" {
-				t.Fatalf("want systemd to read the old unit again, got %v", got)
+			got := strings.Join(calls(f), "\n")
+			if i := strings.LastIndex(got, "daemon-reload"); i < 0 || !strings.Contains(got[i:], "systemctl --user start podcd-backend-network.service") {
+				t.Fatalf("want the old unit read and started, got\n%s", got)
 			}
 		})
 	}

@@ -1041,28 +1041,59 @@ func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
 	}
 }
 
-// A recreate that fails, at the removal or at the create, leaves the old record on disk: the next pass still plans
-// the change, whatever setting it is.
-func TestAFailedRecreateKeepsTheOldNetworkRecord(t *testing.T) {
-	for _, failing := range []string{"network rm", "network create"} {
-		t.Run(failing, func(t *testing.T) {
+// A recreate that fails puts the previous network back from the old record, and says so only when docker lists it:
+// the removal refused (the network never left), or the new network refused and the old one created again with its
+// recorded settings. One that cannot be created, or that docker does not list after, is reported as lost.
+func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failRm      bool
+		failCreates int  // how many creates fail: 1 is the new network, 2 the old one too
+		ghost       bool // the old network's create succeeds, and docker lists no such network after
+		lost        bool
+	}{
+		"removal refused":                    {failRm: true},
+		"new one refused, old one back":      {failCreates: 1},
+		"new one refused, old one refused":   {failCreates: 2, lost: true},
+		"new one refused, old one not there": {failCreates: 1, ghost: true, lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exists, creates := true, 0
+			var created []string
 			r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
 				switch strings.Join(args[:min(2, len(args))], " ") {
 				case "network ls":
-					return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
-				case failing:
-					return "", errors.New("injected")
+					if exists {
+						return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+					}
+				case "network rm":
+					if tc.failRm {
+						return "", errors.New("injected: network backend has active endpoints")
+					}
+					exists = false
+				case "network create":
+					if creates++; creates <= tc.failCreates {
+						return "", errors.New("injected: Pool overlaps with other one on this address space")
+					}
+					exists, created = !tc.ghost, args
 				}
 				return "", nil
 			})
-			writeNetworkRecord(t, r, "backend")
 			path := filepath.Join(r.unitDir, renderer.NetworkFileName("backend"))
+			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Subnet: "10.90.0.0/24", Options: map[string]string{"mtu": "1400"}}); err != nil {
+				t.Fatal(err)
+			}
 			old, _ := os.ReadFile(path)
-			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true}); err == nil {
-				t.Fatal("want the recreate to fail")
+			exists, creates, created = true, 0, nil
+
+			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Subnet: "10.91.0.0/24", Internal: true})
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
 			}
 			if content, _ := os.ReadFile(path); len(old) == 0 || string(content) != string(old) {
 				t.Fatalf("want the old record back, got\n%s", content)
+			}
+			if got := strings.Join(created, " "); tc.failCreates == 1 && (!strings.Contains(got, "--subnet 10.90.0.0/24") || !strings.Contains(got, "--opt mtu=1400") || strings.Contains(got, "--internal")) {
+				t.Fatalf("want the old network created again with its recorded settings, got %s", got)
 			}
 		})
 	}

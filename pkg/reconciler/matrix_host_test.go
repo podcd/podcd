@@ -27,12 +27,13 @@ type mxHost struct {
 	apps   map[string]*mxApp
 	nets   map[string]*mxNet
 
-	outcome  map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
-	crashes  map[string]bool   // by spec hash: the version crash-loops once started
-	broken   map[string]bool   // by spec hash: the version does not start
-	canceled map[string]bool   // a cancelled outcome fires once per version
-	cancel   func()            // cancels the running pass
-	onNet    func(name string) // called as a network change starts, after the pass inspected the host
+	outcome     map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
+	crashes     map[string]bool   // by spec hash: the version crash-loops once started
+	broken      map[string]bool   // by spec hash: the version does not start
+	canceled    map[string]bool   // a cancelled outcome fires once per version
+	cancel      func()            // cancels the running pass
+	onNet       func(name string) // called as a network change starts, after the pass inspected the host
+	failCreates int               // how many network creations to come the runtime refuses
 
 	calls      []string     // this pass's runtime calls, for the pass log
 	probed     []string     // this pass's health probes
@@ -134,6 +135,10 @@ func (h *mxHost) createNet(name string) error {
 	n := h.nets[name]
 	if renderer.ParseMarkers(n.unit).Managed {
 		n.subnet, n.internal = planner.OnDiskSubnet(n.unit), strings.Contains(string(n.unit), "\nInternal=true\n")
+	}
+	if h.failCreates > 0 {
+		h.failCreates--
+		return errors.New("injected: the runtime refuses to create the network")
 	}
 	if err := h.subnetErr(name, n.subnet); err != nil {
 		return err
@@ -548,11 +553,17 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 	}
 	recreate, old := n.unit != nil, n.unit
 	n.unit = u.Content                // written first, as both runtimes do
-	failed := func(err error) error { // a recreate that fails puts the old unit back
-		if err != nil && recreate {
-			n.unit = old
+	failed := func(err error) error { // a recreate that fails puts the previous network back from the old unit, and checks it
+		if err == nil || !recreate {
+			return err
 		}
-		return err
+		n.unit = old
+		if !n.exists {
+			if rerr := h.createNet(net.Name); rerr != nil {
+				return fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
+			}
+		}
+		return fmt.Errorf("%w; the previous network is back", err)
 	}
 	if h.docker {
 		if n.exists {
@@ -696,6 +707,12 @@ func (s *mxStore) advance(d time.Duration) {
 			}
 		}
 		st.Applications[name] = rec
+	}
+	for name, rec := range st.Networks {
+		if at, err := time.Parse(time.RFC3339, rec.At); err == nil {
+			rec.At = at.Add(-d).UTC().Format(time.RFC3339)
+		}
+		st.Networks[name] = rec
 	}
 	_ = s.Save(st)
 }

@@ -998,14 +998,17 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 		return fmt.Errorf("writing unit for network %s: %w", net.Name, err)
 	}
 	if recreate {
-		// A recreate that fails puts the old record back: the change stays planned.
+		// A recreate that fails puts the previous network back, from its record: the change stays planned. One that
+		// is not back is reported as lost.
 		defer func() {
 			if err == nil {
 				return
 			}
-			if werr := atomicfile.Write(unit.Path, old, 0o644); werr != nil {
-				err = fmt.Errorf("%w; putting the old record back: %w", err, werr)
+			if rerr := r.restoreNetwork(context.WithoutCancel(ctx), net.Name, unit.Path, old); rerr != nil {
+				err = fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
+				return
 			}
+			err = fmt.Errorf("%w; the previous network is back", err)
 		}()
 	}
 	existing, err := r.listNetworks(ctx)
@@ -1023,6 +1026,67 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 			return fmt.Errorf("removing network %s so it can be recreated: %w", net.Name, err)
 		}
 	}
+	if _, err := r.dockerRun(ctx, createNetworkArgs(net)...); err != nil {
+		return fmt.Errorf("creating network %s: %w", net.Name, err)
+	}
+	return nil
+}
+
+// restoreNetwork writes the record a failed recreate replaced and, if the network is gone, creates it again as the
+// record describes it. It is back only when docker lists it.
+func (r *Runtime) restoreNetwork(ctx context.Context, name, path string, old []byte) error {
+	if err := atomicfile.Write(path, old, 0o644); err != nil {
+		return fmt.Errorf("putting the old record back: %w", err)
+	}
+	existing, err := r.listNetworks(ctx)
+	if err != nil {
+		return err
+	}
+	if _, exists := existing[name]; !exists {
+		if _, err := r.dockerRun(ctx, createNetworkArgs(recordedNetwork(name, old))...); err != nil {
+			return fmt.Errorf("creating network %s from the old record: %w", name, err)
+		}
+	}
+	if existing, err = r.listNetworks(ctx); err == nil {
+		if _, exists := existing[name]; !exists {
+			err = fmt.Errorf("docker lists no network %s after creating it", name)
+		}
+	}
+	return err
+}
+
+// recordedNetwork reads back the settings a network record was rendered from.
+func recordedNetwork(name string, record []byte) model.Network {
+	net := model.Network{Name: name}
+	for _, line := range strings.Split(string(record), "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		value = strings.Trim(value, `"`) // shortcut: an option value with a quote in it is read back wrong; parse as Quadlet does if one appears
+		switch key {
+		case "Driver":
+			net.Driver = value
+		case "Subnet":
+			net.Subnet = value
+		case "Gateway":
+			net.Gateway = value
+		case "IPRange":
+			net.IPRange = value
+		case "Internal":
+			net.Internal = value == "true"
+		case "IPv6":
+			net.IPv6 = value == "true"
+		case "Options":
+			if k, v, ok := strings.Cut(value, "="); ok {
+				if net.Options == nil {
+					net.Options = map[string]string{}
+				}
+				net.Options[k] = v
+			}
+		}
+	}
+	return net
+}
+
+func createNetworkArgs(net model.Network) []string {
 	args := []string{"network", "create",
 		"--label", config.LabelManaged + "=true", "--label", labelNetwork + "=" + net.Name}
 	if net.Driver != "" {
@@ -1046,10 +1110,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 	for _, k := range slices.Sorted(maps.Keys(net.Options)) {
 		args = append(args, "--opt", k+"="+net.Options[k])
 	}
-	if _, err := r.dockerRun(ctx, append(args, net.Name)...); err != nil {
-		return fmt.Errorf("creating network %s: %w", net.Name, err)
-	}
-	return nil
+	return append(args, net.Name)
 }
 
 // RemoveNetwork removes a network if podcd created it (an adopted one is left alone), stopping podcd's containers

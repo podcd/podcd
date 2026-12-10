@@ -159,7 +159,13 @@ A `podcd-*.network` file without podcd's header is not managed: a reconcile refu
 
 A network with a container on it that no application of this config owns (no unit, no podcd label, or another agent's) is held as well, before anything is stopped: `container "x" is attached and podcd does not manage it; remove it from the network to continue`. `podcd status` lists the container beside the network. Limits: a container that shares another's network namespace (`network_mode: container:X`) is not seen, and goes down with X; one attached after the pass inspected the host is not seen either.
 
-A recreate or removal the runtime then refuses stays pending: the pass fails with `network ... stays pending`, the network's old unit is put back so the change is planned again, the applications on it are started again, and the applications joining it keep their version (`application ... waits for network ...`). The next pass sees the container and holds the network. The planner compares the subnet the network has, not only its unit.
+A recreate the runtime refuses stays pending: the pass fails with `network ... stays pending`, and the applications joining the network keep their version (`application ... waits for network ...`).
+
+- The previous network is put back from its old unit (docker: created again from its record) and checked. Only then are the applications on it started again: `the previous network is back`.
+- If it cannot be put back, nothing is started on it: the pass says `the previous network could not be put back` and `application ... is down`. The next pass has nothing left to stop and creates the network again.
+- A recreate that failed is not repeated on every pass. While the network exists it is held, nothing on it stopped (`its recreate failed (...)`), until `degradedRetryInterval` has passed, Git changes the network, or `podcd reconcile` runs.
+
+A removal the runtime refuses stays pending too, and is tried on the next pass. The planner compares the subnet the network has, not only its unit.
 
 Also held, or left alone:
 

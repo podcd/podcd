@@ -398,7 +398,10 @@ type ActualNetwork struct {
 	Subnets []string `json:"subnets,omitempty"`
 	// Attached are the containers on the network that no application this config manages owns. podcd never stops
 	// them, so the network is neither recreated nor removed under them.
-	Attached []string `json:"attached,omitempty"`
+	// RecreateFailed says, for a network whose recreate to Git's version failed and is not due again, why and
+	// when it is tried next. Set by the engine from its state, not by Inspect.
+	RecreateFailed string   `json:"recreateFailed,omitempty"`
+	Attached       []string `json:"attached,omitempty"`
 }
 
 // ActualState is the observed state of the whole host.

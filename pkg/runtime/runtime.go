@@ -75,6 +75,10 @@ type Runtime interface {
 	Login(ctx context.Context, server, username, password string) error
 }
 
+// ErrNetworkLost is in the error of a network recreate that failed and could not put the previous network back:
+// the network does not exist, and what ran on it cannot start.
+var ErrNetworkLost = errors.New("the previous network could not be put back")
+
 // CheckOwnership marks, after Inspect, an application whose evidence disagrees as an ownership conflict: a unit file
 // without podcd's header whose application podcd-labelled containers name, or a unit file named after one application
 // whose header names another while containers labelled for the first have no unit of their own. Nothing is guessed.

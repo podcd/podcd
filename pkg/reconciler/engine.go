@@ -335,6 +335,9 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 				continue
 			case cur.UnitFile != "" && rerr == nil && (cur.UnitFileHash != model.HashBytes(u.Content) || planner.SubnetDiffers(cur, n)) && users(n.Name) != "":
 				hold(n.Name, "it must be recreated, but "+users(n.Name))
+			case cur.UnitFile != "" && cur.Exists && cur.RecreateFailed != "":
+				// The same recreate again would stop what runs on it again. A network that is gone is created.
+				hold(n.Name, cur.RecreateFailed)
 			default:
 				// A network in use never hands its subnet over: what runs on it could not go back to it.
 				for _, m := range actual.NetworkNames() {
@@ -455,14 +458,15 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(nil), protected, resolveErr)
-	res.Desired = desired
-
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
 	st, err := e.store.Load()
 	if err != nil {
 		e.log.Warn("local state could not be read", "error", err)
 	}
+	e.failedRecreates(&st, desired, actual, false)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(nil), protected, resolveErr)
+	res.Desired = desired
+
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
 	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false), Held: heldNetworks(resolveErr)})
 	if err != nil {
@@ -505,6 +509,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
+	e.failedRecreates(&st, desired, actual, opts.Manual)
 	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(opts.Prune), protected, resolveErr)
 	res.Desired = desired
 
@@ -660,7 +665,7 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
 	var retries, dropped, pending []error // pending: network changes that failed, and what waits for them
-	recovering, failedNets := map[string]bool{}, map[string]bool{}
+	recovering, failedNets, lostNets := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	defer func() { retried = errors.Join(append(retries, dropped...)...) }()
 
 	for _, action := range plan.Actions {
@@ -682,6 +687,13 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				continue
 			}
 		}
+		// Nothing is started on a network that is gone. The reason is the planner's, for a restart after a recreate.
+		if nets, ok := strings.CutPrefix(action.Reason, "network "); ok && action.Type == model.ActionRestart && action.Kind != model.KindNetwork {
+			if i := slices.IndexFunc(strings.Split(strings.TrimSuffix(nets, " is recreated"), ", "), func(n string) bool { return lostNets[n] }); i >= 0 {
+				pending = append(pending, fmt.Errorf("application %q is down: a network it runs on is gone; the next pass creates the network again", action.App))
+				continue
+			}
+		}
 		if action.Kind == model.KindNetwork {
 			// A late delete waits on updates moving off the network; one that rolled back or was not put back is
 			// still on it.
@@ -694,9 +706,17 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 					return applied, nil, err
 				}
 				failedNets[action.App] = true
+				if action.Type == model.ActionUpdate { // a recreate: held from the next pass on
+					if st.Networks == nil {
+						st.Networks = map[string]state.NetworkRecord{}
+					}
+					st.Networks[action.App] = state.NetworkRecord{UnitHash: networkUnitHash(e.rend, action.Network), Error: err.Error(), At: time.Now().UTC().Format(time.RFC3339)}
+					lostNets[action.App] = errors.Is(err, runtime.ErrNetworkLost)
+				}
 				pending = append(pending, fmt.Errorf("network %q stays pending: %w", action.App, err))
 				continue
 			}
+			delete(st.Networks, action.App)
 			applied = append(applied, action)
 			continue
 		}
@@ -790,6 +810,35 @@ func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool)
 	return out
 }
 
+// failedRecreates marks each network whose recreate to this version of Git failed and is not due again: it is held,
+// not stopped and removed on every pass. It is due after degradedRetryInterval, on a change of it in Git, or on
+// podcd reconcile. Records of other versions are dropped.
+func (e *Engine) failedRecreates(st *state.State, desired model.DesiredState, actual model.ActualState, manual bool) {
+	wanted := map[string]string{}
+	for _, n := range desired.Networks {
+		if u, err := e.rend.RenderNetwork(n); err == nil {
+			wanted[n.Name] = model.HashBytes(u.Content)
+		}
+	}
+	for name, rec := range st.Networks {
+		at, err := time.Parse(time.RFC3339, rec.At)
+		if wanted[name] != rec.UnitHash {
+			delete(st.Networks, name)
+			continue
+		}
+		if manual || e.cfg.DegradedRetryInterval > 0 && (err != nil || time.Since(at) >= e.cfg.DegradedRetryInterval) {
+			continue
+		}
+		next := "on a change of it in Git"
+		if e.cfg.DegradedRetryInterval > 0 {
+			next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or " + next
+		}
+		cur := actual.Networks[name]
+		cur.RecreateFailed = fmt.Sprintf("its recreate failed (%s); next try %s; podcd reconcile tries it now", strings.SplitN(rec.Error, "\n", 2)[0], next)
+		actual.Networks[name] = cur
+	}
+}
+
 // degradedRetryDue reports whether degradedRetryInterval has passed since the last attempt at the version.
 func (e *Engine) degradedRetryDue(o *state.OutOfSync) bool {
 	at, err := time.Parse(time.RFC3339, o.At)
@@ -860,6 +909,11 @@ func (e *Engine) applyNetwork(ctx context.Context, action model.Action) error {
 		}
 	}
 	return nil
+}
+
+func networkUnitHash(rend *renderer.Renderer, net *model.Network) string {
+	u, _ := rend.RenderNetwork(*net)
+	return model.HashBytes(u.Content)
 }
 
 // checkHealth probes every desired application, waiting only on the ones that just changed.

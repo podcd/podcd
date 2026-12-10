@@ -17,6 +17,7 @@ import (
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // labelNetwork marks the networks podcd created: the ones it removes with their unit. An adopted one is left.
@@ -182,17 +183,17 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 		return fmt.Errorf("writing unit for network %s: %w", net.Name, err)
 	}
 	if recreate {
-		// A recreate that fails puts the old unit back: the change stays planned, and a pod that starts again gets the
-		// network it had.
+		// A recreate that fails puts the previous network back, from its unit: the change stays planned, and a pod
+		// that starts again gets the network it had. One that is not back is reported as lost.
 		defer func() {
 			if err == nil {
 				return
 			}
-			if werr := atomicfile.Write(unit.Path, old, 0o644); werr != nil {
-				err = fmt.Errorf("%w; putting the old unit back: %w", err, werr)
+			if rerr := r.restoreNetwork(context.WithoutCancel(ctx), net.Name, unit, old); rerr != nil {
+				err = fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
 				return
 			}
-			_ = r.daemonReload(context.WithoutCancel(ctx))
+			err = fmt.Errorf("%w; the previous network is back", err)
 		}()
 	}
 	if err := r.daemonReload(ctx); err != nil {
@@ -210,6 +211,25 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 		return fmt.Errorf("starting %s: %w", unit.ServiceName, err)
 	}
 	return nil
+}
+
+// restoreNetwork writes the unit a failed recreate replaced and starts it: the network is created as it was, or kept
+// if it was never removed. It is back only when podman lists it.
+func (r *Runtime) restoreNetwork(ctx context.Context, name string, unit renderer.NetworkUnit, old []byte) error {
+	if err := atomicfile.Write(unit.Path, old, 0o644); err != nil {
+		return fmt.Errorf("putting the old unit back: %w", err)
+	}
+	if err := r.daemonReload(ctx); err != nil {
+		return err
+	}
+	if _, err := r.systemctlRun(ctx, "start", unit.ServiceName); err != nil {
+		return fmt.Errorf("starting %s from the old unit: %w", unit.ServiceName, err)
+	}
+	existing, _, err := r.listNetworks(ctx)
+	if err == nil && !existing[name] {
+		err = fmt.Errorf("podman lists no network %s after %s started", name, unit.ServiceName)
+	}
+	return err
 }
 
 // RemoveNetwork stops the unit, removes the network if podcd created it (an adopted one is left alone), never
