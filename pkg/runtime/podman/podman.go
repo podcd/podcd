@@ -21,6 +21,7 @@ import (
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // WaitHealthy polling; variables so tests can shorten them.
@@ -461,7 +462,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
 			case old.WasRunning:
-				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
+				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again%s", err, note)}
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
 				// application stays stopped until an apply succeeds.
@@ -469,7 +470,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			case retiring:
 				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
 			default:
-				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
+				err = rolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)} // a note comes only with a restart
 			}
 		}()
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
@@ -546,6 +547,12 @@ func (r *Runtime) markerPath(app string) string {
 	}
 	return filepath.Join(filepath.Dir(manifest), "."+app+".update")
 }
+
+// rolledBack is an apply's error once the previous version is back as it was.
+type rolledBack struct{ error }
+
+func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
+func (e rolledBack) Unwrap() error        { return e.error }
 
 // replacedFiles are the files an apply has put in place so far.
 type replacedFiles struct{ manifest, unit bool }

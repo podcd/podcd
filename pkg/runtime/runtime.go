@@ -17,6 +17,9 @@ import (
 // ErrNotImplemented is returned by runtimes that exist but are not finished.
 var ErrNotImplemented = errors.New("not implemented")
 
+// ErrRolledBack matches an Apply error after which the previous version is back as it was.
+var ErrRolledBack = errors.New("rolled back")
+
 // Runtime manages containerized applications on this host.
 type Runtime interface {
 	// Name identifies the runtime, e.g. "podman".

@@ -15,6 +15,7 @@ import (
 	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // systemdModel stands in for systemd and podman in the apply tests. It keeps what a rollback must get right:
@@ -258,6 +259,9 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 				if early == strings.HasSuffix(err.Error(), restored) {
 					t.Errorf("running %v: the error should end with %q exactly when a rollback ran: %v", running, restored, err)
 				}
+				if errors.Is(err, runtime.ErrRolledBack) == early {
+					t.Errorf("running %v: the error should match ErrRolledBack exactly when a rollback ran: %v", running, err)
+				}
 				if early && m.calls["stop-refused"] != 0 {
 					t.Error("the application was stopped although a step before the stop failed")
 				}
@@ -365,8 +369,8 @@ func TestTwoFailedReloadsStillStartThePreviousVersion(t *testing.T) {
 // When the old files cannot be put back, nothing is started: the pair on disk would be neither version.
 func TestAFailedRestoreStartsNothing(t *testing.T) {
 	_, m, err := applyFailing(t, true, map[string][]int{"start-fails": {1}, "commit": {3}})
-	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: unit:") {
-		t.Errorf("want the restore failure reported, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: unit:") || errors.Is(err, runtime.ErrRolledBack) {
+		t.Errorf("want the restore failure reported, not a rollback, got %v", err)
 	}
 	if m.active || m.calls["start"] != 1 {
 		t.Errorf("something was started after a failed restore: active %v, starts %d", m.active, m.calls["start"])

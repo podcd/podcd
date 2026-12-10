@@ -12,10 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/secrets"
 	"github.com/podcd/podcd/pkg/state"
 )
@@ -30,6 +32,7 @@ type fakeRuntime struct {
 	networks map[string]model.ActualNetwork
 
 	applied  []string
+	tried    int // Apply calls, failed ones included
 	removed  []string
 	restarts []string
 	// networksApplied and networksRemoved record network actions in order.
@@ -75,6 +78,7 @@ func (f *fakeRuntime) Inspect(context.Context) (model.ActualState, error) {
 func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.tried++
 	if f.applyErr != nil {
 		return f.applyErr
 	}
@@ -473,6 +477,38 @@ func TestApplyFailureIsRecordedAndStopsTheRun(t *testing.T) {
 	if st.LastFailure == nil || !strings.Contains(st.LastFailure.Error, "image pull failed") {
 		t.Fatalf("the failure was not recorded: %+v", st.LastFailure)
 	}
+}
+
+// A version rolled back is not tried again until its hold ends or Git changes it; other failures are (#64).
+func TestARolledBackVersionIsHeldBack(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("starting podcd-api.service: failed\nthe previous version runs again: %w", runtime.ErrRolledBack)
+	e, repo := newTestEngine(t, rt, oneApp)
+	pass := func(wantTried int, wantErr string) {
+		t.Helper()
+		_, err := e.Reconcile(context.Background(), Options{})
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("want %q, got %v", wantErr, err)
+		}
+		if rt.tried != wantTried {
+			t.Errorf("applies tried: %d, want %d", rt.tried, wantTried)
+		}
+	}
+	pass(1, "applying api")
+	pass(1, "held back, rolled back within the last 10m0s: api")
+
+	h := e.held["api"]
+	h.until = time.Now()
+	e.held["api"] = h
+	pass(2, "applying api") // the hold ended
+
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	pass(3, "applying api") // a new version
+
+	rt.applyErr = errors.New("pulling example.com/api@sha256:dddd: manifest unknown")
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:dddd", 1))
+	pass(4, "manifest unknown")
+	pass(5, "manifest unknown") // not rolled back: no hold
 }
 
 func TestDryRunChangesNothing(t *testing.T) {
