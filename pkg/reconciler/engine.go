@@ -347,6 +347,11 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	res.Desired = desired
 
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
+	for app := range e.degradedLogged { // record gone: a later degradation is WARNed again
+		if st.Applications[app].OutOfSync == nil {
+			delete(e.degradedLogged, app)
+		}
+	}
 	degraded := e.degraded(st, actual, opts.Manual)
 	for _, app := range slices.Sorted(maps.Keys(degraded)) {
 		e.logDegraded(app, *st.Applications[app].OutOfSync)

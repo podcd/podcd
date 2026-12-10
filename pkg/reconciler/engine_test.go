@@ -1056,3 +1056,24 @@ func TestADegradedApplicationsHealthIsJudgedByItsVersionOnDisk(t *testing.T) {
 		t.Fatalf("health %+v, %v; want api healthy", hs, err)
 	}
 }
+
+// A record cleared and the same version degraded again is WARNed again.
+func TestASecondDegradationIsWarnedAgain(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, repo := newTestEngine(t, rt, oneApp)
+	rt.onHost("api") // a previous version: only an update rolls back
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.cfg.RetryLimit = 0
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
+	writeRepo(t, repo, strings.Replace(oneApp, "sha256:aaaa", "sha256:cccc", 1))
+	rt.applyErr = errors.New("pulling example.com/api@sha256:cccc: manifest unknown")
+	_, _ = e.Reconcile(context.Background(), Options{}) // record cleared: Git wants another version
+	writeRepo(t, repo, oneApp)
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	_, _ = e.Reconcile(context.Background(), Options{}) // degraded again
+	if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != 2 {
+		t.Fatalf("%d degraded WARNs, want 2\n%s", got, logs.String())
+	}
+}
