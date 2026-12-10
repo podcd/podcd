@@ -48,6 +48,9 @@ type Engine struct {
 	degradedLogged map[string]string
 	// installation is the installation ID Run ensured; empty when it could not.
 	installation string
+
+	observedMu sync.Mutex
+	observed   *ObservedPlan
 	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
 	stores *storeCache
 }
@@ -157,6 +160,36 @@ func agentSecrets(cfg config.AgentConfig) (*secrets.Resolver, error) {
 
 // Config returns the agent configuration in use.
 func (e *Engine) Config() config.AgentConfig { return e.cfg }
+
+// ObservedPlan is the plan of the latest pass in this process that got as far as planning.
+type ObservedPlan struct {
+	At time.Time
+	// Revisions is the commit each repository resolved to in that pass.
+	Revisions map[string]string
+	Actions   []model.Action
+}
+
+// ObservedPlan returns a copy of the last observed plan, nil until a pass in this process planned. The copy's actions
+// carry no Application or Network spec.
+func (e *Engine) ObservedPlan() *ObservedPlan {
+	e.observedMu.Lock()
+	defer e.observedMu.Unlock()
+	if e.observed == nil {
+		return nil
+	}
+	p := &ObservedPlan{At: e.observed.At, Revisions: maps.Clone(e.observed.Revisions), Actions: slices.Clone(e.observed.Actions)}
+	for i := range p.Actions {
+		p.Actions[i].Details = slices.Clone(p.Actions[i].Details)
+		p.Actions[i].Application, p.Actions[i].Network = nil, nil
+	}
+	return p
+}
+
+func (e *Engine) observe(plan model.Plan, revisions map[string]string, at time.Time) {
+	e.observedMu.Lock()
+	defer e.observedMu.Unlock()
+	e.observed = &ObservedPlan{At: at, Revisions: revisions, Actions: plan.Actions}
+}
 
 // InstallationID is the ID Run read or created at its start; empty before that or when the file is unusable.
 func (e *Engine) InstallationID() string { return e.installation }
@@ -370,6 +403,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Plan = plan
+	e.observe(plan, desired.Revisions, started)
 	recordRefused(&st, desired, protected, resolveErr, started)
 
 	if opts.DryRun {

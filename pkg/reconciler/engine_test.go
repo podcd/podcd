@@ -3,6 +3,8 @@ package reconciler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1219,4 +1221,99 @@ func TestABusyPassWritesNothing(t *testing.T) {
 	if _, err := os.Stat(e.store.Path()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("state written by a busy pass: %v", err)
 	}
+}
+
+func TestNoPlanIsObservedBeforeTheFirstPass(t *testing.T) {
+	e, _ := newTestEngine(t, newFakeRuntime(), twoApps)
+	if e.ObservedPlan() != nil {
+		t.Fatal("want nil before any pass")
+	}
+}
+
+func TestAPassThatPlannedIsObserved(t *testing.T) {
+	e, _ := newTestEngine(t, newFakeRuntime(), twoApps)
+	if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ObservedPlan()
+	if p == nil || len(p.Actions) != 2 || p.Revisions["infra"] == "" || p.At.IsZero() {
+		t.Fatalf("observed: %+v", p)
+	}
+	p.Actions[0].App = "changed"
+	p.Revisions["infra"] = "changed"
+	if q := e.ObservedPlan(); q.Actions[0].App == "changed" || q.Revisions["infra"] == "changed" {
+		t.Fatal("ObservedPlan must return a copy")
+	}
+}
+
+const appWithSecret = `apiVersion: v1
+kind: Secret
+metadata: {name: db}
+stringData: {password: s3cret-one}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: api}
+spec:
+  containers:
+    - name: api
+      image: example.com/api@sha256:aaaa
+      env:
+        - name: DB_PASSWORD
+          valueFrom: {secretKeyRef: {name: db, key: password}}
+---
+apiVersion: gitops.podcd.io/v1
+kind: Host
+metadata: {name: vm-1}
+spec:
+  applications: [api]
+`
+
+// A plan that changes a Secret names it, never its values.
+func TestTheObservedPlanCarriesNoSecretValue(t *testing.T) {
+	e, repo := newTestEngine(t, newFakeRuntime(), appWithSecret)
+	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, repo, strings.Replace(appWithSecret, "s3cret-one", "s3cret-two", 1))
+	if _, err := e.Reconcile(context.Background(), Options{SkipHealth: true}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(e.ObservedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "values redacted") {
+		t.Fatalf("the plan should show the Secret change, redacted: %s", b)
+	}
+	for _, v := range []string{"s3cret-one", "s3cret-two"} {
+		if strings.Contains(string(b), v) || strings.Contains(string(b), base64.StdEncoding.EncodeToString([]byte(v))) {
+			t.Fatalf("secret value %q in the observed plan: %s", v, b)
+		}
+	}
+}
+
+// The observed plan is read by another goroutine while passes run; go test -race checks it.
+func TestTheObservedPlanCanBeReadDuringAPass(t *testing.T) {
+	e, _ := newTestEngine(t, newFakeRuntime(), twoApps)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = e.ObservedPlan()
+			}
+		}
+	}()
+	for range 3 {
+		if _, err := e.Reconcile(context.Background(), Options{}); err != nil {
+			t.Error(err)
+		}
+	}
+	close(stop)
+	<-done
 }
