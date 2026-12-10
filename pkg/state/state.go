@@ -56,6 +56,43 @@ type AppRecord struct {
 
 	// OutOfSync is set while updates to a version failed and the previous version is back.
 	OutOfSync *OutOfSync `json:"outOfSync,omitempty"`
+
+	// LastOutcome is what the latest pass did to the application, one of the Outcome constants; LastAttemptAt is
+	// that pass. LastError is the latest error of the application itself, whenever it happened.
+	LastOutcome   string `json:"lastOutcome,omitempty"`
+	LastAttemptAt string `json:"lastAttemptAt,omitempty"`
+	LastError     string `json:"lastError,omitempty"`
+	LastErrorAt   string `json:"lastErrorAt,omitempty"`
+}
+
+// Outcomes of one pass for one application.
+const (
+	OutcomeApplied      = "applied"       // created, updated or restarted
+	OutcomeUnchanged    = "unchanged"     // reached, nothing to do
+	OutcomeFailed       = "failed"        // its own action failed
+	OutcomeRefused      = "refused"       // a Secret, the pod policy or a unit conflict refused it
+	OutcomeNotEvaluated = "not_evaluated" // the pass stopped before reaching it
+	OutcomeDegraded     = "degraded"      // Git's version skipped: its retries are used up
+)
+
+// RecordOutcome stores what a pass did to an application. Applied information (image, revision, previous*) is left
+// alone; a failure or refusal sets the last error, a pass that reached the application without one clears it, and a
+// pass that did not reach it or skipped Git's version keeps it.
+func (s *State) RecordOutcome(app, outcome string, cause error, at time.Time) {
+	if s.Applications == nil {
+		s.Applications = map[string]AppRecord{}
+	}
+	rec := s.Applications[app]
+	rec.Name = app
+	rec.LastOutcome = outcome
+	rec.LastAttemptAt = at.UTC().Format(time.RFC3339)
+	switch outcome {
+	case OutcomeApplied, OutcomeUnchanged:
+		rec.LastError, rec.LastErrorAt = "", ""
+	case OutcomeFailed, OutcomeRefused:
+		rec.LastError, rec.LastErrorAt = cause.Error(), rec.LastAttemptAt
+	}
+	s.Applications[app] = rec
 }
 
 // OutOfSync is a desired version that does not run, and why.
@@ -101,10 +138,12 @@ type State struct {
 	MachineID string `json:"machineId,omitempty"`
 	AgentID   string `json:"agentId,omitempty"`
 
-	LastAttempt  *Attempt `json:"lastAttempt,omitempty"`
-	LastSuccess  *Attempt `json:"lastSuccess,omitempty"`
-	LastFailure  *Attempt `json:"lastFailure,omitempty"`
-	FailureCount int      `json:"consecutiveFailures"`
+	LastAttempt *Attempt `json:"lastAttempt,omitempty"`
+	LastSuccess *Attempt `json:"lastSuccess,omitempty"`
+	// PreviousSuccess is the successful pass before LastSuccess, which may have deployed nothing.
+	PreviousSuccess *Attempt `json:"previousSuccess,omitempty"`
+	LastFailure     *Attempt `json:"lastFailure,omitempty"`
+	FailureCount    int      `json:"consecutiveFailures"`
 
 	Applications map[string]AppRecord `json:"applications,omitempty"`
 }

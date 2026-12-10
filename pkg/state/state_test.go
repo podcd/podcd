@@ -139,3 +139,49 @@ func TestAnOutOfSyncRecordWithoutReasonLoadsAsRolledBack(t *testing.T) {
 		t.Fatalf("record %+v, want reason %q", o, ReasonRolledBack)
 	}
 }
+
+func TestRecordOutcomeSetsAndClearsTheLastError(t *testing.T) {
+	var s State
+	t1 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	s.RecordOutcome("web", OutcomeFailed, errors.New("pull denied"), t1)
+	r := s.Applications["web"]
+	if r.Name != "web" || r.LastOutcome != "failed" || r.LastError != "pull denied" || r.LastErrorAt != "2026-12-10T09:00:00Z" || r.LastAttemptAt != "2026-12-10T09:00:00Z" {
+		t.Fatalf("failed: %+v", r)
+	}
+	s.RecordOutcome("web", OutcomeNotEvaluated, nil, t2)
+	r = s.Applications["web"]
+	if r.LastOutcome != "not_evaluated" || r.LastError != "pull denied" || r.LastErrorAt != "2026-12-10T09:00:00Z" || r.LastAttemptAt != "2026-12-10T09:01:00Z" {
+		t.Fatalf("not_evaluated must keep the old error and its time: %+v", r)
+	}
+	s.RecordOutcome("web", OutcomeDegraded, nil, t2)
+	if r = s.Applications["web"]; r.LastError != "pull denied" {
+		t.Fatalf("degraded must keep the old error: %+v", r)
+	}
+	s.RecordOutcome("web", OutcomeUnchanged, nil, t2)
+	if r = s.Applications["web"]; r.LastError != "" || r.LastErrorAt != "" {
+		t.Fatalf("unchanged must clear the error: %+v", r)
+	}
+}
+
+func TestRecordOutcomeLeavesAppliedFieldsAlone(t *testing.T) {
+	s := State{Applications: map[string]AppRecord{"web": {Name: "web", Image: "web:1", SpecHash: "h1", Revision: "9b1e004", PreviousImage: "web:0"}}}
+	s.RecordOutcome("web", OutcomeFailed, errors.New("x"), time.Now())
+	r := s.Applications["web"]
+	if r.Image != "web:1" || r.SpecHash != "h1" || r.Revision != "9b1e004" || r.PreviousImage != "web:0" {
+		t.Fatalf("applied fields changed: %+v", r)
+	}
+}
+
+// A state.json written by an older agent has none of the outcome fields.
+func TestStateWithoutOutcomeFieldsLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	old := `{"version":1,"consecutiveFailures":0,"applications":{"web":{"name":"web","image":"web:1","specHash":"h1"}}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewFileStore(path).Load()
+	if err != nil || s.Applications["web"].LastOutcome != "" || s.PreviousSuccess != nil {
+		t.Fatalf("load: %v %+v", err, s)
+	}
+}
