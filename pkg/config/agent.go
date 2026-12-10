@@ -187,12 +187,12 @@ func ParseAgentConfig(data []byte) (AgentConfig, error) {
 	return cfg, cfg.Validate()
 }
 
-// ConfigCandidates lists where the agent config may live, in lookup order: $PODCD_CONFIG, the user's config dir, then /etc/podcd.
+// ConfigCandidates lists where the agent config may live, in lookup order: the user's config dir, then /etc/podcd. A set $PODCD_CONFIG is the only candidate: a typo in it must fail, not fall back to the live config.
 func ConfigCandidates() []string {
-	var candidates []string
 	if p := os.Getenv("PODCD_CONFIG"); p != "" {
-		candidates = append(candidates, p)
+		return []string{p}
 	}
+	var candidates []string
 	if home := userHome(); home != "" {
 		candidates = append(candidates, filepath.Join(home, ".config", "podcd", "agent.yaml"))
 	}
