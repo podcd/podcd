@@ -342,11 +342,11 @@ func workload(containers []containerInfo) []containerInfo {
 
 // Apply writes the record and manifest, builds the Compose project and recreates every container, init containers first.
 //
-// The project is built, both files staged and missing images pulled first, so a manifest docker cannot run, a
-// full disk or an image that cannot be pulled fails before anything changes. From the first file put in place
-// on, a failure puts the old record and manifest back and plays the old manifest again: the compose file and the
-// files beside it are built from the manifest, so they come back with it. The planner wants every application
-// running, so the old version is brought up whether or not it ran before.
+// The project is built, both files staged and images pulled as their pullPolicy says first, so a manifest docker
+// cannot run, a full disk or an image that cannot be had fails before anything changes. From the manifest put in
+// place on, a failure puts the old record and manifest back, when both were there, and plays the old manifest
+// again: the compose file and the files beside it are built from the manifest, so they come back with it. The
+// planner wants every application running, so the old version is brought up whether or not it ran before.
 func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
