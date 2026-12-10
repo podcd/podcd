@@ -139,7 +139,7 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 	order := func(a model.Action) int {
 		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) &&
-			!subnets[onDiskSubnet(actual.Networks[a.App].UnitContent)] {
+			!subnets[OnDiskSubnet(actual.Networks[a.App].UnitContent)] {
 			return 6
 		}
 		return rank(a)
@@ -245,8 +245,8 @@ func onDiskNetworks(unit []byte) []string {
 	return names
 }
 
-// onDiskSubnet is the subnet a network unit on disk sets, or "".
-func onDiskSubnet(unit []byte) string {
+// OnDiskSubnet is the subnet a network unit on disk sets, or "".
+func OnDiskSubnet(unit []byte) string {
 	for _, line := range strings.Split(string(unit), "\n") {
 		if subnet, ok := strings.CutPrefix(strings.TrimSpace(line), "Subnet="); ok {
 			return subnet

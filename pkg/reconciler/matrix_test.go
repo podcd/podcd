@@ -34,11 +34,11 @@ import (
 // skipped only when every violation it has is known; a line that no longer explains any cell fails the matrix.
 // A fix deletes its line.
 var mxKnown = []mxKnownBug{
-	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; a refused app, or podman containers whose unit is gone, keep it and its subnet",
+	{"a network handing its subnet to a renamed one goes first: an update or interrupted version that fails after it cannot run the old version again; podman containers whose unit is gone keep it and its subnet",
 		func(c mxCell) bool {
-			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") || c.host == "unit-gone" || c.host == "conflict")
+			return c.net == "rename-same" && (c.out != "ok" || strings.HasPrefix(c.host, "interrupted") && c.host != "interrupted-conflict" || c.host == "unit-gone")
 		},
-		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled|interrupted update never put`},
+		`ran before the pass and is down after it \(remove network front\)|"is already used"|already used on the host|Pool overlaps|interrupted update of api replaced cannot start|"(could not be found|not found)"|degraded api is tried again|never settled`},
 	{"a network recreate with no runnable version on disk (empty manifest; podman: containers whose unit is gone) leaves its pods down",
 		func(c mxCell) bool { return c.net == "subnet" && (c.host == "unit-gone" || c.host == "manifest-empty") },
 		`(api|cache) ran before the pass and is down after it \(apply network front\)`},
