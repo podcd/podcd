@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/podcd/podcd/pkg/config"
+	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/state"
 )
 
@@ -52,7 +54,7 @@ podcd_consecutive_failures 2
 # HELP podcd_repository_info Always 1: the revision agent.yaml targets and the commits of the last reconcile and the last successful one.
 # TYPE podcd_repository_info gauge
 podcd_repository_info{repository="infra",target_revision="main",last_attempt_revision="a",last_success_revision="z"} 1
-# HELP podcd_repository_behind 1 if the host does not run the commit the last reconcile tried to deploy.
+# HELP podcd_repository_behind 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync.
 # TYPE podcd_repository_behind gauge
 podcd_repository_behind{repository="infra"} 1
 # HELP podcd_repository_offline 1 if the last reconcile used the commit on disk because the remote was unreachable.
@@ -77,6 +79,32 @@ podcd_application_degraded{application="web"} 1
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
+}
+
+// A degraded application is skipped by a pass that succeeds; the repository stays behind until it is in sync.
+func TestMetricsStayBehindWhileAnApplicationIsOutOfSync(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	behind := func(want string) {
+		t.Helper()
+		var b strings.Builder
+		if err := e.WriteMetrics(&b, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		if line := `podcd_repository_behind{repository="infra"} ` + want + "\n"; !strings.Contains(b.String(), line) {
+			t.Errorf("missing %q in:\n%s", line, b.String())
+		}
+	}
+	_, _ = e.Reconcile(context.Background(), Options{})
+	reconcile(t, e) // skipped as degraded: the pass succeeds
+	behind("1")
+	rt.applyErr = nil
+	if _, err := e.Reconcile(context.Background(), Options{Manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	behind("0")
 }
 
 // The offline list must reach state.json for the metric to see it.

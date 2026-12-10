@@ -47,8 +47,13 @@ func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 	gauge("podcd_repository_info", "Always 1: the revision agent.yaml targets and the commits of the last reconcile and the last successful one.")
 	fmt.Fprintf(&b, "podcd_repository_info{repository=%s,target_revision=%s,last_attempt_revision=%s,last_success_revision=%s} 1\n",
 		label(r.Name), label(r.Revision), label(attempted), label(succeeded))
-	gauge("podcd_repository_behind", "1 if the host does not run the commit the last reconcile tried to deploy.")
-	fmt.Fprintf(&b, "podcd_repository_behind{repository=%s} %d\n", label(r.Name), bit(attempted != "" && attempted != succeeded))
+	// A degraded application is skipped by a successful pass: the success alone does not mean the commit runs.
+	outOfSync := false
+	for _, a := range st.Applications {
+		outOfSync = outOfSync || a.OutOfSync != nil
+	}
+	gauge("podcd_repository_behind", "1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync.")
+	fmt.Fprintf(&b, "podcd_repository_behind{repository=%s} %d\n", label(r.Name), bit(attempted != "" && attempted != succeeded || outOfSync))
 
 	gauge("podcd_repository_offline", "1 if the last reconcile used the commit on disk because the remote was unreachable.")
 	if a := st.LastAttempt; a != nil {

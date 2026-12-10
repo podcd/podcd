@@ -70,7 +70,7 @@ Agent files, under its user's home:
 | `podcd_last_success_timestamp_seconds` | start of the last successful reconcile; 0 if never, so an age alert fires on a host that never succeeded |
 | `podcd_consecutive_failures` | failed reconciles since the last success |
 | `podcd_repository_info{repository,target_revision,last_attempt_revision,last_success_revision}` | always 1; see [Revisions](#revisions) |
-| `podcd_repository_behind{repository}` | 1 if the host does not run the commit the last reconcile tried to deploy |
+| `podcd_repository_behind{repository}` | 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync |
 | `podcd_repository_offline{repository}` | 1 if the last reconcile used the commit on disk because the remote was unreachable |
 | `podcd_application_healthy{application}` | 1 if the application's last health check passed |
 | `podcd_application_out_of_sync{application}` | 1 if the last update failed and the previous version runs again |
@@ -101,6 +101,7 @@ time() - podcd_last_success_timestamp_seconds > 900   # stuck, failing or gone; 
 podcd_consecutive_failures > 3
 podcd_repository_behind == 1                          # for 30m: a commit does not land
 podcd_application_healthy == 0
+podcd_application_degraded == 1                       # retries used up, the previous version runs
 podcd_repository_offline == 1                         # for longer than an outage you tolerate
 ```
 
@@ -114,7 +115,7 @@ Per repository, in `state.json` and `podcd_repository_info`:
 | `last_attempt_revision` | commit the target resolved to on the last reconcile: what podcd tried to deploy (`lastAttempt.revisions`) |
 | `last_success_revision` | commit of the last successful reconcile, applied and healthy: what the host runs (`lastSuccess.revisions`) |
 
-`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet.
+`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then names a commit that application does not run.
 
 - While the remote is unreachable, podcd compares against the commit on disk: check `podcd_repository_offline` too.
 - It reads 0 when the last reconcile failed before the commit was known, e.g. on an authentication error.
