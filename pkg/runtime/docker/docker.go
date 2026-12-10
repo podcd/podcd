@@ -219,6 +219,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		state.Apps[app] = cur
 	}
+	runtime.CheckOwnership(state)
 
 	existing, err := r.listNetworks(ctx)
 	if err != nil {

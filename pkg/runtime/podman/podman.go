@@ -238,6 +238,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 	}
 
+	runtime.CheckOwnership(state)
 	if err := r.fillUnitStates(ctx, state); err != nil {
 		return state, err
 	}

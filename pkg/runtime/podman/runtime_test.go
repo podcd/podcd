@@ -903,3 +903,34 @@ func TestInspectReadsAMarkerUnderAForeignUnit(t *testing.T) {
 		t.Errorf("want api foreign, its update cut short: %v %+v", err, a)
 	}
 }
+
+// Evidence that disagrees is an ownership conflict, for every application it names: nothing is guessed.
+func TestInspectRefusesOwnershipEvidenceThatDisagrees(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, _ []string) (string, error) {
+		if bin == "podman" {
+			return psJSON, nil
+		}
+		return "", nil
+	})
+	// No podcd header, but containers labelled vault-dev.
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-vault-dev.kube"), []byte("[Kube]\nYaml=/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// podcd's header names api, the file name and the containers' labels demo-app.
+	u, err := r.rend.Render(app("api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-demo-app.kube"), u.Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vault-dev", "api", "demo-app"} {
+		if c := st.Apps[name].Conflict; !strings.Contains(c, "ownership conflict") {
+			t.Errorf("%s: want an ownership conflict, got %+v", name, st.Apps[name])
+		}
+	}
+}

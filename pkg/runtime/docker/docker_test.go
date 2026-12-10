@@ -956,3 +956,24 @@ func TestApplyWriteFailuresAroundTheRollback(t *testing.T) {
 		})
 	}
 }
+
+// A record without podcd's header whose application podcd-labelled containers name is an ownership conflict.
+func TestInspectRefusesARecordWithoutHeaderOverLabelledContainers(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-job.kube"), []byte("[Kube]\nYaml=/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.respond = func(_ string, args []string) (string, error) {
+		if args[0] == "ps" {
+			return psJSON, nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job := st.Apps["job"]; job.Managed || !strings.Contains(job.Conflict, "ownership conflict") {
+		t.Fatalf("job: want an ownership conflict, got %+v", job)
+	}
+}

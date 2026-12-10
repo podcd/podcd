@@ -43,7 +43,8 @@ type mxApp struct {
 	unit     []byte // nil: no unit (or docker record) file
 	unit2    []byte // a second unit file naming the same app: a conflict; it is the one systemd runs
 	manifest []byte // nil: no file; empty: an empty file
-	foreign  bool   // the unit was not written by podcd
+	foreign  bool   // the unit was not written by podcd; its containers carry no podcd label
+	labelled bool   // foreign, but its containers carry podcd's labels
 	ctr      *mxCtr // nil: no containers
 	marker   *mxMarker
 	bad      bool // podman: a marker moved aside as bad
@@ -177,7 +178,7 @@ func (h *mxHost) stop(name string) {
 
 // owned: podcd's ownership is established, by its own unit file or a valid update marker; labels alone are not.
 func (a *mxApp) owned() bool {
-	return !a.foreign && a.unit2 == nil && (a.unit != nil || a.marker != nil && !a.marker.corrupt)
+	return !a.foreign && a.unit2 == nil && (a.unit != nil && renderer.ParseMarkers(a.unit).Managed || a.marker != nil && !a.marker.corrupt)
 }
 
 // unowned: something of the app is on the host, but podcd's ownership of it is not established.
@@ -223,7 +224,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
 		}
-		if c := a.ctr; c != nil && !a.foreign { // a foreign app's containers carry no podcd label
+		if c := a.ctr; c != nil && (!a.foreign || a.labelled) {
 			state := c.state
 			if state == "restarting" && !h.docker {
 				state = "exited"
@@ -248,6 +249,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 		}
 		st.Apps[name] = cur
 	}
+	runtime.CheckOwnership(st)
 	for name, n := range h.nets {
 		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitMissing, Exists: n.exists}
 		if n.unit != nil {

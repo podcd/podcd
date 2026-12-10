@@ -66,7 +66,7 @@ var (
 	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
-		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net"}
+		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled"}
 	mxGits     = []string{"none", "update", "create", "delete-prune", "delete-keep"}
 	mxOutcomes = []string{"ok", "fail-pre", "rolled-back", "restore-failed", "cancelled", "exits"}
 )
@@ -220,7 +220,12 @@ func (fx *mxFixture) updating(c mxCell) bool {
 }
 
 // mxRefused are the host states podcd must refuse rather than touch.
-var mxRefused = []string{"conflict", "foreign", "foreign-net", "interrupted-conflict", "unit-gone", "marker-bad"}
+var mxRefused = []string{"conflict", "foreign", "foreign-net", "interrupted-conflict", "unit-gone", "marker-bad", "foreign-labelled"}
+
+// mxRefusal is what the pass error says of api in a refused host state while Git names it.
+var mxRefusal = map[string]string{"conflict": "two unit files", "interrupted-conflict": "two unit files", "foreign": "adoption conflict: unit",
+	"foreign-net": `network "front": unit`, "unit-gone": "adoption conflict: ownership not verified", "marker-bad": "adoption conflict: ownership not verified",
+	"foreign-labelled": "ownership conflict: unit"}
 
 // possible prunes impossible and redundant cells.
 func (fx *mxFixture) possible(c mxCell) bool {
@@ -246,8 +251,8 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
 	case c.git == "update" && !slices.Contains([]string{"none", "subnet"}, c.net): // the network change already updates api
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
-	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net"}, c.host):
-	case c.host == "foreign" && c.net != "none" && c.net != "subnet": // the whole plan is refused, whatever else changes
+	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled"}, c.host):
+	case (c.host == "foreign" || c.host == "foreign-labelled") && c.net != "none" && c.net != "subnet": // api is refused, whatever else changes
 	case c.host == "foreign-on-net" && c.git == "create":
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "prune" && (c.out != "ok" || c.git != "none" && (c.git != "delete-prune" || !slices.Contains([]string{"conflict", "foreign-on-net"}, c.host)) || !slices.Contains([]string{"delete", "rename-new", "move", "subnet"}, c.net) ||
@@ -347,7 +352,10 @@ func (fx *mxFixture) seed(t *testing.T, c mxCell, h *mxHost, store *mxStore) {
 		}
 	case "foreign": // a hand-made unit of that name, on none of podcd's networks
 		a := install(v1, true)
-		a.unit, a.ctr.nets = []byte("[Kube]\nYaml=/srv/api.yaml\n"), nil
+		a.unit, a.ctr.nets, a.foreign = []byte("[Kube]\nYaml=/srv/api.yaml\n"), nil, true
+	case "foreign-labelled": // a hand-made unit of that name on front, whose containers carry podcd's labels
+		a := install(v1, true)
+		a.unit, a.foreign, a.labelled = []byte("[Kube]\nYaml=/srv/api.yaml\nNetwork="+renderer.NetworkFileName("front")+"\n"), true, true
 	}
 	if strings.HasSuffix(c.host, "conflict") { // systemd runs the second file; the first, kept by Inspect, joins no network
 		a := h.apps["api"]
@@ -653,6 +661,9 @@ func (r *mxRun) checkEnd() {
 // inv8: an app podcd's ownership of is not established is never reported as converged: one Git names is refused
 // with the conflict, one Git does not name and only labels or a set-aside marker name is reported by the plan.
 func (r *mxRun) checkVisible() {
+	if _, wanted := r.target("api"); wanted && !strings.Contains(r.lastErr, mxRefusal[r.c.host]) {
+		r.violate("inv8: api is refused in host state %s, but the error does not say %q: %s", r.c.host, mxRefusal[r.c.host], firstLine(r.lastErr))
+	}
 	res, _ := r.e.Plan(context.Background())
 	for _, name := range slices.Sorted(maps.Keys(r.h.apps)) {
 		a := r.h.apps[name]
