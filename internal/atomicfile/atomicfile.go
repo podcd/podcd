@@ -2,6 +2,7 @@
 package atomicfile
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,39 +10,66 @@ import (
 
 // Write creates or replaces path with data, atomically, with the given mode.
 func Write(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp*")
+	s, err := Stage(path, data, mode)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once the rename succeeded
+	defer s.Discard()
+	return s.Commit()
+}
 
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
+// Staged is a file written in full beside its target, not yet in place.
+type Staged struct {
+	tmp, path string
+}
+
+// Stage writes data to a temporary file in path's folder, syncs it and reads it back, so that a full disk or an
+// unwritable folder fails here and not when the file is put in place. Commit or Discard it.
+func Stage(path string, data []byte, mode os.FileMode) (*Staged, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp*")
+	if err != nil {
+		return nil, err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+	s := &Staged{tmp: tmp.Name(), path: path}
+	err = tmp.Chmod(mode)
+	if err == nil {
+		_, err = tmp.Write(data)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if err == nil {
+		err = tmp.Sync()
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		var back []byte
+		if back, err = os.ReadFile(s.tmp); err == nil && !bytes.Equal(back, data) {
+			err = fmt.Errorf("%s reads back different from what was written", s.tmp)
+		}
+	}
+	if err != nil {
+		s.Discard()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Commit puts the staged file in place with one rename.
+func (s *Staged) Commit() error {
+	if err := os.Rename(s.tmp, s.path); err != nil {
 		return err
 	}
 	// fsync the directory so the rename survives a power cut.
-	if d, err := os.Open(dir); err == nil {
+	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
 	return nil
 }
+
+// Discard removes the staged file; after a Commit there is nothing left to remove.
+func (s *Staged) Discard() { _ = os.Remove(s.tmp) }

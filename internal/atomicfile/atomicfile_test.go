@@ -41,3 +41,40 @@ func TestWriteReplacesWholeFilesAndLeavesNoTempBehind(t *testing.T) {
 		t.Errorf("temp files were left behind: %v", entries)
 	}
 }
+
+func TestStageLeavesTheTargetAloneUntilCommit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.yaml")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Stage(path, []byte("new\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old\n" {
+		t.Errorf("staging replaced the target: %q", got)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	s.Discard()
+	if got, _ := os.ReadFile(path); string(got) != "new\n" {
+		t.Errorf("commit did not put the file in place: %q", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("temp files were left behind: %v", entries)
+	}
+}
+
+func TestDiscardLeavesNothingBehind(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Stage(filepath.Join(dir, "app.yaml"), []byte("new\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Discard()
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("a discarded stage left %v", entries)
+	}
+}

@@ -56,6 +56,9 @@ type Runtime struct {
 
 	// exec runs every podman, systemctl and journalctl call; tests replace it.
 	exec func(context.Context, subprocess.Command) (string, error)
+	// stage and commit write an application's files; tests replace them to fail a step.
+	stage  func(path string, data []byte, mode os.FileMode) (*atomicfile.Staged, error)
+	commit func(*atomicfile.Staged) error
 }
 
 // New returns a Podman runtime writing units into opts.UnitDir.
@@ -67,6 +70,8 @@ func New(opts Options) *Runtime {
 		journalctl: "journalctl",
 		timeout:    cmp.Or(opts.Timeout, 2*time.Minute),
 		exec:       subprocess.Run,
+		stage:      atomicfile.Stage,
+		commit:     (*atomicfile.Staged).Commit,
 	}
 	r.rend = &renderer.Renderer{UnitDir: opts.UnitDir, KubeDir: opts.KubeDir}
 	return r
@@ -363,44 +368,50 @@ func parseShowBlocks(out string) map[string]map[string]string {
 }
 
 // Apply writes the unit for one application and (re)starts it.
+//
+// Both files are staged beside their targets first, so a full disk or an unwritable folder fails before
+// anything stops. Quadlet's stop runs kube down on the manifest on disk, so the old version is stopped
+// before its manifest is replaced: what it played is taken down, its Secrets in podman's store included.
+// Applications that share a fixed host port cannot run side by side, so stop-and-replace is the update;
+// the downtime is the stop and the start. From the stop on, a failure at any step, the new version's start
+// included, puts the old files back and starts the old version again if it was running.
 func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) {
 	unit, err := r.rend.Render(app)
 	if err != nil {
 		return err
 	}
-	reachedRestart := false
-	manifestWritten, unitWritten := false, false
+	// Manifest may contain resolved secrets: readable by the agent user only.
+	newManifest, err := r.stage(unit.ManifestPath, unit.Manifest, 0o600)
+	if err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	defer newManifest.Discard()
+	newUnit, err := r.stage(unit.Path, unit.Content, 0o644)
+	if err != nil {
+		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
+	}
+	defer newUnit.Discard()
 
-	// Quadlet's stop runs kube down on the manifest on disk. Stop before replacing it, so what the old one
-	// played is taken down, its Secrets in podman's store included, not what the new one would play.
-	// A failure before the restart puts back what was replaced, and starts the old version again if it was
-	// running: a failed apply leaves the application as it was.
+	var replaced replacedFiles
 	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
 		oldUnit, unitErr := os.ReadFile(unit.Path)
-		wasRunning := r.running(ctx, unit.ServiceName)
-		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
-			return fmt.Errorf("stopping %s: %w", unit.ServiceName, err)
-		}
+		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
+			wasRunning: r.running(ctx, unit.ServiceName)}
+		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
 		defer func() {
-			if err == nil || reachedRestart {
+			if err == nil {
 				return
 			}
 			// shortcut: a unit under an older file name, retired below, is not put back; such an
 			// application stays stopped until an apply succeeds.
-			ctx := context.WithoutCancel(ctx)
-			old := restoreFiles{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
-				manifestWritten: manifestWritten, unitWritten: unitWritten}
-			if restoreErr := r.restore(ctx, unit, old, wasRunning); restoreErr != nil {
+			if restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); restoreErr != nil {
 				err = fmt.Errorf("%w; putting the previous version back: %w", err, restoreErr)
 			}
 		}()
+		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
+			return fmt.Errorf("stopping %s: %w", unit.ServiceName, err)
+		}
 	}
-
-	// Manifest may contain resolved secrets: readable by the agent user only.
-	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
-		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
-	}
-	manifestWritten = true
 
 	// Retire units for this app under another file name (older podcd).
 	for _, stale := range r.unitFilesFor(app.Name) {
@@ -412,15 +423,20 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		}
 	}
 
-	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
+	// Two renames are not atomic together; the unit records the manifest's hash, so the planner sees a
+	// half-replaced pair as drift, and a failure here puts the old pair back.
+	if err := r.commit(newManifest); err != nil {
+		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
+	}
+	replaced.manifest = true
+	if err := r.commit(newUnit); err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
-	unitWritten = true
+	replaced.unit = true
 
 	if err := r.daemonReload(ctx); err != nil {
 		return err
 	}
-	reachedRestart = true // the restart is the start; a failed one is reported, not undone
 	if _, err := r.systemctlRun(ctx, "restart", unit.ServiceName); err != nil {
 		return fmt.Errorf("starting %s: %w%s", unit.ServiceName, err, r.diagnose(ctx, app.Name))
 	}
@@ -441,41 +457,58 @@ func (r *Runtime) running(ctx context.Context, service string) bool {
 	return false
 }
 
-// restoreFiles is what an apply found on disk, and which of those files it went on to replace.
-type restoreFiles struct {
-	manifest, unit               []byte
-	hadUnit                      bool
-	manifestWritten, unitWritten bool
+// previousVersion is what an apply found on disk and running before it stopped the application.
+type previousVersion struct {
+	manifest, unit []byte
+	hadUnit        bool
+	wasRunning     bool
 }
 
-// restore writes back the files an apply replaced (removing the unit when there was none), reloads systemd
-// when the unit changed, and starts the service again when it was running. Systemd still has the old unit
-// loaded (the apply failed before its restart), so the start runs even when the reload fails; it does not
-// run when a file could not be put back.
-func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old restoreFiles, start bool) error {
-	if old.manifestWritten {
-		if err := atomicfile.Write(unit.ManifestPath, old.manifest, 0o600); err != nil {
+// replacedFiles are the files an apply has put in place so far.
+type replacedFiles struct{ manifest, unit bool }
+
+// restore puts back the files an apply replaced, in reverse order (removing the unit when there was none),
+// reloads systemd when the unit changed, and starts the old version again when it was running, then checks
+// that it runs. It does not start anything when a file could not be put back: the pair on disk would be
+// neither version. A start runs even when the reload fails, because the unit systemd then has loaded is
+// either the old one or the new one with the old manifest, which a failed reload cannot fix.
+func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousVersion, replaced replacedFiles) error {
+	put := func(path string, data []byte, mode os.FileMode) error {
+		s, err := r.stage(path, data, mode)
+		if err != nil {
 			return err
 		}
+		defer s.Discard()
+		return r.commit(s)
 	}
-	var errs []error
-	if old.unitWritten {
+	if replaced.unit {
 		var err error
 		if old.hadUnit {
-			err = atomicfile.Write(unit.Path, old.unit, 0o644)
+			err = put(unit.Path, old.unit, 0o644)
 		} else {
 			err = removeIfExists(unit.Path)
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("unit: %w", err)
 		}
+	}
+	if replaced.manifest {
+		if err := put(unit.ManifestPath, old.manifest, 0o600); err != nil {
+			return fmt.Errorf("manifest: %w", err)
+		}
+	}
+	var errs []error
+	if replaced.unit {
 		if err := r.daemonReload(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if start {
+	if old.wasRunning {
 		if _, err := r.systemctlRun(ctx, "start", unit.ServiceName); err != nil {
 			errs = append(errs, fmt.Errorf("starting %s: %w", unit.ServiceName, err))
+		} else if out, err := r.systemctlRun(ctx, "show", "--property=ActiveState", "--value", unit.ServiceName); err == nil &&
+			!slices.Contains([]string{"active", "activating", "reloading"}, strings.TrimSpace(out)) {
+			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, strings.TrimSpace(out)))
 		}
 	}
 	return errors.Join(errs...)
