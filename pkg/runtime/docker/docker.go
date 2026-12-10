@@ -337,6 +337,11 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) error {
 	if err != nil {
 		return err
 	}
+	// A killed apply leaves its staged files behind, the manifest's and the compose file's with resolved
+	// secrets; the reconcile lock keeps any other apply of this application away.
+	for _, path := range []string{unit.ManifestPath, unit.Path, r.composePath(app.Name)} {
+		_ = atomicfile.Sweep(path)
+	}
 	if err := atomicfile.Write(unit.ManifestPath, unit.Manifest, 0o600); err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
@@ -424,6 +429,7 @@ func (r *Runtime) Remove(ctx context.Context, app string) error {
 		if err := removeIfExists(path); err != nil {
 			return fmt.Errorf("removing %s: %w", path, err)
 		}
+		_ = atomicfile.Sweep(path) // what a killed apply staged
 	}
 	if err := os.RemoveAll(r.projectDir(app)); err != nil {
 		return fmt.Errorf("removing %s: %w", r.projectDir(app), err)
