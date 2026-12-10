@@ -471,7 +471,8 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				e.log.Debug("change", "app", action.App, "detail", d)
 			}
 			if err := e.rt.Apply(ctx, *action.Application); err != nil {
-				if errors.Is(err, runtime.ErrRolledBack) {
+				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt.
+				if errors.Is(err, runtime.ErrRolledBack) && ctx.Err() == nil {
 					hash := action.Application.SpecHash()
 					n := st.RecordRolledBack(*action.Application, rev, err, time.Now())
 					e.log.Warn("update failed, previous version back", "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)

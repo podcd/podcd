@@ -46,6 +46,7 @@ type fakeRuntime struct {
 	loginErr error
 
 	applyErr   error
+	onApply    func() // called inside Apply, e.g. to cancel the reconcile
 	inspectErr error
 	removeErr  map[string]error
 	unhealthy  map[string]bool
@@ -80,6 +81,9 @@ func (f *fakeRuntime) Apply(_ context.Context, app model.Application) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tried++
+	if f.onApply != nil {
+		f.onApply()
+	}
 	if f.applyErr != nil {
 		return f.applyErr
 	}
@@ -601,6 +605,21 @@ func TestAnInterruptedUpdateIsNotSkippedAsDegraded(t *testing.T) {
 	rt.applyErr = nil
 	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
 		t.Fatalf("applies tried %d, %v; want the interrupted update applied", rt.tried, err)
+	}
+}
+
+// An apply cancelled by a signal is no attempt: with retryLimit 0 an agent restart would degrade the version.
+func TestACancelledApplyIsNoAttempt(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	e.cfg.RetryLimit = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt.onApply = cancel
+	_, _ = e.Reconcile(ctx, Options{})
+	if st, _ := e.store.Load(); st.Applications["api"].OutOfSync != nil {
+		t.Fatalf("a cancelled apply was counted: %+v", st.Applications["api"].OutOfSync)
 	}
 }
 
