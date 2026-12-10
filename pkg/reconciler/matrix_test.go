@@ -652,8 +652,10 @@ func (r *mxRun) checkEnd() {
 
 // stuck reports an app that did not converge: a design question when api's own, explained failure (or
 // stops every pass before it, as the docs say the first failure does; else a violation (a refusal included).
+// inv6: a failed recovery of an interrupted update stops only its own app.
 func (r *mxRun) stuck(name, what string) {
-	if name != "api" && r.settled && strings.Contains(r.lastErr, "applying api") && strings.Contains(r.lastErr, "injected") {
+	if name != "api" && r.settled && strings.Contains(r.lastErr, "applying api") && strings.Contains(r.lastErr, "injected") &&
+		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api") {
 		r.design = append(r.design, fmt.Sprintf("inv6: %s %s: api's failure stops every pass first: %s", name, what, firstLine(r.lastErr)))
 		return
 	}

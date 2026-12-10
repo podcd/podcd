@@ -23,6 +23,9 @@ var ErrRolledBack = errors.New("rolled back")
 // ErrWarning matches an Apply error after which the application runs as specified: a note, not a failure.
 var ErrWarning = errors.New("warning")
 
+// ErrRecovery matches an Apply or Restart error after which the version an interrupted update replaced is not back.
+var ErrRecovery = errors.New("recovery failed")
+
 // Runtime manages containerized applications on this host.
 type Runtime interface {
 	// Name identifies the runtime, e.g. "podman".

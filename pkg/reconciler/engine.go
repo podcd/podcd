@@ -569,11 +569,13 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
-// once more (podcd reconcile, degradedRetryInterval), and the failed restarts of applications Git no longer declares:
-// each is tried, and they alone do not stop the pass.
+// once more (podcd reconcile, degradedRetryInterval), the failed restarts of applications Git no longer declares, and
+// the failed recoveries of interrupted updates: each is tried, and they alone do not stop the pass. An application
+// whose recovery failed does nothing more this pass.
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
 	var retries, dropped []error
+	recovering := map[string]bool{}
 	defer func() { retried = errors.Join(append(retries, dropped...)...) }()
 
 	for _, action := range plan.Actions {
@@ -583,11 +585,15 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		if err := ctx.Err(); err != nil {
 			return applied, nil, err
 		}
+		if recovering[action.App] && action.Kind != model.KindNetwork {
+			continue
+		}
 
 		if action.Kind == model.KindNetwork {
-			// A late delete waits on updates moving off the network; one that rolled back still runs on it.
-			if action.Type == model.ActionDelete && len(retries) > 0 {
-				e.log.Info("network kept: an update this pass rolled back", "network", action.App)
+			// A late delete waits on updates moving off the network; one that rolled back or was not put back is
+			// still on it.
+			if action.Type == model.ActionDelete && (len(retries) > 0 || len(recovering) > 0) {
+				e.log.Info("network kept: an update this pass rolled back or was not put back", "network", action.App)
 				continue
 			}
 			if err := e.applyNetwork(ctx, action); err != nil {
@@ -637,6 +643,11 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 						continue
 					}
 				}
+				if errors.Is(err, runtime.ErrRecovery) && ctx.Err() == nil { // this application stops, the others go on
+					recovering[action.App] = true
+					dropped = append(dropped, fmt.Errorf("applying %s: %w", action.App, err))
+					continue
+				}
 				return applied, nil, fmt.Errorf("applying %s: %w", action.App, err)
 			}
 			st.RecordApplied(*action.Application, rev, time.Now())
@@ -648,7 +659,8 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				e.log.Warn("restarted with a warning", "app", action.App, "warning", err)
 				err = nil
 			}
-			if err != nil && action.Application == nil && ctx.Err() == nil { // not in Git: the others go on
+			if err != nil && (action.Application == nil || errors.Is(err, runtime.ErrRecovery)) && ctx.Err() == nil { // the others go on
+				recovering[action.App] = errors.Is(err, runtime.ErrRecovery)
 				dropped = append(dropped, fmt.Errorf("restarting %s: %w", action.App, err))
 				continue
 			}

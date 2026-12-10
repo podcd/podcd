@@ -306,7 +306,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 				a.marker, carried = m, true
 				defer func() {
 					if err != nil {
-						err = fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)
+						err = mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)}
 					}
 					if err == nil || restored {
 						a.marker = nil
@@ -377,6 +377,11 @@ type mxWarning struct{ error }
 
 func (e mxWarning) Is(target error) bool { return target == runtime.ErrWarning }
 
+type mxRecovery struct{ error }
+
+func (e mxRecovery) Is(target error) bool { return target == runtime.ErrRecovery }
+func (e mxRecovery) Unwrap() error        { return e.error }
+
 func (e mxRolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
 func (e mxRolledBack) Unwrap() error        { return e.error }
 
@@ -411,7 +416,7 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 		a.unit, a.manifest = m.unit, m.manifest
 		if m.wasRunning {
 			if err := h.start(name, a.unit, a.manifest); err != nil {
-				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", name, err)
+				return mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", name, err)}
 			}
 		}
 		a.marker = nil

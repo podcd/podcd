@@ -468,17 +468,17 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		switch _, restoreErr := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); {
 		case restoreErr == nil: // back as it was
 			if err := atomicfile.Remove(marker); err != nil {
-				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+				return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)}
 			}
 		case !r.onDisk(unit, *old):
-			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, restoreErr)
+			return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, restoreErr)}
 		default:
 			// Its files are back but it did not run again: the marker stays until a version runs, and the update
 			// goes on, so a version that cannot start does not block the next.
 			wasRunning = old.WasRunning
 			defer func() {
 				if err != nil {
-					err = fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, restoreErr, err)
+					err = recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, restoreErr, err)}
 				}
 			}()
 		}
@@ -693,6 +693,12 @@ type rolledBack struct{ error }
 func (e rolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
 func (e rolledBack) Unwrap() error        { return e.error }
 
+// recovery is the error of an apply or restart that could not put back the version an interrupted update replaced.
+type recovery struct{ error }
+
+func (e recovery) Is(target error) bool { return target == runtime.ErrRecovery }
+func (e recovery) Unwrap() error        { return e.error }
+
 // warning is a successful apply's note.
 type warning struct{ error }
 
@@ -892,7 +898,7 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 		return warning{note}
 	case old != nil:
 		if _, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); err != nil {
-			return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)
+			return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)}
 		}
 		return atomicfile.Remove(marker) // back as it was
 	}
