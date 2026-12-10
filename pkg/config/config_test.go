@@ -556,8 +556,9 @@ func TestHostPortConflictsTreatEveryAddressAsOverlapping(t *testing.T) {
 	}{
 		{"", "127.0.0.1", true}, {"0.0.0.0", "10.0.0.1", true}, {"10.0.0.1", "::", true}, {"10.0.0.1", "10.0.0.1", true},
 		{"10.0.0.1", "10.0.0.2", false}, {"::0", "127.0.0.1", true}, {"0:0:0:0:0:0:0:0", "::1", true},
-		{"::1", "0:0:0:0:0:0:0:1", true}, {"::ffff:127.0.0.1", "127.0.0.1", true}, {"0.0.0.0", "::1", false},
-		{"0.0.0.0", "fd00::1", false}, {"0.0.0.0", "::", true}, {"", "fd00::1", true},
+		{"::1", "0:0:0:0:0:0:0:1", true}, {"::ffff:127.0.0.1", "127.0.0.1", true}, {"0.0.0.0", "::1", true},
+		{"::1", "0.0.0.0", true}, {"0.0.0.0", "fd00::1", true}, {"0.0.0.0", "::", true}, {"", "fd00::1", true},
+		{"127.0.0.1", "::1", false}, {"10.0.0.1", "fd00::1", false},
 	} {
 		if got := len(checkHostPortConflicts(apps(tc.a, tc.b))) > 0; got != tc.clash {
 			t.Errorf("%q and %q: clash %v, want %v", tc.a, tc.b, got, tc.clash)

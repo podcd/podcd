@@ -570,7 +570,7 @@ func overlay(layers []layer, pick func(layer) map[string]Override, name, kind st
 }
 
 // checkHostPortConflicts catches two applications publishing the same host port. An empty, 0.0.0.0 or ::
-// host IP binds every address, so it clashes with any address on that port.
+// host IP binds every address of both families, so it clashes with any address on that port.
 func checkHostPortConflicts(apps []model.Application) []error {
 	type key struct {
 		port  int
@@ -594,8 +594,8 @@ func checkHostPortConflicts(apps []model.Application) []error {
 }
 
 // addressesOverlap reports whether two host IPs, validated by podToApplication, can bind the same port: equal
-// addresses, an empty or IPv6 unspecified address (every address of both families), or 0.0.0.0 with any
-// IPv4 address. 0.0.0.0 and an IPv6 address bind side by side.
+// addresses, or an empty or unspecified address (0.0.0.0 or ::) with any address of either family. Rootless
+// podman's port forwarder binds 0.0.0.0 for IPv6 too, so 0.0.0.0 and ::1 on one port fail at start.
 func addressesOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return true
@@ -604,16 +604,7 @@ func addressesOverlap(a, b string) bool {
 	if ipA == nil || ipB == nil {
 		return a == b
 	}
-	v4 := func(ip net.IP) bool { return ip.To4() != nil }
-	switch {
-	case ipA.Equal(ipB):
-		return true
-	case ipA.IsUnspecified() && !v4(ipA), ipB.IsUnspecified() && !v4(ipB):
-		return true
-	case ipA.IsUnspecified() && v4(ipB), ipB.IsUnspecified() && v4(ipA):
-		return v4(ipA) && v4(ipB)
-	}
-	return false
+	return ipA.Equal(ipB) || ipA.IsUnspecified() || ipB.IsUnspecified()
 }
 
 func comparePorts(a, b model.Port) int {
