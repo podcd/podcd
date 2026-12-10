@@ -71,6 +71,9 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 		m.loaded, _ = os.ReadFile(m.unit.Path)
 	case "start", "restart":
 		m.calls["start"]++
+		if m.loaded == nil {
+			return "", errors.New("Unit podcd-api.service not found.")
+		}
 		if verb == "start" && m.active {
 			return "", nil
 		}
@@ -350,4 +353,31 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireGone("a removal", leftovers)
+}
+
+// A manifest without its unit (a first apply killed between its two renames) had nothing running: even when
+// systemd cannot be asked, the rollback removes the new unit and starts nothing.
+func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}, showFails: true}
+	r, _ := newRuntime(t, m.run)
+	old := writeUnit(t, r, app("api"), true)
+	if err := os.Remove(old.Path); err != nil {
+		t.Fatal(err)
+	}
+	m.unit = old
+	next := app("api")
+	next.UserNS = "keep-id"
+	err := r.Apply(context.Background(), next)
+	if err == nil || strings.Contains(err.Error(), "putting the previous version back") {
+		t.Errorf("want only the failed start, got %v", err)
+	}
+	if _, statErr := os.Stat(old.Path); !os.IsNotExist(statErr) {
+		t.Errorf("the new unit was left in place: %v", statErr)
+	}
+	if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
+		t.Errorf("the manifest is not the previous one:\n%s", got)
+	}
+	if m.active || m.pending || m.autoRestart || m.loaded != nil {
+		t.Errorf("something runs or is loaded: active %v pending %v restarting %v loaded %q", m.active, m.pending, m.autoRestart, m.loaded)
+	}
 }
