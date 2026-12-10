@@ -371,14 +371,17 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
 	defer newUnit.Discard()
-	// Images are pulled first, missing ones and those with pullPolicy Always: a pull that fails leaves the old
-	// version as it was.
+	// Images are pulled first, missing ones and those with pullPolicy Always: a pull that fails, or a missing
+	// pullPolicy Never image, leaves the old version as it was.
 	for _, name := range slices.Sorted(maps.Keys(cf.Services)) {
 		s := cf.Services[name]
 		if s.PullPolicy != "always" {
 			if _, err := r.dockerRun(ctx, "image", "inspect", "--format", "{{.Id}}", s.Image); err == nil {
 				continue
 			}
+		}
+		if s.PullPolicy == "never" {
+			return fmt.Errorf("%s for %s is not on this host and its imagePullPolicy is Never", s.Image, app.Name)
 		}
 		if _, err := r.dockerRun(ctx, "pull", "--quiet", s.Image); err != nil {
 			return fmt.Errorf("pulling %s for %s: %w", s.Image, app.Name, err)

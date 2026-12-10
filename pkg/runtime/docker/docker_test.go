@@ -370,6 +370,13 @@ func TestApplyFailsBeforeTouchingTheOldVersion(t *testing.T) {
 				}
 				return "", nil // present here
 			}},
+		{"never image missing", "docker.io/library/nginx:2 for web is not on this host and its imagePullPolicy is Never", withPullPolicy(appImage("web", "docker.io/library/nginx:2"), "Never"),
+			func(_ string, args []string) (string, error) {
+				if args[0] == "image" && slices.Contains(args, "docker.io/library/nginx:2") {
+					return "", errors.New("no such image")
+				}
+				return "", nil // a pull would work
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, tc.respond)
@@ -382,8 +389,8 @@ func TestApplyFailsBeforeTouchingTheOldVersion(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "previous version") {
 				t.Fatalf("want %q and nothing put back, got %v", tc.want, err)
 			}
-			if f.has("compose") {
-				t.Fatalf("nothing is brought up or down: %+v", f.calls)
+			if f.has("compose") || tc.name == "never image missing" && f.has("pull") {
+				t.Fatalf("nothing is pulled, brought up or down: %+v", f.calls)
 			}
 			fileIs(t, u.Path, u.Content)
 			fileIs(t, u.ManifestPath, u.Manifest)
