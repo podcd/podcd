@@ -396,7 +396,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
 		oldUnit, unitErr := os.ReadFile(unit.Path)
 		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
-			wasRunning: r.running(ctx, unit.ServiceName)}
+			wasRunning: r.running(context.WithoutCancel(ctx), unit.ServiceName)} // a cancelled read is no answer
 		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
 		defer func() {
 			if err == nil {

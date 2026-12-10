@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/podcd/podcd/internal/atomicfile"
+	"github.com/podcd/podcd/internal/subprocess"
 	"github.com/podcd/podcd/pkg/renderer"
 )
 
@@ -205,5 +206,31 @@ func TestAPreviousVersionThatDoesNotComeBackIsReported(t *testing.T) {
 		if m.active {
 			t.Errorf("%s: the model says it runs", name)
 		}
+	}
+}
+
+// An apply cancelled before it starts (the agent stopping) does not start an application that was stopped.
+func TestACancelledApplyLeavesAStoppedApplicationStopped(t *testing.T) {
+	m := &systemdModel{calls: map[string]int{}}
+	r, _ := newRuntime(t, m.run)
+	run := r.exec
+	r.exec = func(ctx context.Context, c subprocess.Command) (string, error) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return run(ctx, c)
+	}
+	old := writeUnit(t, r, app("api"), true)
+	m.unit, m.loaded = old, old.Content
+	next := app("api")
+	next.UserNS = "keep-id"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.Apply(ctx, next); err == nil {
+		t.Fatal("a cancelled apply should fail")
+	}
+	requirePrevious(t, old, m, false)
+	if m.calls["start"] != 0 {
+		t.Error("a stopped application was started")
 	}
 }
