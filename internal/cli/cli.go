@@ -163,7 +163,12 @@ func withEngineArgs(f *configFlags, body func(context.Context, *environment, *co
 // the process, so a slow shutdown (an apply putting the previous version back, logins being revoked) can be
 // cut short.
 func interruptContext() (context.Context, context.CancelFunc) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigs := []os.Signal{syscall.SIGTERM}
+	// Started with SIGINT ignored (a background job of a script, nohup), it stays ignored: Notify would undo that.
+	if !signal.Ignored(os.Interrupt) {
+		sigs = append(sigs, os.Interrupt)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	context.AfterFunc(ctx, stop)
 	return ctx, stop
 }

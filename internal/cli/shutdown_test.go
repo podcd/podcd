@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -92,5 +94,47 @@ func TestASecondInterruptEndsTheProcess(t *testing.T) {
 			_ = cmd.Process.Kill()
 			t.Fatal("a second interrupt did not end the slow shutdown")
 		}
+	}
+}
+
+// A process started with SIGINT ignored keeps ignoring it.
+func TestAnIgnoredInterruptStaysIgnored(t *testing.T) {
+	if os.Getenv("PODCD_TEST_INTERRUPT_CHILD") == "ignored" {
+		signal.Ignore(os.Interrupt) // as a shell starts a background job
+		ctx, stop := interruptContext()
+		defer stop()
+		fmt.Println("ready")
+		select {
+		case <-ctx.Done():
+			fmt.Println("cancelled")
+			os.Exit(1)
+		case <-time.After(time.Second):
+			fmt.Println("still running")
+			os.Exit(0)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGINT to send")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAnIgnoredInterruptStaysIgnored$") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "PODCD_TEST_INTERRUPT_CHILD=ignored")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(stdout)
+	var seen []string
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
+		seen = append(seen, line)
+		if line == "ready" {
+			_ = cmd.Process.Signal(os.Interrupt)
+		}
+	}
+	if err := cmd.Wait(); err != nil || !slices.Contains(seen, "still running") {
+		t.Fatalf("want the interrupt ignored, got %v, output %q", err, seen)
 	}
 }
