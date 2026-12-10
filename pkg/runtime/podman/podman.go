@@ -397,13 +397,16 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	defer newUnit.Discard()
 
 	var replaced replacedFiles
-	retired := false // a unit of this application under an older file name was stopped and removed
+	retiring, retired := false, false // a unit of this application under an older file name: being retired, or stopped and removed
 	if oldManifest, readErr := os.ReadFile(unit.ManifestPath); readErr == nil {
 		oldUnit, unitErr := os.ReadFile(unit.Path)
-		// Without a unit file nothing ran; asking would count a failed query as running. A cancelled read is no
-		// answer, so the state is read with an uncancelled context.
+		// A state systemd does not give counts as running when the unit file is there: starting a stopped
+		// application is a smaller harm than leaving a running one down. A service that runs counts even with its
+		// unit file deleted: it cannot come back, and the error says so. A cancelled read is no answer, so the
+		// state is read with an uncancelled context.
+		state, stateErr := r.activeState(context.WithoutCancel(ctx), unit.ServiceName)
 		old := previousVersion{manifest: oldManifest, unit: oldUnit, hadUnit: unitErr == nil,
-			wasRunning: unitErr == nil && r.running(context.WithoutCancel(ctx), unit.ServiceName)}
+			wasRunning: slices.Contains([]string{"active", "activating", "reloading"}, state) || stateErr != nil && unitErr == nil}
 		// Set before the stop: a stop that fails or is cut short has stopped the application all the same.
 		defer func() {
 			if err == nil {
@@ -413,12 +416,14 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			switch note, restoreErr := r.restore(context.WithoutCancel(ctx), unit, old, replaced); {
 			case restoreErr != nil:
 				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+			case old.wasRunning:
+				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
 				// application stays stopped until an apply succeeds.
 				err = fmt.Errorf("%w\nthe previous version ran under an older unit name and stays stopped until an apply succeeds", err)
-			case old.wasRunning:
-				err = fmt.Errorf("%w\nthe previous version runs again%s", err, note)
+			case retiring:
+				err = fmt.Errorf("%w\nthe previous version's files are back; its unit under an older name may still run", err)
 			default:
 				err = fmt.Errorf("%w\nthe previous version is back, stopped as it was", err) // a note comes only with a restart
 			}
@@ -433,10 +438,13 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		if stale == unit.Path {
 			continue
 		}
-		retired = true
+		// stopUnitFile deletes the manifest the old unit names, normally this application's: the rollback
+		// writes it back.
+		retiring, replaced.manifest = true, true
 		if err := r.stopUnitFile(ctx, stale); err != nil {
 			return err
 		}
+		retired = true
 	}
 
 	// Two renames are not atomic together; the unit records the manifest's hash, so the planner sees a
@@ -459,18 +467,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	return nil
 }
 
-// running reports whether systemd has the service active or on its way there. A state it cannot read
-// counts as running: starting a stopped application is a smaller harm than leaving a running one down.
-func (r *Runtime) running(ctx context.Context, service string) bool {
+// activeState reads systemd's ActiveState of the service: inactive for a unit systemd does not know.
+func (r *Runtime) activeState(ctx context.Context, service string) (string, error) {
 	out, err := r.systemctlRun(ctx, "show", "--property=ActiveState", "--value", service)
-	if err != nil {
-		return true
-	}
-	switch strings.TrimSpace(out) {
-	case "active", "activating", "reloading":
-		return true
-	}
-	return false
+	return strings.TrimSpace(out), err
 }
 
 // previousVersion is what an apply found on disk and running before it stopped the application.
@@ -489,7 +489,8 @@ type replacedFiles struct{ manifest, unit bool }
 // or waiting to restart (Restart=always). So restore first stops the service with the new files still on disk:
 // the job ends, and kube down takes down what the new version played. Then it puts the unit back (or removes
 // it), then the manifest, reloads, and restarts the old version if it was running; a restart, unlike a start,
-// is never folded into a start job the stop could not end. It requires the old version active afterwards.
+// is never folded into a start job the stop could not end. It requires the old version active afterwards when
+// systemd tells its state.
 // Before the unit was replaced nothing new ran, so a start suffices. It does not start anything when a file
 // could not be put back: the pair on disk would be neither version. When the reload fails, the restart plays
 // whatever unit systemd still has loaded with the old manifest, as systemd's own restart would.
@@ -538,10 +539,9 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		}
 		if _, err := r.systemctlRun(ctx, verb, unit.ServiceName); err != nil {
 			errs = append(errs, fmt.Errorf("starting %s: %w", unit.ServiceName, err))
-		} else if out, err := r.systemctlRun(ctx, "show", "--property=ActiveState", "--value", unit.ServiceName); err == nil &&
-			!slices.Contains([]string{"active", "reloading"}, strings.TrimSpace(out)) {
+		} else if state, err := r.activeState(ctx, unit.ServiceName); err == nil && !slices.Contains([]string{"active", "reloading"}, state) {
 			// activating, after the start returned, is a version that exited and waits to restart.
-			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, strings.TrimSpace(out)))
+			errs = append(errs, fmt.Errorf("%s is %s after its start", unit.ServiceName, state))
 		}
 	}
 	if len(errs) > 0 || stopErr != nil && !old.wasRunning {
@@ -549,7 +549,7 @@ func (r *Runtime) restore(ctx context.Context, unit renderer.Unit, old previousV
 		return "", errors.Join(append([]error{stopErr}, errs...)...)
 	}
 	if stopErr != nil {
-		note = fmt.Sprintf(" (%v)", stopErr)
+		note = " (" + strings.ReplaceAll(stopErr.Error(), "\n", "; ") + ")" // the error's last line stays one line
 	}
 	return note, nil
 }

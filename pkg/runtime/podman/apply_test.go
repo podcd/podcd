@@ -59,7 +59,7 @@ func (m *systemdModel) run(bin string, args []string) (string, error) {
 		return "inactive\n", nil
 	case "stop":
 		if m.failing("stop-refused") { // never queued: nothing changes
-			return "", errors.New("Failed to connect to bus")
+			return "", errors.New("Failed to stop podcd-api.service: Access denied\nSee system logs for details.")
 		}
 		if m.active || m.pending || m.autoRestart {
 			m.downed, _ = os.ReadFile(m.unit.ManifestPath) // ExecStopPost: kube down on the manifest on disk
@@ -321,8 +321,8 @@ func TestARollbackRestartReplacesThePendingStart(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
 	old, m, err := applyFailingWith(t, true, m)
 	if err == nil || strings.Contains(err.Error(), "putting the previous version back") ||
-		!strings.Contains(err.Error(), "\nthe previous version runs again (stopping the new version: ") {
-		t.Errorf("want the old version reported running, with the refused stop as a note, got %v", err)
+		!strings.HasSuffix(err.Error(), "\nthe previous version runs again (stopping the new version: Failed to stop podcd-api.service: Access denied; See system logs for details.)") {
+		t.Errorf("want the old version reported running, with the refused stop as a one-line note, got %v", err)
 	}
 	requirePrevious(t, old, m, true)
 }
@@ -400,23 +400,83 @@ func TestARefusedStopWithNothingToRunIsReported(t *testing.T) {
 	}
 }
 
-// A unit of the application under an older file name is retired, not put back: the error says so.
-func TestARetiredUnitIsReportedStopped(t *testing.T) {
-	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}}
+// applyOverLegacy applies a changed version of an application whose unit, under an older file name too when
+// current is set, names the application's manifest.
+func applyOverLegacy(t *testing.T, current bool, m *systemdModel) (renderer.Unit, error) {
+	t.Helper()
 	r, _ := newRuntime(t, m.run)
+	r.commit = func(s *atomicfile.Staged) error {
+		if m.failing("commit") {
+			return errors.New("rename: input/output error")
+		}
+		return s.Commit()
+	}
 	old := writeUnit(t, r, app("api"), true)
-	legacy := filepath.Join(r.unitDir, "podcd-agent-api.kube")
-	if err := os.Rename(old.Path, legacy); err != nil {
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-agent-api.kube"), old.Content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m.unit, m.loaded = old, old.Content
+	if !current {
+		if err := os.Remove(old.Path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.unit, m.loaded, m.playedUnit, m.played = old, old.Content, old.Content, old.Manifest
 	next := app("api")
 	next.UserNS = "keep-id"
-	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version ran under an older unit name and stays stopped until an apply succeeds") {
-		t.Errorf("want the retired unit reported, got %v", err)
+	return old, r.Apply(context.Background(), next)
+}
+
+// A unit of the application under an older file name is retired, not put back: the error says so, and the
+// manifest the retired unit named is written back whichever step failed after it went.
+func TestARetiredUnitIsReportedStopped(t *testing.T) {
+	for step, fail := range map[string]map[string][]int{"the start": {"start-fails": {1}}, "the manifest": {"commit": {1}}} {
+		m := &systemdModel{fail: fail, calls: map[string]int{}}
+		old, err := applyOverLegacy(t, false, m)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version ran under an older unit name and stays stopped until an apply succeeds") {
+			t.Errorf("%s failing: want the retired unit reported, got %v", step, err)
+		}
+		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
+			t.Errorf("%s failing: the manifest is not the previous one:\n%s", step, got)
+		}
+	}
+}
+
+// A unit under an older file name whose stop is refused is not reported stopped.
+func TestARefusedRetireIsNotReportedStopped(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"stop-refused": {2}}, calls: map[string]int{}}
+	old, err := applyOverLegacy(t, false, m)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's files are back; its unit under an older name may still run") {
+		t.Errorf("want the refused retire reported, got %v", err)
 	}
 	if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
 		t.Errorf("the manifest is not the previous one:\n%s", got)
+	}
+}
+
+// With a unit under an older file name retired beside the current one, a running application runs again.
+func TestARetiredUnitBesideTheCurrentOneRunsAgain(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}, active: true}
+	old, err := applyOverLegacy(t, true, m)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version runs again") {
+		t.Errorf("want the old version reported running, got %v", err)
+	}
+	requirePrevious(t, old, m, true)
+}
+
+// A service systemd still runs after its unit file was deleted is not reported stopped as it was: the old
+// version cannot come back, and the error says so.
+func TestARunningServiceWithoutItsFileIsNotReportedStopped(t *testing.T) {
+	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}}
+	r, _ := newRuntime(t, m.run)
+	old := writeUnit(t, r, app("api"), true)
+	if err := os.Remove(old.Path); err != nil {
+		t.Fatal(err)
+	}
+	m.unit, m.loaded, m.playedUnit, m.played, m.active = old, old.Content, old.Content, old.Manifest, true
+	next := app("api")
+	next.UserNS = "keep-id"
+	err := r.Apply(context.Background(), next)
+	if err == nil || !strings.Contains(err.Error(), "\nputting the previous version back: ") {
+		t.Errorf("want the old version reported not back, got %v", err)
 	}
 }
