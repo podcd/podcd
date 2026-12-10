@@ -9,6 +9,7 @@ import (
 
 	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/planner"
 	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 )
@@ -338,6 +339,51 @@ func TestASubnetIsHandedOverOnlyByANetworkNothingIsOn(t *testing.T) {
 				t.Fatalf("want %s\ngot  %v, %v", want, err, desired.Networks)
 			}
 		})
+	}
+}
+
+// A network Git dropped that stays says why. Under a foreign application a pruning pass holds it: in the pass error
+// and the plan. Kept for another reason, an application whose removal is refused or pruning being off, the plan says
+// which application still uses it.
+func TestADroppedNetworkThatStaysSaysWhy(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	front, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	network := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+		UnitFileHash: model.HashBytes(front.Content), UnitContent: front.Content, Exists: true}
+	reason := func(actual model.ActualState, prune bool) (string, error) {
+		desired := model.DesiredState{}
+		protected, err := refuseConflicts(&desired, actual, rend, prune, nil, nil)
+		plan, perr := planner.Build(desired, actual, rend, planner.Options{Prune: prune, Protected: protected, Held: heldNetworks(err)})
+		if perr != nil || len(plan.Actions) == 0 {
+			t.Fatalf("plan: %v, %+v", perr, plan.Actions)
+		}
+		for _, a := range plan.Actions {
+			if a.Kind == model.KindNetwork && a.App == "front" && a.Type == model.ActionNoOp {
+				return a.Reason, err
+			}
+		}
+		t.Fatalf("want front kept in the plan, with why, got %+v", plan.Actions)
+		return "", nil
+	}
+	foreign := model.ActualState{Apps: map[string]model.ActualApp{"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}},
+		Networks: map[string]model.ActualNetwork{"front": network}}
+	held := `Git dropped it, but foreign application legacy uses it; waiting until it leaves`
+	if got, err := reason(foreign, true); got != "held: "+held || err == nil || !strings.Contains(err.Error(), `network "front" is held: `+held) {
+		t.Errorf("pruning, a foreign application: want front held in the plan and the pass error, got %q, %v", got, err)
+	}
+	kept := "kept: no longer needed by anything in Git, but application legacy on this host still uses it"
+	if got, err := reason(foreign, false); got != kept || err != nil {
+		t.Errorf("not pruning: want %q and no error, got %q, %v", kept, got, err)
+	}
+	refused := model.ActualState{Apps: map[string]model.ActualApp{"twice": {Name: "twice", Managed: true, UnitFile: "/units/podcd-twice.kube", Conflict: "two unit files", UnitContent: on}},
+		Networks: map[string]model.ActualNetwork{"front": network}}
+	kept = "kept: no longer needed by anything in Git, but application twice on this host still uses it"
+	if got, err := reason(refused, true); got != kept || err == nil || !strings.Contains(err.Error(), "two unit files") {
+		t.Errorf("pruning, a refused application: want %q beside its refusal, got %q, %v", kept, got, err)
 	}
 }
 

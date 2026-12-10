@@ -117,8 +117,10 @@ func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
 	if slices.Contains(rt.removed, "old") {
 		t.Fatalf("runtime.Remove was called for an application only labels name: %v", rt.removed)
 	}
-	if len(rt.networksRemoved) > 0 || strings.Join(all.InUse, ",") != "front" {
-		t.Fatalf("want front left and reported as in use, got removed %v, in use %v", rt.networksRemoved, all.InUse)
+	for _, res := range []RemoveResult{all, pruned} {
+		if len(rt.networksRemoved) > 0 || strings.Join(res.InUse, ",") != `front (container "old" is attached)` {
+			t.Fatalf("want front left and reported as in use, with why, got removed %v, in use %v", rt.networksRemoved, res.InUse)
+		}
 	}
 }
 
@@ -146,7 +148,7 @@ func TestRemoveAllLeavesTheNetworksOfWhatStays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(rt.networksRemoved, ",") != "free" || strings.Join(res.Networks, ",") != "free" || strings.Join(res.InUse, ",") != "attached,byhand,refused" {
+	if strings.Join(rt.networksRemoved, ",") != "free" || strings.Join(res.Networks, ",") != "free" || strings.Join(res.InUse, ", ") != `attached (container "stray" is attached), byhand (application legacy uses it), refused (application twice uses it)` {
 		t.Fatalf("want free removed and the others reported as in use, got removed %v, result %+v", rt.networksRemoved, res)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/planner"
@@ -21,7 +22,7 @@ type RemoveResult struct {
 	Skipped []string
 	// Unverified are named only by container labels or a set-aside update marker; never touched.
 	Unverified []string
-	// InUse are the networks left because something that stays on the host uses them.
+	// InUse are the networks left because something that stays on the host uses them, each with why.
 	InUse []string
 	// NotFound were asked for by name but are not on this host at all.
 	NotFound []string
@@ -72,13 +73,19 @@ func (e *Engine) Remove(ctx context.Context, names []string, all bool) (RemoveRe
 
 // PruneCandidates returns what a reconcile would delete: managed items Git no longer declares.
 func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, actual model.ActualState, err error) {
+	apps, networks, _, actual, err = e.pruneCandidates(ctx)
+	return apps, networks, actual, err
+}
+
+// pruneCandidates also returns the networks Git dropped that stay, each with why.
+func (e *Engine) pruneCandidates(ctx context.Context) (apps, networks, inUse []string, actual model.ActualState, err error) {
 	desired, _, _, _, err := e.desiredState(ctx)
 	if err != nil {
-		return nil, nil, model.ActualState{}, err
+		return nil, nil, nil, model.ActualState{}, err
 	}
 	actual, err = e.rt.Inspect(ctx)
 	if err != nil {
-		return nil, nil, actual, err
+		return nil, nil, nil, actual, err
 	}
 	wanted := map[string]bool{}
 	for _, app := range desired.Applications {
@@ -93,8 +100,8 @@ func (e *Engine) PruneCandidates(ctx context.Context) (apps, networks []string, 
 	for _, n := range desired.Networks {
 		wantedNet[n.Name] = true
 	}
-	networks, _ = removableNetworks(actual, apps, wantedNet)
-	return apps, networks, actual, nil
+	networks, inUse = removableNetworks(actual, apps, wantedNet)
+	return apps, networks, inUse, actual, nil
 }
 
 // Prune removes only what podcd manages but Git no longer declares.
@@ -105,12 +112,12 @@ func (e *Engine) Prune(ctx context.Context) (RemoveResult, error) {
 	}
 	defer lock.Release()
 
-	apps, networks, actual, err := e.PruneCandidates(ctx)
+	apps, networks, inUse, actual, err := e.pruneCandidates(ctx)
 	if err != nil {
 		return RemoveResult{Failed: map[string]error{}}, err
 	}
 	res := e.removeApps(ctx, apps, networks, actual)
-	res.Unverified = Unverified(actual)
+	res.Unverified, res.InUse = Unverified(actual), inUse
 	return res, nil
 }
 
@@ -128,10 +135,19 @@ func removableNetworks(actual model.ActualState, leaving []string, keep map[stri
 	for _, n := range managedNetworkNames(actual) {
 		switch {
 		case keep[n]:
-		case planner.UsedBy(n, actual, staying) || len(actual.Networks[n].Attached) > 0:
-			inUse = append(inUse, n)
 		default:
-			remove = append(remove, n)
+			var why []string
+			if apps := planner.Users(n, actual, staying); len(apps) > 0 {
+				why = append(why, "application "+strings.Join(apps, ", ")+" uses it")
+			}
+			if c := actual.Networks[n].Attached; len(c) > 0 {
+				why = append(why, fmt.Sprintf("container %q is attached", strings.Join(c, `", "`)))
+			}
+			if len(why) == 0 {
+				remove = append(remove, n)
+				continue
+			}
+			inUse = append(inUse, n+" ("+strings.Join(why, "; ")+")")
 		}
 	}
 	return remove, inUse

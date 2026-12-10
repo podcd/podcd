@@ -198,7 +198,13 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || opts.Held[name] != "" || !cur.Managed || cur.Conflict != "" || UsedBy(name, actual, opts.Protected) || UsedBy(name, actual, opts.Degraded) {
+		if seen[name] || opts.Held[name] != "" || !cur.Managed || cur.Conflict != "" {
+			continue
+		}
+		if apps := append(Users(name, actual, opts.Protected), Users(name, actual, opts.Degraded)...); len(apps) > 0 {
+			slices.Sort(apps)
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, Kind: model.KindNetwork, App: name,
+				Reason: "kept: no longer needed by anything in Git, but application " + strings.Join(slices.Compact(apps), ", ") + " on this host still uses it"})
 			continue
 		}
 		if !opts.Prune {
@@ -281,16 +287,20 @@ func OnDiskSubnet(unit []byte) string {
 // puts back, names this network. An application without a unit names none: Inspect lists its containers on a
 // network as attached.
 func UsedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
+	return len(Users(network, actual, apps)) > 0
+}
+
+// Users names those of these applications that use the network, as UsedBy reads it, sorted.
+func Users[V any](network string, actual model.ActualState, apps map[string]V) []string {
 	ref := "Network=" + renderer.NetworkFileName(network)
-	for app := range apps {
+	var out []string
+	for _, app := range slices.Sorted(maps.Keys(apps)) {
 		cur := actual.Apps[app]
-		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
-			if strings.TrimSpace(line) == ref {
-				return true
-			}
+		if slices.ContainsFunc(strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n"), func(line string) bool { return strings.TrimSpace(line) == ref }) {
+			out = append(out, app)
 		}
 	}
-	return false
+	return out
 }
 
 // changedNetworks lists an application's networks this plan recreates, sorted.

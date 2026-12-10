@@ -93,7 +93,7 @@ podcd remove      # stop and remove applications directly, without consulting Gi
 podcd teardown    # remove --all, then uninstall; --purge-state and --purge-config to also delete local state/config
 ```
 
-None of them touches an application whose [ownership](../overview.md#ownership) is not established: one only container labels name is listed as `ownership not verified, left alone`. `podcd plan` lists what it leaves alone with `=`: extraneous and unverified applications, held networks.
+None of them touches an application whose [ownership](../overview.md#ownership) is not established: one only container labels name is listed as `ownership not verified, left alone`. A network they leave is listed with why (`networks in use, left alone: ...`). `podcd plan` lists what it leaves alone with `=`: extraneous and unverified applications, held and kept networks.
 
 ## Shell completion
 

@@ -359,10 +359,26 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 	}
-	// A network Git dropped is not removed under a container that is not podcd's.
+	// A network Git dropped is not removed under a foreign application or a container that is not podcd's, and says so.
 	for _, m := range actual.NetworkNames() {
-		if cur := actual.Networks[m]; prune && !wanted[m] && cur.Managed && cur.Conflict == "" && len(cur.Attached) > 0 {
-			hold(m, fmt.Sprintf("Git dropped it, but container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
+		cur := actual.Networks[m]
+		if !prune || wanted[m] || !cur.Managed || cur.Conflict != "" {
+			continue
+		}
+		var apps, why []string
+		for _, name := range actual.Names() {
+			if foreign(name) && refused[name] == nil && planner.UsedBy(m, actual, map[string]bool{name: true}) {
+				apps = append(apps, name)
+			}
+		}
+		if len(apps) > 0 {
+			why = append(why, fmt.Sprintf("foreign application %s uses it; waiting until it leaves", strings.Join(apps, ", ")))
+		}
+		if len(cur.Attached) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
+		}
+		if len(why) > 0 {
+			hold(m, "Git dropped it, but "+strings.Join(why, "; "))
 		}
 	}
 	// Untouched, its marker kept: the version the marker holds goes back once the refusal is cleared. A marker that

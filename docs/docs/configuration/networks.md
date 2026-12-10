@@ -122,7 +122,7 @@ When a `Network` document first appears for a name the host already has, podcd w
 
 ### Removal
 
-Removal comes after every pod on it is gone. While a container that is not podcd's is attached, the network is held (`Git dropped it, but container ... is attached`) until you detach it. `podcd remove --all`, `prune` and `teardown` remove managed networks after the applications, but none that an application they leave, or such a container, still uses: `networks in use, left alone`. `podcd remove NAME` removes applications only.
+Removal comes after every pod on it is gone. While a container that is not podcd's is attached, the network is held (`Git dropped it, but container ... is attached`) until you detach it. `podcd remove --all`, `prune` and `teardown` remove managed networks after the applications, but none that an application they leave, or such a container, still uses. Each is listed with why: `networks in use, left alone: backend (application legacy uses it)`. `podcd remove NAME` removes applications only.
 
 ## Overrides and templates
 
@@ -155,7 +155,7 @@ spec:
 
 ## What podcd will not touch
 
-A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is, nothing on it stopped, while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, or extraneous with pruning off (once an interrupted update of it is put back). The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it. `podcd plan` shows such a network as `held: <why>`.
+A `podcd-*.network` file without podcd's header is not managed: a reconcile refuses the applications on that network with `unit ... exists but is not managed by podcd`, and the others reconcile. A network that would be recreated stays as it is, nothing on it stopped, while an application that is not [managed](../overview.md#ownership) uses it: refused, foreign, or extraneous with pruning off (once an interrupted update of it is put back). The applications of Git on it are refused too (`must be recreated, but refused or foreign application ... uses it`) until that one leaves. A network Git dropped stays while such an application uses it, and says why: under a foreign application a pruning pass holds it (`Git dropped it, but foreign application ... uses it; waiting until it leaves`), otherwise `podcd plan` lists it as `kept: ... application ... on this host still uses it`. `podcd plan` shows such a network as `held: <why>`.
 
 A network with a container on it that no application of this config owns (no unit, no podcd label, or another agent's) is held as well, before anything is stopped: `container "x" is attached and podcd does not manage it; remove it from the network to continue`. `podcd status` lists the container beside the network. Limits: a container that shares another's network namespace (`network_mode: container:X`) is not seen, and goes down with X; one attached after the pass inspected the host is not seen either.
 
