@@ -458,3 +458,17 @@ func TestACheckoutMovedAsideIsPutBack(t *testing.T) {
 		t.Fatalf("a half clone must be removed: %v", err)
 	}
 }
+
+// Revisions git resolved before #57 still resolve, except a local branch.
+func TestRevisionFormsThatStillResolve(t *testing.T) {
+	ctx := context.Background()
+	upstream := newUpstream(t)
+	run(t, upstream, "tag", "v1")
+	want := strings.TrimSpace(run(t, upstream, "rev-parse", "HEAD"))
+	for _, rev := range []string{"origin/main", "refs/tags/v1", strings.ToUpper(want), want[:5]} {
+		repo := New("infra", upstream, rev, "", t.TempDir())
+		if got, err := repo.Sync(ctx); err != nil || got != want {
+			t.Errorf("revision %q: got %s, %v; want %s", rev, got, err, want)
+		}
+	}
+}

@@ -22,7 +22,7 @@ import (
 // ErrOffline: remote unreachable; the existing checkout may still be used.
 var ErrOffline = errors.New("git remote unreachable")
 
-var shaRE = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+var shaRE = regexp.MustCompile(`^(?i)[0-9a-f]{7,40}$`)
 
 // stallSeconds: an http(s) transfer below 1000 bytes/s for this long is a stalled remote.
 var stallSeconds = 30
@@ -192,6 +192,10 @@ func (r *Repository) Resolve(ctx context.Context) (string, error) {
 	}
 	if shaRE.MatchString(r.Revision) {
 		candidates = append([]string{r.Revision}, candidates...)
+	}
+	// The bare name still covers origin/x, refs/tags/x and short shas, unless git reads it as a local branch.
+	if full, _ := r.run(ctx, "rev-parse", "--symbolic-full-name", r.Revision); !strings.HasPrefix(full, "refs/heads/") {
+		candidates = append(candidates, r.Revision)
 	}
 	for _, c := range candidates {
 		out, err := r.run(ctx, "rev-parse", "--verify", "--quiet", c+"^{commit}")
