@@ -6,11 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// ErrStalled: the run wrote nothing for Command.Stall and was killed.
+var ErrStalled = errors.New("stalled")
 
 // Command is one invocation.
 type Command struct {
@@ -22,6 +27,8 @@ type Command struct {
 	Stdin string
 	// Timeout bounds the run; zero means no deadline beyond ctx.
 	Timeout time.Duration
+	// Stall kills the run once it has written nothing to stdout or stderr for this long; zero never does.
+	Stall time.Duration
 }
 
 // Run returns stdout; errors carry the command line and stderr (else stdout).
@@ -31,6 +38,8 @@ func Run(ctx context.Context, c Command) (string, error) {
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
 	}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	cmd := exec.CommandContext(ctx, c.Bin, c.Args...)
 	cmd.Dir = c.Dir
 	// A killed tool's children (git's remote helper) can hold the pipes open; stop waiting for them.
@@ -42,6 +51,27 @@ func Run(ctx context.Context, c Command) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	if c.Stall > 0 {
+		var last atomic.Int64
+		last.Store(time.Now().UnixNano())
+		cmd.Stdout, cmd.Stderr = active{&stdout, &last}, active{&stderr, &last}
+		killGroup(cmd)
+		go func() {
+			tick := time.NewTicker(max(c.Stall/10, time.Millisecond))
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if time.Since(time.Unix(0, last.Load())) >= c.Stall {
+						stop(ErrStalled)
+						return
+					}
+				}
+			}
+		}()
+	}
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // exited 0; only a child still held the pipes
@@ -49,15 +79,40 @@ func Run(ctx context.Context, c Command) (string, error) {
 	if err == nil {
 		return stdout.String(), nil
 	}
-	msg := strings.TrimSpace(stderr.String())
+	msg := strings.TrimSpace(lastDrawn(stderr.String()))
 	if msg == "" {
 		msg = strings.TrimSpace(stdout.String())
 	}
 	if msg == "" {
 		msg = err.Error()
 	}
+	what := filepath.Base(c.Bin) + " " + strings.Join(c.Args, " ")
+	if errors.Is(context.Cause(ctx), ErrStalled) {
+		return stdout.String(), fmt.Errorf("%s: %s: %w for %s", what, msg, ErrStalled, c.Stall)
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		msg += " (timed out)"
 	}
-	return stdout.String(), fmt.Errorf("%s %s: %s", filepath.Base(c.Bin), strings.Join(c.Args, " "), msg)
+	return stdout.String(), fmt.Errorf("%s: %s", what, msg)
+}
+
+// lastDrawn keeps the last state of each progress line, which a meter redraws behind \r.
+func lastDrawn(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		l = strings.TrimSuffix(l, "\r")
+		lines[i] = l[strings.LastIndex(l, "\r")+1:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// active records when the process last wrote anything.
+type active struct {
+	w    io.Writer
+	last *atomic.Int64
+}
+
+func (a active) Write(p []byte) (int, error) {
+	a.last.Store(time.Now().UnixNano())
+	return a.w.Write(p)
 }

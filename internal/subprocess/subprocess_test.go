@@ -2,6 +2,7 @@ package subprocess
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -72,5 +73,26 @@ func TestRunSucceedsWhenAChildOutlivesASuccessfulTool(t *testing.T) {
 	out, err := Run(context.Background(), Command{Bin: "sh", Args: []string{"-c", "echo hi; sleep 8 &"}})
 	if err != nil || strings.TrimSpace(out) != "hi" {
 		t.Fatalf("Run = %q, %v; want hi, nil", out, err)
+	}
+}
+
+func TestRunKillsAStalledRunNotABusyOne(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	ctx := context.Background()
+	start := time.Now()
+	_, err := Run(ctx, Command{Bin: "sh", Args: []string{"-c", "echo started >&2; sleep 30 & wait"}, Stall: 300 * time.Millisecond})
+	// Under WaitDelay: the orphaned sleep must be killed too, not left holding the pipes.
+	if !errors.Is(err, ErrStalled) || time.Since(start) > 3*time.Second {
+		t.Fatalf("a silent run must be killed as stalled, got %v after %s", err, time.Since(start))
+	}
+	busy := "for i in 1 2 3 4 5 6 7 8; do printf 'x\\r' >&2; sleep 0.1; done"
+	if _, err := Run(ctx, Command{Bin: "sh", Args: []string{"-c", busy}, Stall: 300 * time.Millisecond}); err != nil {
+		t.Fatalf("a run that keeps writing must not be killed, got %v", err)
+	}
+	_, err = Run(ctx, Command{Bin: "sh", Args: []string{"-c", "printf 'meter 1%%\\rmeter 100%%\\nfatal: why\\n' >&2; exit 1"}})
+	if err == nil || strings.Contains(err.Error(), "1%\r") || !strings.Contains(err.Error(), "meter 100%\nfatal: why") {
+		t.Fatalf("a progress meter should leave only its last state, got %q", err)
 	}
 }

@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -392,7 +393,8 @@ func TestAFailedCloneOfANewURLKeepsTheCheckout(t *testing.T) {
 	}
 }
 
-// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout.
+// #59: a remote that accepts the connection and never answers fails in seconds, not at Timeout:
+// over http, during a TLS handshake, and over git://, for a clone and for a fetch.
 func TestAStalledRemoteFailsFast(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -401,7 +403,7 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ln.Close() }()
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		var held []net.Conn // hold each connection open, say nothing
 		for {
@@ -415,18 +417,36 @@ func TestAStalledRemoteFailsFast(t *testing.T) {
 			held = append(held, c)
 		}
 	}()
-	defer func(s int) { stallSeconds = s }(stallSeconds)
+	t.Cleanup(func(s int) func() { return func() { stallSeconds = s } }(stallSeconds))
 	stallSeconds = 2
 
-	repo := New("infra", "http://"+ln.Addr().String()+"/infra.git", "main", "", t.TempDir())
-	repo.Timeout = 40 * time.Second
-	start := time.Now()
-	_, err = repo.Sync(context.Background())
-	if !errors.Is(err, ErrOffline) {
-		t.Fatalf("a stalled remote is offline, got %v", err)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Fatalf("a stalled remote took %s to fail", took)
+	for _, scheme := range []string{"http", "https", "git"} {
+		url := scheme + "://" + ln.Addr().String() + "/infra.git"
+		for _, fetch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s fetch=%v", scheme, fetch), func(t *testing.T) {
+				t.Parallel()
+				repo := New("infra", url, "main", "", t.TempDir())
+				repo.Timeout = 40 * time.Second
+				var sha string
+				if fetch { // a checkout whose remote goes silent
+					repo.URL = newUpstream(t)
+					var err error
+					if sha, err = repo.Sync(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					run(t, repo.Dir, "remote", "set-url", "origin", url)
+					repo.URL = url
+				}
+				start := time.Now()
+				got, err := repo.Sync(context.Background())
+				if !errors.Is(err, ErrOffline) || got != sha {
+					t.Fatalf("a stalled remote is offline and keeps the commit %q, got %q, %v", sha, got, err)
+				}
+				if took := time.Since(start); took > 20*time.Second {
+					t.Fatalf("a stalled remote took %s to fail", took)
+				}
+			})
+		}
 	}
 }
 

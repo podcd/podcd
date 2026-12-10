@@ -24,7 +24,7 @@ var ErrOffline = errors.New("git remote unreachable")
 
 var shaRE = regexp.MustCompile(`^(?i)[0-9a-f]{7,40}$`)
 
-// stallSeconds: an http(s) transfer below 1000 bytes/s for this long is a stalled remote.
+// stallSeconds: a remote that sends nothing for this long, or an http(s) transfer below 1000 bytes/s, has stalled.
 var stallSeconds = 30
 
 // Repository is a local checkout of one remote repository.
@@ -104,7 +104,7 @@ func (r *Repository) Fetch(ctx context.Context) error {
 		// Not a repository (a clone killed half-way, a deleted HEAD) or another URL.
 		return r.clone(ctx)
 	}
-	if _, err := r.run(ctx, "fetch", "--prune", "--tags", "--force", "origin"); err != nil {
+	if _, err := r.remote(ctx, r.Dir, "fetch", "--progress", "--prune", "--tags", "--force", "origin"); err != nil {
 		return r.fetchErr(ctx, "repository "+r.Name, err)
 	}
 	return nil
@@ -164,8 +164,8 @@ func (r *Repository) clone(ctx context.Context) error {
 			return err
 		}
 	}
-	args := []string{"clone", "--quiet", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
-	if _, err := r.runIn(ctx, parent, args...); err != nil {
+	args := []string{"clone", "--progress", "--", r.URL, fresh} // "--": a URL starting with "-" is not an option
+	if _, err := r.remote(ctx, parent, args...); err != nil {
 		_ = os.RemoveAll(fresh)
 		return r.fetchErr(ctx, "cloning "+r.Name, err)
 	}
@@ -265,12 +265,23 @@ func (r *Repository) ShortLog(ctx context.Context, sha string) string {
 }
 
 func (r *Repository) run(ctx context.Context, args ...string) (string, error) {
-	return r.runIn(ctx, r.Dir, args...)
+	return r.runIn(ctx, r.Dir, 0, args...)
 }
 
-func (r *Repository) runIn(ctx context.Context, dir string, args ...string) (string, error) {
+// remote runs a git command that talks to the remote, killed once it prints nothing for the stall time.
+// The low-speed limit misses a remote that never answers (a TLS handshake, git://), so commands that
+// transfer report --progress: a live transfer keeps printing, a silent remote does not.
+func (r *Repository) remote(ctx context.Context, dir string, args ...string) (string, error) {
+	stall := stallSeconds
+	if s, err := strconv.Atoi(os.Getenv("GIT_HTTP_LOW_SPEED_TIME")); err == nil && s > 0 {
+		stall = s // the user's own stall limit wins
+	}
+	return r.runIn(ctx, dir, time.Duration(stall)*time.Second, args...)
+}
+
+func (r *Repository) runIn(ctx context.Context, dir string, stall time.Duration, args ...string) (string, error) {
 	return subprocess.Run(ctx, subprocess.Command{
-		Bin: "git", Args: args, Dir: dir, Env: r.env(), Timeout: cmp.Or(r.Timeout, 5*time.Minute),
+		Bin: "git", Args: args, Dir: dir, Env: r.env(), Timeout: cmp.Or(r.Timeout, 5*time.Minute), Stall: stall,
 	})
 }
 
@@ -301,7 +312,7 @@ func (r *Repository) env() []string {
 		"LC_ALL=C",
 	)
 
-	// A remote that accepts and then stops answering fails in about 30 s, not at the end of Timeout.
+	// An http(s) transfer that slows to a trickle fails in about 30 s, not at the end of Timeout.
 	if os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT") == "" && os.Getenv("GIT_HTTP_LOW_SPEED_TIME") == "" {
 		env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME="+strconv.Itoa(stallSeconds))
 	}
