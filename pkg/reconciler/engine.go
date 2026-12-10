@@ -539,11 +539,17 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				err = nil
 			}
 			if err != nil {
-				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt.
-				if errors.Is(err, runtime.ErrRolledBack) && ctx.Err() == nil {
+				// A cancelled apply (SIGTERM, SIGINT) says nothing about the version: no attempt. A degraded
+				// application's retry counts whatever the failure, so the next waits degradedRetryInterval.
+				rolledBack := errors.Is(err, runtime.ErrRolledBack)
+				if (rolledBack || retry) && ctx.Err() == nil {
 					hash := action.Application.SpecHash()
 					n := st.RecordRolledBack(*action.Application, rev, err, time.Now())
-					e.log.Warn("update failed, previous version back", "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)
+					msg := "update failed, previous version back"
+					if !rolledBack {
+						msg = "update failed"
+					}
+					e.log.Warn(msg, "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)
 					if n > e.cfg.RetryLimit {
 						e.logDegraded(action.App, *st.Applications[action.App].OutOfSync)
 					}
