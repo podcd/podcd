@@ -63,7 +63,7 @@ func (c mxCell) String() string {
 var (
 	mxRuntimes = []string{"podman", "docker"}
 	mxOps      = []string{"reconcile", "prune", "remove-all"}
-	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "move"}
+	mxNets     = []string{"none", "add", "delete", "rename-same", "rename-new", "subnet", "internal", "move"}
 	mxHosts    = []string{"absent", "running", "stopped", "crash-loop", "crash-loop-deactivating", "unit-gone", "manifest-empty",
 		"interrupted", "interrupted-late", "out-of-sync", "degraded", "degraded-due", "conflict", "foreign", "foreign-net",
 		"interrupted-conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "dropped-back", "invisible-on-net", "marker-stale", "marker-v1", "marker-v1-old"}
@@ -96,6 +96,8 @@ func mxDocs(net, git string, before bool) string {
 			}
 		case "subnet":
 			subnets["front"] = "10.89.5.0/24"
+		case "internal": // a recreate the subnet does not show
+			subnets["front"] += ", internal: true"
 		case "move":
 			delete(subnets, "front")
 			front = "back"
@@ -112,7 +114,7 @@ func mxDocs(net, git string, before bool) string {
 		apiNets = "front,extra"
 	}
 	cacheNet := front // cache shares api's network where it stays, so a recreate takes it down too
-	if !slices.Contains([]string{"none", "add", "subnet"}, net) {
+	if !slices.Contains([]string{"none", "add", "subnet", "internal"}, net) {
 		cacheNet = "back"
 	}
 	pods := []pod{{"cache", "dddd", cacheNet}, {"web", webImage, "back"}}
@@ -249,7 +251,8 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.out != "cancelled" && !limitMatters && c.limit != 1:
 	case c.out == "restore-failed" && !slices.Contains([]string{"running", "stopped", "unit-gone", "manifest-empty", "degraded-due"}, c.host):
 	case c.net == "add" && !slices.Contains([]string{"running", "unit-gone", "absent", "degraded"}, c.host):
-	case c.git == "update" && !slices.Contains([]string{"none", "subnet"}, c.net): // the network change already updates api
+	case c.git == "update" && !slices.Contains([]string{"none", "subnet", "internal"}, c.net): // the network change already updates api
+	case c.net == "internal" && (c.op != "reconcile" || !slices.Contains([]string{"running", "foreign-on-net", "invisible-on-net"}, c.host)): // as subnet, on fewer hosts
 	case c.out == "cancelled" && !slices.Contains([]string{"running", "degraded-due", "interrupted"}, c.host):
 	case deleted && !slices.Contains([]string{"running", "crash-loop", "unit-gone", "interrupted", "conflict", "interrupted-broken", "marker-corrupt", "marker-bad", "foreign-on-net", "foreign-labelled", "extraneous", "marker-stale"}, c.host):
 	case (c.host == "foreign" || c.host == "foreign-labelled") && c.net != "none" && c.net != "subnet": // api is refused, whatever else changes
@@ -259,7 +262,7 @@ func (fx *mxFixture) possible(c mxCell) bool {
 	case c.host == "marker-stale" && (c.op != "reconcile" || c.net != "none" && c.net != "subnet" || c.git == "create"):
 	case c.host == "marker-v1" && (c.op != "reconcile" || !fx.updating(c) || c.net != "none"):
 	case c.host == "marker-v1-old" && (c.op != "reconcile" || c.net != "none" || c.git != "none" && c.git != "update" || c.out != "ok"):
-	case c.host == "invisible-on-net" && (c.op != "reconcile" || c.net != "subnet" && c.net != "none" || c.git != "none" && c.git != "update"):
+	case c.host == "invisible-on-net" && (c.op != "reconcile" || !slices.Contains([]string{"none", "subnet", "internal"}, c.net) || c.git != "none" && c.git != "update"):
 	case c.host == "conflict" && c.git != "none" && c.git != "delete-prune", c.host == "interrupted-conflict" && c.git != "none":
 	case c.op == "remove-all" && (c.net != "none" || c.git != "none" || c.out != "ok" ||
 		!slices.Contains([]string{"running", "unit-gone", "conflict", "foreign-on-net", "foreign-labelled"}, c.host)):
@@ -693,7 +696,7 @@ func (r *mxRun) checkEnd() {
 		r.violate("inv1: a network waits for a container that is not podcd's, but there is none: %s", firstLine(r.lastErr))
 	}
 	for _, n := range r.desired.Networks {
-		if got := r.h.nets[n.Name]; (got == nil || !got.exists || got.subnet != n.Subnet) && !strings.Contains(r.lastErr, fmt.Sprintf("network %q", n.Name)) {
+		if got := r.h.nets[n.Name]; (got == nil || !got.exists || got.subnet != n.Subnet || got.internal != n.Internal) && !strings.Contains(r.lastErr, fmt.Sprintf("network %q", n.Name)) {
 			r.violate("inv1: network %s does not run Git's version, and the error does not say why: %s", n.Name, firstLine(r.lastErr))
 		}
 	}

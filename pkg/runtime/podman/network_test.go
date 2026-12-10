@@ -284,3 +284,28 @@ func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
 		t.Fatalf("a failed query fails the inspect, got %v", err)
 	}
 }
+
+// A recreate that fails, at the removal or at the start, leaves the old unit on disk: the next pass still plans the
+// change, whatever setting it is.
+func TestAFailedRecreateKeepsTheOldNetworkUnit(t *testing.T) {
+	for _, failing := range []string{"podman network rm", "systemctl --user start"} {
+		t.Run(failing, func(t *testing.T) {
+			r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+				if strings.HasPrefix(bin+" "+strings.Join(args, " "), failing) {
+					return "", errors.New("injected")
+				}
+				return "", nil
+			})
+			old := writeNetworkUnit(t, r, model.Network{Name: "backend"})
+			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true}); err == nil {
+				t.Fatal("want the recreate to fail")
+			}
+			if content, _ := os.ReadFile(old.Path); string(content) != string(old.Content) {
+				t.Fatalf("want the old unit back, got\n%s", content)
+			}
+			if got := calls(f); got[len(got)-1] != "systemctl --user daemon-reload" {
+				t.Fatalf("want systemd to read the old unit again, got %v", got)
+			}
+		})
+	}
+}

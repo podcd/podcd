@@ -113,3 +113,45 @@ func TestADroppedNetworkUnderAContainerThatIsNotPodcdsIsHeld(t *testing.T) {
 		})
 	}
 }
+
+// A recreate the runtime refuses, for a container attached after the pass inspected the host, changes a setting other
+// than the subnet: the old unit is back, so the next pass still plans the change, sees the container and holds the
+// network. It is never reported as up to date.
+func TestAFailedRecreateOfAnotherSettingStaysPending(t *testing.T) {
+	fx := newMxFixture(t)
+	why := `it must be recreated, but container "stray" is attached and podcd does not manage it; remove it from the network to continue`
+	for _, rt := range mxRuntimes {
+		t.Run(rt, func(t *testing.T) {
+			r := newMxRun(t, fx, mxCell{rt: rt, op: "reconcile", net: "internal", host: "running", git: "none", out: "ok", limit: 1})
+			h := r.h
+			h.onNet = func(name string) {
+				if h.apps["stray"] == nil {
+					h.apps["stray"] = &mxApp{foreign: true, ctr: &mxCtr{spec: "stray", state: "running", nets: map[string]int{name: h.nets[name].gen}, orphan: true}}
+				}
+			}
+			old := h.nets["front"].unit
+
+			r.pass("reconcile") // the one outage: nothing told the pass of the container
+			if !strings.Contains(r.lastErr, `network "front" stays pending`) || string(h.nets["front"].unit) != string(old) ||
+				h.apps["api"].ctr == nil || h.apps["cache"].ctr == nil || len(h.netStops) != 2 {
+				t.Fatalf("want the recreate refused, the old unit back and both apps restarted: %s\n%s", r.lastErr, strings.Join(r.log, "\n"))
+			}
+			for pass := range 2 {
+				r.pass("reconcile")
+				if len(h.netStops) > 0 || !strings.Contains(r.lastErr, `network "front" is held: `+why) {
+					t.Fatalf("pass %d: want front held and nothing stopped, got stops %v, error %q", pass, h.netStops, r.lastErr)
+				}
+			}
+			if !heldInPlan(r, "front", why) {
+				t.Error("plan: want front held, with why")
+			}
+
+			h.onNet = nil
+			delete(h.apps, "stray")
+			r.pass("reconcile")
+			if r.lastErr != "" || !h.nets["front"].internal || !r.runsGit("api") || !r.runsGit("cache") {
+				t.Fatalf("want front recreated as Git has it and its apps running: %s\n%s", r.lastErr, strings.Join(r.log, "\n"))
+			}
+		})
+	}
+}

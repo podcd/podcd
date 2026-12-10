@@ -980,7 +980,7 @@ func (r *Runtime) listNetworks(ctx context.Context) (map[string]bool, error) {
 // ApplyNetwork writes a network's record and makes docker have it. A recorded
 // network is recreated (its containers stopped; the planner restarts their
 // apps); an unrecorded one is created, or adopted if docker already has it.
-func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
+func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err error) {
 	if net.DisableDNS || len(net.DNS) > 0 {
 		return fmt.Errorf("network %s: disableDNS and dns are podman options docker does not have", net.Name)
 	}
@@ -988,11 +988,22 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 	if err != nil {
 		return err
 	}
-	_, hadUnit := os.Stat(unit.Path)
-	recreate := hadUnit == nil
+	old, readErr := os.ReadFile(unit.Path)
+	recreate := readErr == nil
 
 	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
 		return fmt.Errorf("writing unit for network %s: %w", net.Name, err)
+	}
+	if recreate {
+		// A recreate that fails puts the old record back: the change stays planned.
+		defer func() {
+			if err == nil {
+				return
+			}
+			if werr := atomicfile.Write(unit.Path, old, 0o644); werr != nil {
+				err = fmt.Errorf("%w; putting the old record back: %w", err, werr)
+			}
+		}()
 	}
 	existing, err := r.listNetworks(ctx)
 	if err != nil {

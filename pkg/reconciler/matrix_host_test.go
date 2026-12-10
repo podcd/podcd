@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/planner"
 	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/state"
@@ -31,6 +32,7 @@ type mxHost struct {
 	broken   map[string]bool   // by spec hash: the version does not start
 	canceled map[string]bool   // a cancelled outcome fires once per version
 	cancel   func()            // cancels the running pass
+	onNet    func(name string) // called as a network change starts, after the pass inspected the host
 
 	subnets    map[string]bool // the subnets of Git's networks
 	calls      []string        // this pass's runtime calls, for the pass log
@@ -67,11 +69,12 @@ type mxMarker struct {
 }
 
 type mxNet struct {
-	foreign bool // the unit was not written by podcd
-	unit    []byte
-	subnet  string // the network's, once created
-	exists  bool
-	gen     int
+	foreign  bool // the unit was not written by podcd
+	unit     []byte
+	subnet   string // the network's, once created
+	internal bool   // the network's, once created
+	exists   bool
+	gen      int
 }
 
 // mxStop is an app a network operation stopped, and the networks it was on.
@@ -127,8 +130,12 @@ func (h *mxHost) subnetErr(name, subnet string) error {
 	return nil
 }
 
+// createNet creates a network with the settings of its unit.
 func (h *mxHost) createNet(name string) error {
 	n := h.nets[name]
+	if renderer.ParseMarkers(n.unit).Managed {
+		n.subnet, n.internal = planner.OnDiskSubnet(n.unit), strings.Contains(string(n.unit), "\nInternal=true\n")
+	}
 	if err := h.subnetErr(name, n.subnet); err != nil {
 		return err
 	}
@@ -534,10 +541,16 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 		h.violations = append(h.violations, "inv2: apply network touched "+net.Name+", whose unit is foreign")
 		return fmt.Errorf("network %s: refused by the fake host", net.Name)
 	}
-	recreate := n.unit != nil
-	n.unit = u.Content // written first, as both runtimes do
-	if !n.exists {
-		n.subnet = net.Subnet
+	if h.onNet != nil {
+		h.onNet(net.Name)
+	}
+	recreate, old := n.unit != nil, n.unit
+	n.unit = u.Content                // written first, as both runtimes do
+	failed := func(err error) error { // a recreate that fails puts the old unit back
+		if err != nil && recreate {
+			n.unit = old
+		}
+		return err
 	}
 	if h.docker {
 		if n.exists {
@@ -546,24 +559,24 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 			}
 			h.stopLabelled(net.Name)
 			if users := h.runningOn(net.Name); len(users) > 0 {
-				return fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name)
+				return failed(fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name))
 			}
-			n.exists, n.subnet = false, net.Subnet
+			n.exists = false
 		}
-		return h.createNet(net.Name)
+		return failed(h.createNet(net.Name))
 	}
 	if recreate {
 		h.stopDependents(net.Name)
 		if users := h.runningOn(net.Name); len(users) > 0 {
-			return fmt.Errorf("removing network %s so it can be recreated: network %s is being used by %s", net.Name, net.Name, strings.Join(users, ", "))
+			return failed(fmt.Errorf("removing network %s so it can be recreated: network %s is being used by %s", net.Name, net.Name, strings.Join(users, ", ")))
 		}
-		n.exists, n.subnet = false, net.Subnet
+		n.exists = false
 	}
 	if n.exists { // --ignore adopts it, subnet and all
 		return nil
 	}
 	if err := h.createNet(net.Name); err != nil {
-		return fmt.Errorf("starting %s: %w", u.ServiceName, err)
+		return failed(fmt.Errorf("starting %s: %w", u.ServiceName, err))
 	}
 	return nil
 }
@@ -649,7 +662,7 @@ func (h *mxHost) snapshot() string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(h.nets)) {
 		n := h.nets[name]
-		fmt.Fprintf(&b, "net %s unit=%s subnet=%s exists=%v gen=%d; ", name, short(n.unit), n.subnet, n.exists, n.gen)
+		fmt.Fprintf(&b, "net %s unit=%s subnet=%s internal=%v exists=%v gen=%d; ", name, short(n.unit), n.subnet, n.internal, n.exists, n.gen)
 	}
 	return b.String()
 }

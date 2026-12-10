@@ -175,16 +175,30 @@ func (r *Runtime) fillNetworkUnitStates(ctx context.Context, state *model.Actual
 // ApplyNetwork writes a network's unit and starts it. An existing unit means
 // a change: stop the service (and its pods), remove the network, start again.
 // Without a unit, an existing podman network is adopted as is.
-func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
+func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err error) {
 	unit, err := r.rend.RenderNetwork(net)
 	if err != nil {
 		return err
 	}
-	_, hadUnit := os.Stat(unit.Path)
-	recreate := hadUnit == nil
+	old, readErr := os.ReadFile(unit.Path)
+	recreate := readErr == nil
 
 	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
 		return fmt.Errorf("writing unit for network %s: %w", net.Name, err)
+	}
+	if recreate {
+		// A recreate that fails puts the old unit back: the change stays planned, and a pod that starts again gets the
+		// network it had.
+		defer func() {
+			if err == nil {
+				return
+			}
+			if werr := atomicfile.Write(unit.Path, old, 0o644); werr != nil {
+				err = fmt.Errorf("%w; putting the old unit back: %w", err, werr)
+				return
+			}
+			_ = r.daemonReload(context.WithoutCancel(ctx))
+		}()
 	}
 	if err := r.daemonReload(ctx); err != nil {
 		return err

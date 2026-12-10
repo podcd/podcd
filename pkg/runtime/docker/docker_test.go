@@ -1037,3 +1037,30 @@ func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
 		t.Fatalf("a failed query fails the inspect, got %v", err)
 	}
 }
+
+// A recreate that fails, at the removal or at the create, leaves the old record on disk: the next pass still plans
+// the change, whatever setting it is.
+func TestAFailedRecreateKeepsTheOldNetworkRecord(t *testing.T) {
+	for _, failing := range []string{"network rm", "network create"} {
+		t.Run(failing, func(t *testing.T) {
+			r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+				switch strings.Join(args[:min(2, len(args))], " ") {
+				case "network ls":
+					return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+				case failing:
+					return "", errors.New("injected")
+				}
+				return "", nil
+			})
+			writeNetworkRecord(t, r, "backend")
+			path := filepath.Join(r.unitDir, renderer.NetworkFileName("backend"))
+			old, _ := os.ReadFile(path)
+			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true}); err == nil {
+				t.Fatal("want the recreate to fail")
+			}
+			if content, _ := os.ReadFile(path); len(old) == 0 || string(content) != string(old) {
+				t.Fatalf("want the old record back, got\n%s", content)
+			}
+		})
+	}
+}
