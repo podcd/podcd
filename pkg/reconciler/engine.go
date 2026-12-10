@@ -44,6 +44,8 @@ type Engine struct {
 
 	// logins maps a registry to the credentials last logged in with.
 	logins map[string]model.RegistryLogin
+	// degradedLogged maps an application to the version a degraded WARN was logged for.
+	degradedLogged map[string]string
 	// stores keeps SecretStore fetchers across reconciles, so a Vault login lasts its token's lifetime.
 	stores *storeCache
 }
@@ -488,8 +490,8 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 					hash := action.Application.SpecHash()
 					n := st.RecordRolledBack(*action.Application, rev, err, time.Now())
 					e.log.Warn("update failed, previous version back", "app", action.App, "revision", rev, "spec", model.ShortRev(hash), "attempt", n, "retryLimit", e.cfg.RetryLimit)
-					if n == e.cfg.RetryLimit+1 {
-						e.log.Warn(degradedMessage(action.App, hash, n))
+					if n > e.cfg.RetryLimit {
+						e.logDegraded(action.App, *st.Applications[action.App].OutOfSync)
 					}
 					if retry {
 						retried = append(retried, fmt.Errorf("applying %s: %w", action.App, err))
@@ -519,7 +521,7 @@ func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool)
 	for name, rec := range st.Applications {
 		interrupted := strings.HasPrefix(actual.Apps[name].UnitFileHash, model.InterruptedUpdate)
 		if Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(rec.OutOfSync) && !interrupted {
-			e.log.Debug(degradedMessage(name, rec.OutOfSync.SpecHash, rec.OutOfSync.Attempts))
+			e.logDegraded(name, *rec.OutOfSync)
 			out[name] = true
 		}
 	}
@@ -530,6 +532,21 @@ func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool)
 func (e *Engine) degradedRetryDue(o *state.OutOfSync) bool {
 	at, err := time.Parse(time.RFC3339, o.At)
 	return e.cfg.DegradedRetryInterval > 0 && (err != nil || time.Since(at) >= e.cfg.DegradedRetryInterval)
+}
+
+// logDegraded WARNs the first time this agent finds an application degraded at a version, then DEBUGs; after a
+// restart or a lowered retryLimit too.
+func (e *Engine) logDegraded(app string, o state.OutOfSync) {
+	msg := degradedMessage(app, o.SpecHash, o.Attempts)
+	if e.degradedLogged[app] == o.SpecHash {
+		e.log.Debug(msg)
+		return
+	}
+	if e.degradedLogged == nil {
+		e.degradedLogged = map[string]string{}
+	}
+	e.degradedLogged[app] = o.SpecHash
+	e.log.Warn(msg)
 }
 
 // degradedMessage says why an application is skipped.

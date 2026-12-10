@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -683,6 +684,35 @@ func TestAnOutOfSyncRecordClearsOnceItsVersionIsOnDisk(t *testing.T) {
 	if st, _ = e.store.Load(); st.Applications["api"].OutOfSync == nil || st.Applications["api"].OutOfSync.Attempts != 2 {
 		t.Errorf("an update cut short cleared the record: %+v", st.Applications["api"].OutOfSync)
 	}
+}
+
+// The switch to degraded is WARNed once per agent and version, also when a lowered retryLimit degrades an
+// application on the first pass after a restart; later skips log at DEBUG.
+func TestTheSwitchToDegradedIsWarnedOnce(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
+	e, _ := newTestEngine(t, rt, oneApp)
+	var logs bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e.cfg.RetryLimit = 1
+	warned := func(pass string, want int) {
+		t.Helper()
+		_, _ = e.Reconcile(context.Background(), Options{})
+		if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != want {
+			t.Errorf("%s: %d degraded WARNs, want %d\n%s", pass, got, want, logs.String())
+		}
+	}
+	warned("first rollback", 0)
+	warned("second rollback", 1)
+	warned("skipped", 1)
+	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api degraded") {
+		t.Errorf("a skip after the WARN is not at DEBUG:\n%s", logs.String())
+	}
+
+	e.cfg.RetryLimit = 5
+	warned("limit raised", 1)                   // third attempt, not degraded
+	e.degradedLogged, e.cfg.RetryLimit = nil, 1 // a restart with a lowered limit
+	warned("after the restart", 2)
 }
 
 func TestDryRunChangesNothing(t *testing.T) {
