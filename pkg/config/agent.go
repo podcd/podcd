@@ -52,6 +52,7 @@ type RepoAuth struct {
 type PodPolicy struct {
 	AllowHostPaths    []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders that pods may mount from. A hostPath volume must lie inside one of them. If unset, pods may mount any path. This list never opens a path that reaches the agent's own files."`
 	AllowAgentPaths   []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files but that pods may mount anyway. Write each path exactly as the pod writes it. An entry applies to every pod on this host, so to anyone who can push to Git. A pod with such a mount can take over the agent's access."`
+	AllowNestedPaths  []string `yaml:"allowNestedPaths,omitempty" example:"[/srv/media/music]" doc:"Paths that pods may mount although they lie inside a folder that some pod mounts read-write. Write each path as the refusal prints it: the hostPath, joined with the subPath if the mount has one. Any pod that mounts a folder above such a path read-write can replace the path, or a link on the way to it, with a link to any file the runtime can reach: the agent user's files with podman, every file on the host with docker. The pod that mounts the path then reads that file, and writes it if its mount is read-write. An entry applies to every pod on this host, so to anyone who can push to Git."`
 	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Lets pods set hostPID. Such a pod sees every process on the host and can send signals to them."`
 	AllowPrivileged   bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Lets containers run privileged. With docker, that makes the container root on the host. With rootless podman, the container gets every device and no confinement, as the agent's user."`
 	AllowHostNetwork  bool     `yaml:"allowHostNetwork,omitempty" example:"true" doc:"Lets pods set hostNetwork. Such a pod shares the host's network, so it reaches every service that listens on the host's loopback."`
@@ -107,7 +108,7 @@ type AgentConfig struct {
 	SecretsDir string `yaml:"secretsDir,omitempty" doc:"The root for relative file: secret references. It is also the only place that file: references in Git may read from."`
 	EnvFile    string `yaml:"envFile" doc:"A KEY=value file that holds this host's secrets. podcd reads it for env: references, and the systemd unit loads it. It is required, because podcd never guesses where secrets live. podcd re-reads it on every lookup, so rotating a secret needs no restart."`
 
-	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others."`
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere, unless allowNestedPaths lists that exact path. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others."`
 
 	Prune *bool `yaml:"prune,omitempty" doc:"Whether podcd removes applications that Git no longer declares. It is on by default, because leaving orphans running is its own kind of drift."`
 
@@ -249,7 +250,7 @@ func (c *AgentConfig) applyDefaults() {
 	c.EnvFile = expandPath(c.EnvFile)
 	c.SecretsDir = expandPath(c.SecretsDir)
 	if c.PodPolicy != nil {
-		for _, list := range [][]string{c.PodPolicy.AllowHostPaths, c.PodPolicy.AllowAgentPaths} {
+		for _, list := range [][]string{c.PodPolicy.AllowHostPaths, c.PodPolicy.AllowAgentPaths, c.PodPolicy.AllowNestedPaths} {
 			for i, path := range list {
 				list[i] = expandPath(path)
 			}
@@ -308,7 +309,7 @@ func (c AgentConfig) Validate() error {
 		p.add("envFile is not set. Set it to the KEY=value file that holds this host's secrets (podcd config create writes agent.env beside the config)")
 	}
 	if c.PodPolicy != nil {
-		for key, list := range map[string][]string{"allowHostPaths": c.PodPolicy.AllowHostPaths, "allowAgentPaths": c.PodPolicy.AllowAgentPaths} {
+		for key, list := range map[string][]string{"allowHostPaths": c.PodPolicy.AllowHostPaths, "allowAgentPaths": c.PodPolicy.AllowAgentPaths, "allowNestedPaths": c.PodPolicy.AllowNestedPaths} {
 			for _, path := range list {
 				if !filepath.IsAbs(path) {
 					p.add("podPolicy.%s: %q must be an absolute path", key, path)

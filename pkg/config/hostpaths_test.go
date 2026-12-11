@@ -57,6 +57,15 @@ func TestEveryHostPathOfAPodIsListed(t *testing.T) {
 			t.Errorf("hostPath %s: want %q, got %v", path, want, err)
 		}
 	}
+	// A subPath is joined to its volume as written: one that steps through a folder and back out would be judged
+	// as the cleaned path, while the runtime may follow a link at that folder first.
+	for _, subPath := range []string{"link/../seed", "../seed", "/seed"} {
+		files := pod("/srv/data", "")
+		files["apps/api.yaml"] = strings.Replace(files["apps/api.yaml"], "subPath: seed", "subPath: "+subPath, 1)
+		if _, err := resolveOne(t, files); err == nil || !strings.Contains(err.Error(), "subPath \""+subPath+"\" must be relative and hold no .. element") {
+			t.Errorf("subPath %s: got %v", subPath, err)
+		}
+	}
 	for annotation, want := range map[string]string{
 		`"io.podman.annotations.volumes-from/api": other`:   "another container's volumes",
 		`"io.podman.annotations.cid-file/api": /srv/victim`: "container ID file",

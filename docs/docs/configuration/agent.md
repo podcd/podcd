@@ -67,9 +67,10 @@ podcd run --config <file>
 | `unitDir` | string | `/home/podcd/.config/containers/systemd` | Where podcd writes Quadlet units. It must be a directory that systemd --user reads. |
 | `secretsDir` | string | – | The root for relative file: secret references. It is also the only place that file: references in Git may read from. |
 | `envFile` | string | required | A KEY=value file that holds this host's secrets. podcd reads it for env: references, and the systemd unit loads it. It is required, because podcd never guesses where secrets live. podcd re-reads it on every lookup, so rotating a secret needs no restart. |
-| `podPolicy` | object | – | What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others. |
+| `podPolicy` | object | – | What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere, unless allowNestedPaths lists that exact path. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others. |
 | `podPolicy.allowHostPaths` | list of strings | – | Folders that pods may mount from. A hostPath volume must lie inside one of them. If unset, pods may mount any path. This list never opens a path that reaches the agent's own files. |
 | `podPolicy.allowAgentPaths` | list of strings | – | Paths that reach the agent's own files but that pods may mount anyway. Write each path exactly as the pod writes it. An entry applies to every pod on this host, so to anyone who can push to Git. A pod with such a mount can take over the agent's access. |
+| `podPolicy.allowNestedPaths` | list of strings | – | Paths that pods may mount although they lie inside a folder that some pod mounts read-write. Write each path as the refusal prints it: the hostPath, joined with the subPath if the mount has one. Any pod that mounts a folder above such a path read-write can replace the path, or a link on the way to it, with a link to any file the runtime can reach: the agent user's files with podman, every file on the host with docker. The pod that mounts the path then reads that file, and writes it if its mount is read-write. An entry applies to every pod on this host, so to anyone who can push to Git. |
 | `podPolicy.allowHostPID` | bool | – | Lets pods set hostPID. Such a pod sees every process on the host and can send signals to them. |
 | `podPolicy.allowPrivileged` | bool | – | Lets containers run privileged. With docker, that makes the container root on the host. With rootless podman, the container gets every device and no confinement, as the agent's user. |
 | `podPolicy.allowHostNetwork` | bool | – | Lets pods set hostNetwork. Such a pod shares the host's network, so it reaches every service that listens on the host's loopback. |
@@ -219,14 +220,16 @@ envFile: /home/podcd/.config/podcd/agent.env
 # systemd and container sockets), the credential files this file mentions,
 # the container runtime's sockets, and /proc. A pod also may not mount a
 # path inside a folder that some pod mounts read-write, because that pod
-# could swap the path for a link to anywhere. podcd refuses hostPID,
-# hostNetwork, hostIPC and privileged containers unless allowHostPID,
-# allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses
-# capabilities beyond the Kubernetes baseline set unless allowCapabilities
-# lists them. podcd skips a refused pod and applies the others.
+# could swap the path for a link to anywhere, unless allowNestedPaths lists
+# that exact path. podcd refuses hostPID, hostNetwork, hostIPC and
+# privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC
+# or allowPrivileged is set. It also refuses capabilities beyond the
+# Kubernetes baseline set unless allowCapabilities lists them. podcd skips a
+# refused pod and applies the others.
 # podPolicy:
 #   allowHostPaths: [/srv, /var/log/journal]
 #   allowAgentPaths: [/run/user/1001/podman/podman.sock]
+#   allowNestedPaths: [/srv/media/music]
 #   allowHostPID: true
 #   allowPrivileged: true
 #   allowHostNetwork: true
