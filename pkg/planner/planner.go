@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +27,9 @@ type Options struct {
 	// Degraded applications keep the version on disk: no update to Git's version, but a restart of the one on disk.
 	// The value says why, for the plan.
 	Degraded map[string]string
+	// Held networks are left as they are: a change Git asks for would stop or remove what podcd may not touch. The value
+	// says why, for the plan.
+	Held map[string]string
 }
 
 // Build computes the plan that would make actual match desired.
@@ -72,9 +77,11 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 			return model.Plan{}, fmt.Errorf("application %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", app.Name, cur.UnitFile)
 		case stale && degraded == "":
-			// The version on disk first, on its recreated network: a failed update puts back a running version.
+			// The version on disk first, on its recreated network: a failed update puts back a running version. An
+			// update cut short is not: the apply puts the marker's version back first.
 			if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); len(nets) > 0 &&
-				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 {
+				(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) && len(cur.ManifestContent) > 0 &&
+				!strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
 				act(model.ActionRestart, "network "+strings.Join(nets, ", ")+" is recreated")
 			}
 			act(model.ActionUpdate, updateReason(cur, unit), changeDetails(cur, unit)...)
@@ -98,17 +105,20 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 
 	for _, name := range actual.Names() {
-		if seen[name] || opts.Protected[name] || !actual.Apps[name].Managed {
+		cur := actual.Apps[name]
+		if !seen[name] && cur.Unverified() {
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: cur.WhyNotVerified() + "; never pruned"})
+			continue
+		}
+		if seen[name] || opts.Protected[name] || !cur.Managed || cur.Conflict != "" {
 			continue // ours and still wanted, or not ours at all
 		}
-		cur := actual.Apps[name]
-		if nets := changedNetworks(model.Application{ManagedNetworks: onDiskNetworks(cur.UnitContent)}, recreated); !opts.Prune && len(nets) > 0 &&
-			(cur.UnitState == model.UnitActive || cur.UnitState == model.UnitRestarting) {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "no longer declared in Git, but pruning is disabled; network " + strings.Join(nets, ", ") + " is recreated"})
+		if !opts.Prune && strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "not in Git, pruning disabled (extraneous); an update was cut short, its previous version goes back"})
 			continue
 		}
 		if !opts.Prune {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "no longer declared in Git, but pruning is disabled"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: "not in Git, pruning disabled (extraneous)"})
 			continue
 		}
 		plan.Actions = append(plan.Actions, model.Action{
@@ -121,19 +131,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	}
 
 	// A network an update moves an application off goes after that update: the old version runs on it until then.
-	// One whose subnet a network of this plan takes goes first all the same: that network cannot start before.
-	updated, subnets := map[string]bool{}, map[string]bool{}
+	updated := map[string]bool{}
 	for _, a := range plan.Actions {
 		if a.Kind == model.KindApplication && a.Type == model.ActionUpdate {
 			updated[a.App] = true
 		}
-		if a.Kind == model.KindNetwork && a.Type != model.ActionDelete && a.Type != model.ActionNoOp && a.Network.Subnet != "" {
-			subnets[a.Network.Subnet] = true
-		}
 	}
 	order := func(a model.Action) int {
-		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) &&
-			!subnets[onDiskSubnet(actual.Networks[a.App].UnitContent)] {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionDelete && UsedBy(a.App, actual, updated) {
 			return 6
 		}
 		return rank(a)
@@ -171,13 +176,15 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		case !cur.Managed:
 			return nil, fmt.Errorf("network %q: unit %s exists but is not managed by podcd; "+
 				"remove it by hand or restore its podcd header before reconciling", net.Name, cur.UnitFile)
-		case cur.UnitFile == "":
-			// Labelled as ours, unit gone: write it again.
-			act(model.ActionCreate, "unit file is missing")
 		case cur.UnitFileHash != model.HashBytes(unit.Content):
 			recreated[net.Name] = true
 			act(model.ActionUpdate, "configuration in Git changed; the network is recreated and every application on it restarted",
 				unitDiff(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content)))...)
+		case SubnetDiffers(cur, *net):
+			// A recreate that failed after its unit was written: the unit matches Git, the network does not.
+			recreated[net.Name] = true
+			act(model.ActionUpdate, fmt.Sprintf("the network has subnet %s, Git %s; it is recreated and every application on it restarted",
+				strings.Join(cur.Subnets, ", "), net.Subnet))
 		case !cur.Exists, cur.UnitState != model.UnitActive:
 			act(model.ActionRestart, "network should exist")
 		default:
@@ -185,10 +192,19 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 		}
 	}
 
+	for _, name := range slices.Sorted(maps.Keys(opts.Held)) {
+		plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, Kind: model.KindNetwork, App: name, Reason: "held: " + opts.Held[name]})
+	}
 	// Managed networks no longer needed, unless a protected or degraded application's unit on disk still uses one.
 	for _, name := range actual.NetworkNames() {
 		cur := actual.Networks[name]
-		if seen[name] || !cur.Managed || cur.Conflict != "" || UsedBy(name, actual, opts.Protected) || UsedBy(name, actual, opts.Degraded) {
+		if seen[name] || opts.Held[name] != "" || !cur.Managed || cur.Conflict != "" {
+			continue
+		}
+		if apps := append(Users(name, actual, opts.Protected), Users(name, actual, opts.Degraded)...); len(apps) > 0 {
+			slices.Sort(apps)
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, Kind: model.KindNetwork, App: name,
+				Reason: "kept: no longer needed by anything in Git, but application " + strings.Join(slices.Compact(apps), ", ") + " on this host still uses it"})
 			continue
 		}
 		if !opts.Prune {
@@ -239,8 +255,26 @@ func onDiskNetworks(unit []byte) []string {
 	return names
 }
 
-// onDiskSubnet is the subnet a network unit on disk sets, or "".
-func onDiskSubnet(unit []byte) string {
+// SubnetDiffers reports whether a network the runtime has lacks the subnet Git gives it. Subnets compare as prefixes:
+// the runtime reports 10.89.1.0/24 for 10.89.1.5/24.
+func SubnetDiffers(cur model.ActualNetwork, net model.Network) bool {
+	if net.Subnet == "" || !cur.Exists || len(cur.Subnets) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(cur.Subnets, func(s string) bool { return samePrefix(s, net.Subnet) })
+}
+
+func samePrefix(a, b string) bool {
+	pa, errA := netip.ParsePrefix(a)
+	pb, errB := netip.ParsePrefix(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return pa.Masked() == pb.Masked()
+}
+
+// OnDiskSubnet is the subnet a network unit on disk sets, or "".
+func OnDiskSubnet(unit []byte) string {
 	for _, line := range strings.Split(string(unit), "\n") {
 		if subnet, ok := strings.CutPrefix(strings.TrimSpace(line), "Subnet="); ok {
 			return subnet
@@ -250,21 +284,23 @@ func onDiskSubnet(unit []byte) string {
 }
 
 // UsedBy reports whether the on-disk unit of one of these applications, or the one an interrupted update of it
-// puts back, names this network.
+// puts back, names this network. An application without a unit names none: Inspect lists its containers on a
+// network as attached.
 func UsedBy[V any](network string, actual model.ActualState, apps map[string]V) bool {
+	return len(Users(network, actual, apps)) > 0
+}
+
+// Users names those of these applications that use the network, as UsedBy reads it, sorted.
+func Users[V any](network string, actual model.ActualState, apps map[string]V) []string {
 	ref := "Network=" + renderer.NetworkFileName(network)
-	for app := range apps {
+	var out []string
+	for _, app := range slices.Sorted(maps.Keys(apps)) {
 		cur := actual.Apps[app]
-		if cur.UnitFile == "" && len(cur.Containers) > 0 {
-			return true // unit file gone, containers left: their networks are unknown
-		}
-		for _, line := range strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n") {
-			if strings.TrimSpace(line) == ref {
-				return true
-			}
+		if slices.ContainsFunc(strings.Split(string(cur.UnitContent)+"\n"+string(cur.PreviousUnit), "\n"), func(line string) bool { return strings.TrimSpace(line) == ref }) {
+			out = append(out, app)
 		}
 	}
-	return false
+	return out
 }
 
 // changedNetworks lists an application's networks this plan recreates, sorted.

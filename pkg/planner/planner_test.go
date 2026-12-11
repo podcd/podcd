@@ -196,7 +196,7 @@ func TestPruneDisabledReportsOrphansWithoutDeleting(t *testing.T) {
 	if !p.Empty() {
 		t.Fatal("pruning is off, so nothing should change")
 	}
-	if len(p.Actions) != 1 || !strings.Contains(p.Actions[0].Reason, "pruning is disabled") {
+	if len(p.Actions) != 1 || !strings.Contains(p.Actions[0].Reason, "not in Git, pruning disabled (extraneous)") {
 		t.Fatalf("the orphan must still be visible, got %+v", p.Actions)
 	}
 }
@@ -212,12 +212,26 @@ func TestUnmanagedUnitIsRefused(t *testing.T) {
 }
 
 func TestForeignUnmanagedOrphanIsLeftAlone(t *testing.T) {
-	p, err := Build(desired(), actual(model.ActualApp{Name: "theirs", Managed: false}), rend(), Options{Prune: true})
+	p, err := Build(desired(), actual(model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube"}), rend(), Options{Prune: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Actions) != 0 {
 		t.Fatalf("a unit podcd does not own must not appear in the plan, got %+v", p.Actions)
+	}
+}
+
+// Labels name no podcd instance: an application only they name is reported, never pruned.
+func TestALabelledAppWithoutAUnitIsReportedNotPruned(t *testing.T) {
+	cur := model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}},
+		Leftovers: []string{"containers old of pod old (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}
+	p, err := Build(desired(), actual(cur), rend(), Options{Prune: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ownership not verified: no podcd unit file of this configuration names it, only containers old of pod old (they may belong to another podcd configuration: identify the one that owns them before removing anything); never pruned"
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || p.Actions[0].Reason != want {
+		t.Fatalf("want old reported as not verified, with how to remove it, never deleted, got %+v", p.Actions)
 	}
 }
 

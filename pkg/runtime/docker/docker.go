@@ -29,6 +29,10 @@ import (
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
+// notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
+// they are, so no removal is suggested.
+const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
+
 // How long WaitHealthy keeps asking after a change is applied.
 var (
 	waitRetries  = 15
@@ -197,7 +201,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 	}
 
-	// Labelled containers are ours with or without a record.
+	// Labelled containers without a record are reported, but labels name no podcd instance: they establish no
+	// ownership.
 	containers, err := r.listContainers(ctx, "")
 	if err != nil {
 		return state, err
@@ -205,7 +210,14 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 	for app, all := range containers {
 		cur, ok := state.Apps[app]
 		if !ok {
-			cur = model.ActualApp{Name: app, Managed: true, UnitName: projectName(app), UnitState: model.UnitMissing}
+			cur = model.ActualApp{Name: app, UnitName: projectName(app), UnitState: model.UnitMissing}
+		}
+		if cur.UnitFile == "" {
+			names := make([]string, 0, len(all))
+			for _, c := range all {
+				names = append(names, c.name)
+			}
+			cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("containers %s of project %s"+notThisConfig, strings.Join(names, ", "), projectName(app)))
 		}
 		cur.UnitState, cur.SubState = unitStateOf(all)
 		if c := workload(all); len(c) > 0 {
@@ -218,24 +230,73 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		}
 		state.Apps[app] = cur
 	}
+	runtime.CheckOwnership(state)
 
 	existing, err := r.listNetworks(ctx)
 	if err != nil {
 		return state, err
 	}
-	for name, ours := range existing {
-		cur, ok := state.Networks[name]
-		if !ok {
-			if !ours {
-				continue
-			}
-			cur = model.ActualNetwork{Name: name, Managed: true, UnitState: model.UnitMissing}
+	// A network without a record here is not this config's, whatever its labels say.
+	for name := range existing {
+		if cur, ok := state.Networks[name]; ok {
+			cur.Exists = true
+			cur.UnitState = model.UnitActive
+			state.Networks[name] = cur
 		}
-		cur.Exists = true
-		cur.UnitState = model.UnitActive
-		state.Networks[name] = cur
 	}
-	return state, nil
+	r.readSubnets(ctx, state)
+	return state, r.readAttached(ctx, state)
+}
+
+// readAttached records, per network, the containers no application this config manages owns.
+func (r *Runtime) readAttached(ctx context.Context, state model.ActualState) error {
+	out, err := r.dockerRun(ctx, "ps", "--all", "--format", "{{json .}}")
+	if err != nil {
+		return fmt.Errorf("listing the containers on each network: %w", err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		var c struct{ Names, Networks, Labels string }
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			return fmt.Errorf("parsing docker ps output: %w", err)
+		}
+		if state.Apps[parseLabels(c.Labels)[config.LabelApp]].Managed {
+			continue
+		}
+		for _, n := range strings.Split(c.Networks, ",") {
+			if net, ok := state.Networks[n]; ok {
+				net.Attached = append(net.Attached, c.Names)
+				slices.Sort(net.Attached)
+				state.Networks[n] = net
+			}
+		}
+	}
+	return nil
+}
+
+// readSubnets fills the subnets of the recorded networks docker has. A network that went in between is left
+// without: the planner then compares the record alone.
+func (r *Runtime) readSubnets(ctx context.Context, state model.ActualState) {
+	var names []string
+	for _, n := range state.NetworkNames() {
+		if cur := state.Networks[n]; cur.Exists && cur.UnitFile != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	out, _ := r.dockerRun(ctx, append([]string{"network", "inspect", "--format", "{{.Name}}{{range .IPAM.Config}} {{.Subnet}}{{end}}"}, names...)...)
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) > 1 {
+			if cur, ok := state.Networks[f[0]]; ok && cur.Exists && cur.UnitFile != "" {
+				cur.Subnets = f[1:]
+				state.Networks[f[0]] = cur
+			}
+		}
+	}
 }
 
 // unitStateOf derives a systemd-like state from the containers: running is active, restarting (the restart
@@ -410,8 +471,10 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err := r.commit(newManifest); err != nil {
 		return fmt.Errorf("writing manifest for %s: %w", app.Name, err)
 	}
-	// Without the record there is no previous version: a removal, or a first install, was cut short.
-	if manifestErr == nil && unitErr == nil {
+	// Without the record there is no previous version: a removal, or a first install, was cut short. An empty
+	// manifest is none either.
+	runnable := manifestErr == nil && unitErr == nil && len(oldManifest) > 0
+	if runnable {
 		defer func() {
 			if err == nil {
 				return
@@ -427,7 +490,12 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	if err := r.commit(newUnit); err != nil {
 		return fmt.Errorf("writing unit for %s: %w", app.Name, err)
 	}
-	return r.up(ctx, app.Name, data, files)
+	err = r.up(ctx, app.Name, data, files)
+	if err != nil && !runnable && (manifestErr == nil || unitErr == nil) {
+		// Half a previous version, or an empty one: up replaced whatever containers ran, and nothing on disk can run again.
+		err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", err, app.Name)
+	}
+	return err
 }
 
 // rolledBack is an apply's error once the previous version runs again.
@@ -919,7 +987,7 @@ func (r *Runtime) listNetworks(ctx context.Context) (map[string]bool, error) {
 // ApplyNetwork writes a network's record and makes docker have it. A recorded
 // network is recreated (its containers stopped; the planner restarts their
 // apps); an unrecorded one is created, or adopted if docker already has it.
-func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
+func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err error) {
 	if net.DisableDNS || len(net.DNS) > 0 {
 		return fmt.Errorf("network %s: disableDNS and dns are podman options docker does not have", net.Name)
 	}
@@ -927,11 +995,25 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 	if err != nil {
 		return err
 	}
-	_, hadUnit := os.Stat(unit.Path)
-	recreate := hadUnit == nil
+	old, readErr := os.ReadFile(unit.Path)
+	recreate := readErr == nil
 
 	if err := atomicfile.Write(unit.Path, unit.Content, 0o644); err != nil {
 		return fmt.Errorf("writing unit for network %s: %w", net.Name, err)
+	}
+	if recreate {
+		// A recreate that fails puts the previous network back, from its record: the change stays planned. One that
+		// is not back is reported as lost.
+		defer func() {
+			if err == nil {
+				return
+			}
+			if rerr := r.restoreNetwork(context.WithoutCancel(ctx), net.Name, unit.Path, old); rerr != nil {
+				err = fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
+				return
+			}
+			err = fmt.Errorf("%w; the previous network is back", err)
+		}()
 	}
 	existing, err := r.listNetworks(ctx)
 	if err != nil {
@@ -948,6 +1030,67 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 			return fmt.Errorf("removing network %s so it can be recreated: %w", net.Name, err)
 		}
 	}
+	if _, err := r.dockerRun(ctx, createNetworkArgs(net)...); err != nil {
+		return fmt.Errorf("creating network %s: %w", net.Name, err)
+	}
+	return nil
+}
+
+// restoreNetwork writes the record a failed recreate replaced and, if the network is gone, creates it again as the
+// record describes it. It is back only when docker lists it.
+func (r *Runtime) restoreNetwork(ctx context.Context, name, path string, old []byte) error {
+	if err := atomicfile.Write(path, old, 0o644); err != nil {
+		return fmt.Errorf("putting the old record back: %w", err)
+	}
+	existing, err := r.listNetworks(ctx)
+	if err != nil {
+		return err
+	}
+	if _, exists := existing[name]; !exists {
+		if _, err := r.dockerRun(ctx, createNetworkArgs(recordedNetwork(name, old))...); err != nil {
+			return fmt.Errorf("creating network %s from the old record: %w", name, err)
+		}
+	}
+	if existing, err = r.listNetworks(ctx); err == nil {
+		if _, exists := existing[name]; !exists {
+			err = fmt.Errorf("docker lists no network %s after creating it", name)
+		}
+	}
+	return err
+}
+
+// recordedNetwork reads back the settings a network record was rendered from.
+func recordedNetwork(name string, record []byte) model.Network {
+	net := model.Network{Name: name}
+	for _, line := range strings.Split(string(record), "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		value = renderer.Unquote(value)
+		switch key {
+		case "Driver":
+			net.Driver = value
+		case "Subnet":
+			net.Subnet = value
+		case "Gateway":
+			net.Gateway = value
+		case "IPRange":
+			net.IPRange = value
+		case "Internal":
+			net.Internal = value == "true"
+		case "IPv6":
+			net.IPv6 = value == "true"
+		case "Options":
+			if k, v, ok := strings.Cut(value, "="); ok {
+				if net.Options == nil {
+					net.Options = map[string]string{}
+				}
+				net.Options[k] = v
+			}
+		}
+	}
+	return net
+}
+
+func createNetworkArgs(net model.Network) []string {
 	args := []string{"network", "create",
 		"--label", config.LabelManaged + "=true", "--label", labelNetwork + "=" + net.Name}
 	if net.Driver != "" {
@@ -971,30 +1114,27 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) error {
 	for _, k := range slices.Sorted(maps.Keys(net.Options)) {
 		args = append(args, "--opt", k+"="+net.Options[k])
 	}
-	if _, err := r.dockerRun(ctx, append(args, net.Name)...); err != nil {
-		return fmt.Errorf("creating network %s: %w", net.Name, err)
-	}
-	return nil
+	return append(args, net.Name)
 }
 
-// RemoveNetwork deletes a network's record, and the network if podcd created
-// it (an adopted one is left alone), stopping podcd's containers on it, never forcing.
+// RemoveNetwork removes a network if podcd created it (an adopted one is left alone), stopping podcd's containers
+// on it, never forcing, and deletes its record. The record stays until the network is gone: a removal that fails is
+// tried again.
 func (r *Runtime) RemoveNetwork(ctx context.Context, network string) error {
-	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
-		return fmt.Errorf("removing unit for network %s: %w", network, err)
-	}
 	existing, err := r.listNetworks(ctx)
 	if err != nil {
 		return err
 	}
-	if !existing[network] {
-		return nil
+	if existing[network] {
+		if err := r.stopOn(ctx, network); err != nil {
+			return err
+		}
+		if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
+			return fmt.Errorf("removing network %s: %w", network, err)
+		}
 	}
-	if err := r.stopOn(ctx, network); err != nil {
-		return err
-	}
-	if _, err := r.dockerRun(ctx, "network", "rm", network); err != nil && !networkMissing(err) {
-		return fmt.Errorf("removing network %s: %w", network, err)
+	if err := removeIfExists(filepath.Join(r.unitDir, renderer.NetworkFileName(network))); err != nil {
+		return fmt.Errorf("removing unit for network %s: %w", network, err)
 	}
 	return nil
 }

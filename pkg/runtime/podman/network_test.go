@@ -10,10 +10,11 @@ import (
 
 	"github.com/podcd/podcd/pkg/model"
 	"github.com/podcd/podcd/pkg/renderer"
+	"github.com/podcd/podcd/pkg/runtime"
 )
 
 // networkLsJSON is `podman network ls --format json` from podman 4.9 with
-// podman's default network, one made by hand, and one a podcd unit created.
+// podman's default network, one made by hand, and one that carries podcd's labels.
 // Fields podcd does not read are omitted; the ones it reads are exact.
 const networkLsJSON = `[
  {"name":"podman","id":"2f259bab93aa","driver":"bridge","network_interface":"podman0","subnets":[{"subnet":"10.88.0.0/16","gateway":"10.88.0.1"}],"ipv6_enabled":false,"internal":false,"dns_enabled":false,"ipam_options":{"driver":"host-local"}},
@@ -65,15 +66,12 @@ func TestInspectReadsNetworkUnitsAndPodmanTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(st.NetworkNames(), ","); got != "backend,foreign,orphan" {
-		t.Fatalf("want the managed unit, the foreign unit and the labelled orphan, got %s", got)
+	if got := strings.Join(st.NetworkNames(), ","); got != "backend,foreign" {
+		t.Fatalf("want the managed unit and the foreign unit, and no network that only carries podcd's labels, got %s", got)
 	}
 	b := st.Networks["backend"]
 	if !b.Managed || b.Exists || b.UnitState != model.UnitInactive || b.UnitName != "podcd-backend-network.service" {
 		t.Fatalf("backend: %+v", b)
-	}
-	if o := st.Networks["orphan"]; !o.Managed || !o.Exists || o.UnitFile != "" || o.UnitState != model.UnitMissing {
-		t.Fatalf("a labelled network with no unit is ours and missing its unit: %+v", o)
 	}
 	if st.Networks["foreign"].Managed {
 		t.Fatal("a .network unit without podcd's header must not be claimed")
@@ -186,9 +184,9 @@ func TestRemoveNetworkStopsDeletesTheUnitAndTheNetwork(t *testing.T) {
 	}
 	want := []string{
 		"systemctl --user stop podcd-backend-network.service",
-		"systemctl --user daemon-reload",
 		"podman network ls --format json",
 		"podman network rm backend",
+		"systemctl --user daemon-reload",
 	}
 	if got := calls(f); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("want %v\n got %v", want, got)
@@ -238,5 +236,117 @@ func TestRemoveNetworkLeavesAnAdoptedNetwork(t *testing.T) {
 		if strings.Contains(c, "network rm") {
 			t.Fatal("a network podcd did not create must not be removed")
 		}
+	}
+}
+
+// attachedPsJSON is `podman ps --all --pod --format json`: api's pod (its infra container holds the network and
+// carries no label), a hand-made pod, a plain container, and a labelled container no unit of this config names.
+const attachedPsJSON = `[
+ {"Id":"a1","Names":["1111-infra"],"IsInfra":true,"Networks":["front"],"PodName":"api","Labels":{}},
+ {"Id":"a2","Names":["api-api"],"Networks":[],"PodName":"api","Labels":{"io.podcd.app":"api","io.podcd.managed":"true"}},
+ {"Id":"b1","Names":["2222-infra"],"IsInfra":true,"Networks":["front"],"PodName":"byhand","Labels":{}},
+ {"Id":"c1","Names":["stray"],"Networks":["front","podman"],"PodName":"","Labels":{}},
+ {"Id":"d1","Names":["ghost-ghost"],"Networks":["front"],"PodName":"","Labels":{"io.podcd.app":"ghost","io.podcd.managed":"true"}}
+]`
+
+func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	writeUnit(t, r, app("api"), true)
+	writeNetworkUnit(t, r, model.Network{Name: "front"})
+	var psErr error
+	f.respond = func(bin string, args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case bin == "podman" && strings.HasPrefix(joined, "network ls"):
+			return `[{"name":"front"},{"name":"podman"}]`, nil
+		case bin == "podman" && joined == "ps --all --pod --format json":
+			return attachedPsJSON, psErr
+		case bin == "podman":
+			return "[]", nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["front"].Attached, ","); got != "2222-infra,ghost-ghost,stray" {
+		t.Fatalf("want every container on front but api's own, its infra container included, got %q", got)
+	}
+	if _, ok := st.Networks["podman"]; ok {
+		t.Fatal("a network that is not podcd's is not reported")
+	}
+
+	psErr = errors.New("cannot connect to podman")
+	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "listing the containers on each network") {
+		t.Fatalf("a failed query fails the inspect, got %v", err)
+	}
+}
+
+// A recreate that fails puts the previous network back from the old unit, and says so only when podman lists it:
+// the removal refused (the network never left), or the new network refused and the old one created again. One that
+// does not start, or that podman does not list after, is reported as lost.
+func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failRm     bool
+		failStarts int  // how many starts of the network's service fail: 1 is the new network, 2 the old one too
+		listed     bool // podman lists the network after the restore
+		lost       bool
+	}{
+		"removal refused":                    {failRm: true, listed: true},
+		"new one refused, old one back":      {failStarts: 1, listed: true},
+		"new one refused, old one refused":   {failStarts: 2, lost: true},
+		"new one refused, old one not there": {failStarts: 1, lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			starts := 0
+			r, f := newRuntime(t, func(bin string, args []string) (string, error) {
+				switch call := bin + " " + strings.Join(args, " "); {
+				case tc.failRm && strings.HasPrefix(call, "podman network rm"):
+					return "", errors.New("injected: network is being used")
+				case strings.HasPrefix(call, "systemctl --user start"):
+					if starts++; starts <= tc.failStarts {
+						return "", errors.New("injected: subnet is already used")
+					}
+				case strings.HasPrefix(call, "podman network ls") && tc.listed:
+					return `[{"name":"backend","labels":{"io.podcd.network":"backend"}}]`, nil
+				case strings.HasPrefix(call, "podman network ls"):
+					return "[]", nil
+				}
+				return "", nil
+			})
+			old := writeNetworkUnit(t, r, model.Network{Name: "backend"})
+			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true})
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
+			}
+			if content, _ := os.ReadFile(old.Path); string(content) != string(old.Content) {
+				t.Fatalf("want the old unit back, got\n%s", content)
+			}
+			got := strings.Join(calls(f), "\n")
+			if i := strings.LastIndex(got, "daemon-reload"); i < 0 || !strings.Contains(got[i:], "systemctl --user start podcd-backend-network.service") {
+				t.Fatalf("want the old unit read and started, got\n%s", got)
+			}
+		})
+	}
+}
+
+// A network that cannot be removed keeps its unit: it stays podcd's, and the next removal tries again.
+func TestRemoveNetworkKeepsTheUnitWhileTheNetworkIsNotGone(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		switch {
+		case bin == "podman" && args[1] == "ls":
+			return `[{"name":"backend","labels":{"io.podcd.network":"backend"}}]`, nil
+		case bin == "podman" && args[1] == "rm":
+			return "", errors.New(`Error: "backend" has associated containers with it: network is being used`)
+		}
+		return "", nil
+	})
+	u := writeNetworkUnit(t, r, model.Network{Name: "backend"})
+	if err := r.RemoveNetwork(context.Background(), "backend"); err == nil {
+		t.Fatal("want the removal to fail")
+	}
+	if _, err := os.Stat(u.Path); err != nil {
+		t.Fatalf("want the unit kept: %v", err)
 	}
 }

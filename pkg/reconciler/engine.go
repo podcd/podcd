@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -240,8 +241,23 @@ func (e *Engine) desiredState(ctx context.Context) (model.DesiredState, []string
 
 // refuseConflicts refuses, as the pod policy does, an application whose unit files on the host conflict or are not
 // podcd's, and every application that joins a network whose unit files do; the others reconcile. Nothing refused is
-// pruned.
-func refuseConflicts(desired *model.DesiredState, actual model.ActualState, protected map[string]bool, err error) (map[string]bool, error) {
+// pruned. A network is held, left as it is, while something podcd may not stop is on it: a refused or foreign
+// application, a container that is not podcd's, or an application that runs with no version on disk to start again.
+// Held: a network Git changes, so that it would be recreated, with every application of Git on it refused too, but
+// one with no runnable version, whose update goes first; and, when pruning, a network Git dropped that such a container is
+// attached to. A network of Git that needs the subnet of a network anything is on is held as well: the network in use
+// stays, with what runs on it. A foreign application is protected:
+// no network it uses is removed. An application Git dropped while pruning is off counts as foreign once any
+// interrupted update of it is put back.
+func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend *renderer.Renderer, prune bool, protected map[string]bool, err error) (map[string]bool, error) {
+	inGit := map[string]bool{}
+	for _, app := range desired.Applications {
+		inGit[app.Name] = true
+	}
+	foreign := func(name string) bool {
+		a := actual.Apps[name]
+		return !a.Managed || !prune && !inGit[name] && !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate)
+	}
 	refused := map[string]error{}
 	for name, a := range actual.Apps {
 		if a.Conflict != "" {
@@ -249,8 +265,8 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 		}
 	}
 	for _, app := range desired.Applications {
-		if a, ok := actual.Apps[app.Name]; ok && !a.Managed {
-			refused[app.Name] = errors.Join(refused[app.Name], foreignUnit(a.UnitFile))
+		if a, ok := actual.Apps[app.Name]; ok && !a.Managed && a.Conflict == "" {
+			refused[app.Name] = errors.Join(refused[app.Name], adoptionConflict(a))
 		}
 		for _, n := range app.Networks {
 			if c := actual.Networks[n].Conflict; c != "" {
@@ -260,7 +276,133 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 			}
 		}
 	}
-	if len(refused) == 0 {
+	// Podcd's, running, its manifest empty or gone: nothing starts it again after a stop but its own update.
+	unrunnable := func(name string) bool {
+		a := actual.Apps[name]
+		return a.Managed && len(a.Containers) > 0 && len(a.ManifestContent) == 0
+	}
+	// What podcd may not stop on a network, each with its next step: the refused and foreign applications that use it,
+	// the containers on it that are not podcd's, and the applications a stop would leave down.
+	users := func(network string) string {
+		var names, why []string
+		for _, name := range actual.Names() {
+			if (refused[name] != nil || foreign(name)) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			why = append(why, fmt.Sprintf("refused or foreign application %s uses it; waiting until it leaves", strings.Join(names, ", ")))
+		}
+		if c := actual.Networks[network].Attached; len(c) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(c, `", "`)))
+		}
+		for _, name := range actual.Names() {
+			if unrunnable(name) && !slices.Contains(names, name) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
+				why = append(why, fmt.Sprintf("%q runs with no runnable version on disk; its update goes first", name))
+			}
+		}
+		return strings.Join(why, "; ")
+	}
+	// Everything on a network: the applications of any class whose unit names it, and the containers that are not podcd's.
+	consumers := func(network string) string {
+		var apps, why []string
+		for _, name := range actual.Names() {
+			if planner.UsedBy(network, actual, map[string]bool{name: true}) {
+				apps = append(apps, strconv.Quote(name))
+			}
+		}
+		if len(apps) > 0 {
+			why = append(why, strings.Join(apps, ", ")+" "+map[bool]string{true: "uses", false: "use"}[len(apps) == 1]+" it")
+		}
+		if c := actual.Networks[network].Attached; len(c) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached", strings.Join(c, `", "`)))
+		}
+		return strings.Join(why, " and ")
+	}
+	wanted := map[string]bool{}
+	for _, n := range desired.Networks {
+		wanted[n.Name] = true
+	}
+	held := map[string]error{} // why a network is left as it is
+	hold := func(network, why string) { held[network] = fmt.Errorf("network %q is held: %s", network, why) }
+	for changed := true; changed; {
+		changed = false
+		for _, n := range desired.Networks {
+			cur := actual.Networks[n.Name]
+			u, rerr := rend.RenderNetwork(n)
+			switch {
+			case held[n.Name] != nil:
+				continue
+			case cur.UnitFile != "" && rerr == nil && (cur.UnitFileHash != model.HashBytes(u.Content) || planner.SubnetDiffers(cur, n)) && users(n.Name) != "":
+				hold(n.Name, "it must be recreated, but "+users(n.Name))
+			case cur.UnitFile != "" && cur.Exists && cur.RecreateFailed != "":
+				// The same recreate again would stop what runs on it again. A network that is gone is created.
+				hold(n.Name, cur.RecreateFailed)
+			default:
+				// A network in use never hands its subnet over: what runs on it could not go back to it.
+				for _, m := range actual.NetworkNames() {
+					if m != n.Name && !wanted[m] && n.Subnet != "" && planner.OnDiskSubnet(actual.Networks[m].UnitContent) == n.Subnet && consumers(m) != "" {
+						hold(n.Name, fmt.Sprintf("it needs subnet %s, which network %q keeps while %s; give %q another subnet", n.Subnet, m, consumers(m), n.Name))
+						break
+					}
+				}
+			}
+			if held[n.Name] == nil {
+				continue
+			}
+			for _, app := range desired.Applications {
+				// One with no runnable version is updated on the network as it is: that clears its hold.
+				if slices.Contains(app.Networks, n.Name) && (cur.UnitFile == "" || !unrunnable(app.Name)) {
+					changed = changed || refused[app.Name] == nil
+					refused[app.Name] = errors.Join(refused[app.Name], held[n.Name])
+				}
+			}
+		}
+	}
+	// A network Git dropped is not removed under a foreign application or a container that is not podcd's, and says so.
+	for _, m := range actual.NetworkNames() {
+		cur := actual.Networks[m]
+		if !prune || wanted[m] || !cur.Managed || cur.Conflict != "" {
+			continue
+		}
+		var apps, why []string
+		for _, name := range actual.Names() {
+			if foreign(name) && refused[name] == nil && planner.UsedBy(m, actual, map[string]bool{name: true}) {
+				apps = append(apps, name)
+			}
+		}
+		if len(apps) > 0 {
+			why = append(why, fmt.Sprintf("foreign application %s uses it; waiting until it leaves", strings.Join(apps, ", ")))
+		}
+		if len(cur.Attached) > 0 {
+			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
+		}
+		if len(why) > 0 {
+			hold(m, "Git dropped it, but "+strings.Join(why, "; "))
+		}
+	}
+	// Untouched, its marker kept: the version the marker holds goes back once the refusal is cleared. A marker that
+	// cannot be read holds none.
+	for name, why := range refused {
+		switch a := actual.Apps[name]; {
+		case !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate):
+		case len(a.PreviousUnit) > 0:
+			refused[name] = errors.Join(why, errors.New("recovery pending: the interrupted update's previous version goes back once this is cleared"))
+		case a.Managed:
+			refused[name] = errors.Join(why, errors.New("its update marker cannot be read: it is set aside, and Git's version applied, once this is cleared"))
+		}
+	}
+	for name, a := range actual.Apps {
+		if !a.Managed && refused[name] == nil {
+			if protected == nil {
+				protected = map[string]bool{}
+			}
+			protected[name] = true
+		}
+	}
+	// Held even when no application of Git is left on it: it says why on its own.
+	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool { return held[n.Name] != nil })
+	if len(refused) == 0 && len(held) == 0 {
 		return protected, err
 	}
 	var failed *config.ProvisioningError
@@ -270,6 +412,10 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 	for app, why := range refused {
 		failed.Applications[app] = errors.Join(failed.Applications[app], why) // keep a secret or policy refusal
 	}
+	if len(held) > 0 && failed.Networks == nil {
+		failed.Networks = map[string]error{}
+	}
+	maps.Copy(failed.Networks, held)
 	desired.Applications = slices.DeleteFunc(desired.Applications, func(a model.Application) bool { return refused[a.Name] != nil })
 	desired.Networks = slices.DeleteFunc(desired.Networks, func(n model.Network) bool {
 		cur, ok := actual.Networks[n.Name]
@@ -282,6 +428,27 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, prot
 		protected[app] = true
 	}
 	return protected, failed
+}
+
+// adoptionConflict: Git names an application podcd's ownership of is not established.
+func adoptionConflict(a model.ActualApp) error {
+	if a.Unverified() {
+		return errors.New("adoption conflict: " + a.WhyNotVerified() + "; Git's version is not applied over it")
+	}
+	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
+}
+
+// heldNetworks maps the networks left as they are to why.
+func heldNetworks(err error) map[string]string {
+	var failed *config.ProvisioningError
+	if !errors.As(err, &failed) {
+		return nil
+	}
+	out := map[string]string{}
+	for n, why := range failed.Networks {
+		out[n] = strings.TrimPrefix(why.Error(), fmt.Sprintf("network %q is held: ", n))
+	}
+	return out
 }
 
 func foreignUnit(path string) error {
@@ -307,16 +474,17 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
-	res.Desired = desired
-
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
 	st, err := e.store.Load()
 	if err != nil {
 		e.log.Warn("local state could not be read", "error", err)
 	}
+	e.failedRecreates(&st, desired, actual, false)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(nil), protected, resolveErr)
+	res.Desired = desired
+
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false)})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(nil), Protected: protected, Degraded: e.degraded(st, actual, false), Held: heldNetworks(resolveErr)})
 	if err != nil {
 		return res, err
 	}
@@ -357,7 +525,8 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Actual = actual
-	protected, resolveErr = refuseConflicts(&desired, actual, protected, resolveErr)
+	e.failedRecreates(&st, desired, actual, opts.Manual)
+	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(opts.Prune), protected, resolveErr)
 	res.Desired = desired
 
 	clearOutOfSync(&st, desired, actual, protected, e.rend)
@@ -370,7 +539,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	for _, app := range slices.Sorted(maps.Keys(degraded)) {
 		e.logDegraded(app, *st.Applications[app].OutOfSync)
 	}
-	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded})
+	plan, err := planner.Build(desired, actual, e.rend, planner.Options{Prune: e.prune(opts.Prune), Protected: protected, Degraded: degraded, Held: heldNetworks(resolveErr)})
 	if err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
@@ -382,6 +551,14 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, nil
 	}
 
+	// For podcd status: a network a pass keeps is listed there with why, whether or not the pass fails.
+	st.Retained = map[string]string{}
+	for _, a := range plan.Actions {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionNoOp && a.Reason != "up to date" {
+			st.Retained[a.App] = a.Reason
+		}
+	}
+
 	if err := e.login(ctx, desired); err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err
@@ -390,7 +567,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 	applied, retried, applyErr := e.apply(ctx, plan, desired, &st)
 	res.Applied = applied
 	if applyErr != nil {
-		applyErr = errors.Join(retried, applyErr)
+		applyErr = errors.Join(retried, applyErr, resolveErr) // what is refused or held stays in the pass error
 		e.recordFailure(&st, started, offline, desired.Revisions, applyErr)
 		return res, applyErr
 	}
@@ -399,7 +576,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		health, unhealthy := e.checkHealth(ctx, desired, actual, applied, &st)
 		res.Health = health
 		if unhealthy != nil {
-			unhealthy = errors.Join(retried, unhealthy)
+			unhealthy = errors.Join(retried, unhealthy, resolveErr)
 			e.recordFailure(&st, started, offline, desired.Revisions, unhealthy)
 			return res, unhealthy
 		}
@@ -505,11 +682,15 @@ func (e *Engine) login(ctx context.Context, desired model.DesiredState) error {
 }
 
 // apply executes the plan, one action at a time, loudly. retried joins the rollbacks of degraded applications tried
-// once more (podcd reconcile, degradedRetryInterval): each is tried, and they alone do not stop the pass.
+// once more (podcd reconcile, degradedRetryInterval), the failed restarts of applications Git no longer declares, and
+// the failed recoveries of interrupted updates: each is tried, and they alone do not stop the pass. An application
+// whose recovery failed does nothing more this pass. A network change that fails stays pending: the pass goes on and
+// fails with it, and an application joining that network keeps its version.
 func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.DesiredState, st *state.State) (applied []model.Action, retried, err error) {
 	rev := desired.RevisionString()
-	var retries []error
-	defer func() { retried = errors.Join(retries...) }()
+	var retries, dropped, pending []error // pending: network changes that failed, and what waits for them
+	recovering, failedNets, lostNets := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	defer func() { retried = errors.Join(append(retries, dropped...)...) }()
 
 	for _, action := range plan.Actions {
 		if action.Type == model.ActionNoOp {
@@ -518,16 +699,48 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		if err := ctx.Err(); err != nil {
 			return applied, nil, err
 		}
+		if recovering[action.App] && action.Kind != model.KindNetwork {
+			continue
+		}
 
+		// An application joining a network whose change failed keeps its version; restarts still bring back the
+		// versions on disk the change stopped.
+		if a := action.Application; a != nil && action.Type != model.ActionRestart {
+			if i := slices.IndexFunc(a.ManagedNetworks, func(n string) bool { return failedNets[n] }); i >= 0 {
+				pending = append(pending, fmt.Errorf("application %q waits for network %q", action.App, a.ManagedNetworks[i]))
+				continue
+			}
+		}
+		// Nothing is started on a network that is gone. The reason is the planner's, for a restart after a recreate.
+		if nets, ok := strings.CutPrefix(action.Reason, "network "); ok && action.Type == model.ActionRestart && action.Kind != model.KindNetwork {
+			if i := slices.IndexFunc(strings.Split(strings.TrimSuffix(nets, " is recreated"), ", "), func(n string) bool { return lostNets[n] }); i >= 0 {
+				pending = append(pending, fmt.Errorf("application %q is down: a network it runs on is gone; the next pass creates the network again", action.App))
+				continue
+			}
+		}
 		if action.Kind == model.KindNetwork {
-			// A late delete waits on updates moving off the network; one that rolled back still runs on it.
-			if action.Type == model.ActionDelete && len(retries) > 0 {
-				e.log.Info("network kept: an update this pass rolled back", "network", action.App)
+			// A late delete waits on updates moving off the network; one that rolled back or was not put back is
+			// still on it.
+			if action.Type == model.ActionDelete && (len(retries) > 0 || len(recovering) > 0) {
+				e.log.Info("network kept: an update this pass rolled back or was not put back", "network", action.App)
 				continue
 			}
 			if err := e.applyNetwork(ctx, action); err != nil {
-				return applied, nil, err
+				if ctx.Err() != nil {
+					return applied, nil, err
+				}
+				failedNets[action.App] = true
+				if action.Type == model.ActionUpdate { // a recreate: held from the next pass on
+					if st.Networks == nil {
+						st.Networks = map[string]state.NetworkRecord{}
+					}
+					st.Networks[action.App] = state.NetworkRecord{UnitHash: networkUnitHash(e.rend, action.Network), Error: err.Error(), At: time.Now().UTC().Format(time.RFC3339)}
+					lostNets[action.App] = errors.Is(err, runtime.ErrNetworkLost)
+				}
+				pending = append(pending, fmt.Errorf("network %q stays pending: %w", action.App, err))
+				continue
 			}
+			delete(st.Networks, action.App)
 			applied = append(applied, action)
 			continue
 		}
@@ -572,19 +785,34 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 						continue
 					}
 				}
+				if errors.Is(err, runtime.ErrRecovery) && ctx.Err() == nil { // this application stops, the others go on
+					recovering[action.App] = true
+					dropped = append(dropped, fmt.Errorf("applying %s: %w", action.App, err))
+					continue
+				}
 				return applied, nil, fmt.Errorf("applying %s: %w", action.App, err)
 			}
 			st.RecordApplied(*action.Application, rev, time.Now())
 
 		case model.ActionRestart:
 			e.log.Info("restarting application", "app", action.App, "reason", action.Reason)
-			if err := e.rt.Restart(ctx, action.App); err != nil {
+			err := e.rt.Restart(ctx, action.App)
+			if errors.Is(err, runtime.ErrWarning) {
+				e.log.Warn("restarted with a warning", "app", action.App, "warning", err)
+				err = nil
+			}
+			if err != nil && (action.Application == nil || errors.Is(err, runtime.ErrRecovery)) && ctx.Err() == nil { // the others go on
+				recovering[action.App] = errors.Is(err, runtime.ErrRecovery)
+				dropped = append(dropped, fmt.Errorf("restarting %s: %w", action.App, err))
+				continue
+			}
+			if err != nil {
 				return applied, nil, fmt.Errorf("restarting %s: %w", action.App, err)
 			}
 		}
 		applied = append(applied, action)
 	}
-	return applied, nil, nil
+	return applied, nil, errors.Join(pending...)
 }
 
 // degraded maps the applications whose version is skipped this pass (retries used up, no retry due, not by hand) to
@@ -604,6 +832,35 @@ func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool)
 		}
 	}
 	return out
+}
+
+// failedRecreates marks each network whose recreate to this version of Git failed and is not due again: it is held,
+// not stopped and removed on every pass. It is due after degradedRetryInterval, on a change of it in Git, or on
+// podcd reconcile. Records of other versions are dropped.
+func (e *Engine) failedRecreates(st *state.State, desired model.DesiredState, actual model.ActualState, manual bool) {
+	wanted := map[string]string{}
+	for _, n := range desired.Networks {
+		if u, err := e.rend.RenderNetwork(n); err == nil {
+			wanted[n.Name] = model.HashBytes(u.Content)
+		}
+	}
+	for name, rec := range st.Networks {
+		at, err := time.Parse(time.RFC3339, rec.At)
+		if wanted[name] != rec.UnitHash {
+			delete(st.Networks, name)
+			continue
+		}
+		if manual || e.cfg.DegradedRetryInterval > 0 && (err != nil || time.Since(at) >= e.cfg.DegradedRetryInterval) {
+			continue
+		}
+		next := "on a change of it in Git"
+		if e.cfg.DegradedRetryInterval > 0 {
+			next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or " + next
+		}
+		cur := actual.Networks[name]
+		cur.RecreateFailed = fmt.Sprintf("its recreate failed (%s); next try %s; podcd reconcile tries it now", strings.SplitN(rec.Error, "\n", 2)[0], next)
+		actual.Networks[name] = cur
+	}
 }
 
 // degradedRetryDue reports whether degradedRetryInterval has passed since the last attempt at the version.
@@ -676,6 +933,11 @@ func (e *Engine) applyNetwork(ctx context.Context, action model.Action) error {
 		}
 	}
 	return nil
+}
+
+func networkUnitHash(rend *renderer.Renderer, net *model.Network) string {
+	u, _ := rend.RenderNetwork(*net)
+	return model.HashBytes(u.Content)
 }
 
 // checkHealth probes every desired application, waiting only on the ones that just changed.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -134,11 +135,14 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 		t.Fatal("a record without podcd's header is not ours")
 	}
 	job := st.Apps["job"]
-	if !job.Managed || job.UnitFile != "" || job.UnitState != model.UnitInactive || job.SubState != "exited" {
-		t.Fatalf("job has containers but no record: %+v", job)
+	if job.Managed || !job.Unverified() || job.UnitState != model.UnitInactive || job.SubState != "exited" {
+		t.Fatalf("job has containers but no record: labels establish no ownership: %+v", job)
 	}
-	if n := st.Networks["backend"]; !n.Managed || !n.Exists || n.UnitFile != "" {
-		t.Fatalf("a labelled network without a record is still ours: %+v", n)
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only containers job-run of project podcd-job (they may belong to another podcd configuration: identify the one that owns them before removing anything)"; job.WhyNotVerified() != want {
+		t.Fatalf("want %q, got %q", want, job.WhyNotVerified())
+	}
+	if n, ok := st.Networks["backend"]; ok {
+		t.Fatalf("a labelled network without a record here is not this config's: %+v", n)
 	}
 	if _, ok := st.Networks["bridge"]; ok {
 		t.Fatal("docker's own network is not ours")
@@ -273,32 +277,41 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 }
 
 // A manifest without its record is no previous version: a removal, or a first install, cut short between the
-// two files. The failed apply leaves its own files, as a first install does.
+// two files. Nor is an empty manifest. The failed apply leaves its own files, as a first install does, and says the
+// application is down.
 func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
-	next := appImage("web", "docker.io/library/nginx:2")
-	r, f := newRuntime(t, func(_ string, args []string) (string, error) {
-		if slices.Contains(args, "up") {
-			return "", errors.New("new broken")
+	for _, broken := range []string{"record gone", "manifest empty"} {
+		next := appImage("web", "docker.io/library/nginx:2")
+		r, f := newRuntime(t, func(_ string, args []string) (string, error) {
+			if slices.Contains(args, "up") {
+				return "", errors.New("new broken")
+			}
+			return "", nil
+		})
+		writeRecord(t, r, app("web"), true)
+		u, err := r.rend.Render(next)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return "", nil
-	})
-	writeRecord(t, r, app("web"), true)
-	u, err := r.rend.Render(next)
-	if err != nil {
-		t.Fatal(err)
+		if broken == "record gone" {
+			err = os.Remove(u.Path)
+		} else {
+			err = os.WriteFile(u.ManifestPath, nil, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.Apply(context.Background(), next)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; web is down") ||
+			errors.Is(err, runtime.ErrRolledBack) {
+			t.Fatalf("%s: want the new version's error and web down, no rollback, got %v", broken, err)
+		}
+		if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
+			t.Fatalf("%s: nothing old is brought up: %d ups in %+v", broken, n, f.calls)
+		}
+		fileIs(t, u.Path, u.Content)
+		fileIs(t, u.ManifestPath, u.Manifest)
 	}
-	if err := os.Remove(u.Path); err != nil {
-		t.Fatal(err)
-	}
-	err = r.Apply(context.Background(), next)
-	if err == nil || strings.Contains(err.Error(), "previous version") {
-		t.Fatalf("want the new version's error alone, got %v", err)
-	}
-	if n := strings.Count(strings.Join(callArgs(f), "\n"), " up "); n != 1 {
-		t.Fatalf("nothing old is brought up: %d ups in %+v", n, f.calls)
-	}
-	fileIs(t, u.Path, u.Content)
-	fileIs(t, u.ManifestPath, u.Manifest)
 }
 
 // failWrites makes the runtime's staged writes fail where fail says so; step is "stage" or "commit".
@@ -945,5 +958,183 @@ func TestApplyWriteFailuresAroundTheRollback(t *testing.T) {
 				t.Fatalf("want %d up, got %q", tc.ups, played)
 			}
 		})
+	}
+}
+
+// A record without podcd's header whose application podcd-labelled containers name is an ownership conflict.
+func TestInspectRefusesARecordWithoutHeaderOverLabelledContainers(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-job.kube"), []byte("[Kube]\nYaml=/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.respond = func(_ string, args []string) (string, error) {
+		if args[0] == "ps" {
+			return psJSON, nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job := st.Apps["job"]; job.Managed || !strings.Contains(job.Conflict, "ownership conflict") {
+		t.Fatalf("job: want an ownership conflict, got %+v", job)
+	}
+}
+
+// Inspect reads the subnets docker gives a recorded network, so a failed recreate is seen as one.
+func TestInspectReadsTheSubnetsOfARecordedNetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	u, err := r.rend.RenderNetwork(model.Network{Name: "backend", Subnet: "10.9.0.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(u.Path, u.Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.respond = func(_ string, args []string) (string, error) {
+		switch strings.Join(args[:2], " ") {
+		case "network ls":
+			return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+		case "network inspect":
+			return "backend 10.8.0.0/24\n", nil
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["backend"].Subnets, ","); got != "10.8.0.0/24" {
+		t.Fatalf("want the subnet docker has, got %q", got)
+	}
+}
+
+func TestInspectRecordsTheContainersItDoesNotManageOnANetwork(t *testing.T) {
+	r, f := newRuntime(t, nil)
+	writeRecord(t, r, app("web"), true)
+	writeNetworkRecord(t, r, "front")
+	var psErr error
+	f.respond = func(_ string, args []string) (string, error) {
+		switch {
+		case strings.Join(args[:2], " ") == "network ls":
+			return `{"Name":"front","Labels":"io.podcd.managed=true,io.podcd.network=front"}` + "\n", nil
+		case strings.Join(args, " ") == "ps --all --format {{json .}}":
+			return `{"Names":"web-nginx","Networks":"front","Labels":"io.podcd.app=web,io.podcd.managed=true"}
+{"Names":"web-infra","Networks":"front","Labels":"io.podcd.app=web,io.podcd.infra=true,io.podcd.managed=true"}
+{"Names":"stray","Networks":"bridge,front","Labels":""}
+{"Names":"ghost-run","Networks":"front","Labels":"io.podcd.app=ghost,io.podcd.managed=true"}
+`, psErr
+		}
+		return "", nil
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Networks["front"].Attached, ","); got != "ghost-run,stray" {
+		t.Fatalf("want every container on front but web's own, got %q", got)
+	}
+
+	psErr = errors.New("cannot connect to the docker daemon")
+	if _, err := r.Inspect(context.Background()); err == nil || !strings.Contains(err.Error(), "listing the containers on each network") {
+		t.Fatalf("a failed query fails the inspect, got %v", err)
+	}
+}
+
+// A recreate that fails puts the previous network back from the old record, and says so only when docker lists it:
+// the removal refused (the network never left), or the new network refused and the old one created again with its
+// recorded settings. One that cannot be created, or that docker does not list after, is reported as lost.
+func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failRm      bool
+		failCreates int  // how many creates fail: 1 is the new network, 2 the old one too
+		ghost       bool // the old network's create succeeds, and docker lists no such network after
+		lost        bool
+	}{
+		"removal refused":                    {failRm: true},
+		"new one refused, old one back":      {failCreates: 1},
+		"new one refused, old one refused":   {failCreates: 2, lost: true},
+		"new one refused, old one not there": {failCreates: 1, ghost: true, lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exists, creates := true, 0
+			var created []string
+			r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+				switch strings.Join(args[:min(2, len(args))], " ") {
+				case "network ls":
+					if exists {
+						return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+					}
+				case "network rm":
+					if tc.failRm {
+						return "", errors.New("injected: network backend has active endpoints")
+					}
+					exists = false
+				case "network create":
+					if creates++; creates <= tc.failCreates {
+						return "", errors.New("injected: Pool overlaps with other one on this address space")
+					}
+					exists, created = !tc.ghost, args
+				}
+				return "", nil
+			})
+			path := filepath.Join(r.unitDir, renderer.NetworkFileName("backend"))
+			if err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Subnet: "10.90.0.0/24", Options: map[string]string{"mtu": "1400"}}); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := os.ReadFile(path)
+			exists, creates, created = true, 0, nil
+
+			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Subnet: "10.91.0.0/24", Internal: true})
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
+			}
+			if content, _ := os.ReadFile(path); len(old) == 0 || string(content) != string(old) {
+				t.Fatalf("want the old record back, got\n%s", content)
+			}
+			if got := strings.Join(created, " "); tc.failCreates == 1 && (!strings.Contains(got, "--subnet 10.90.0.0/24") || !strings.Contains(got, "--opt mtu=1400") || strings.Contains(got, "--internal")) {
+				t.Fatalf("want the old network created again with its recorded settings, got %s", got)
+			}
+		})
+	}
+}
+
+// A network's settings are read back from its record as Git had them: an option value with spaces, quotes and
+// backslashes too. The previous network is created again from them.
+func TestARecordedNetworkIsReadBackAsItWasRendered(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	want := model.Network{Name: "backend", Driver: "macvlan", Subnet: "10.90.0.0/24", Gateway: "10.90.0.1", IPRange: "10.90.0.128/25", Internal: true, IPv6: true,
+		Options: map[string]string{"mtu": "1400", "com.docker.network.bridge.name": `br "one" \two`, "note": `ends with \`, "empty": ""}}
+	u, err := r.rend.RenderNetwork(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := recordedNetwork("backend", u.Content)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("want %+v\ngot  %+v", want, got)
+	}
+	if args := strings.Join(createNetworkArgs(got), "|"); !strings.Contains(args, `--opt|com.docker.network.bridge.name=br "one" \two|`) {
+		t.Fatalf("want the option passed to docker as Git had it, got %s", args)
+	}
+}
+
+// A network that cannot be removed keeps its record: it stays podcd's, and the next removal tries again.
+func TestRemoveNetworkKeepsTheRecordWhileTheNetworkIsNotGone(t *testing.T) {
+	r, _ := newRuntime(t, func(_ string, args []string) (string, error) {
+		switch strings.Join(args[:min(2, len(args))], " ") {
+		case "network ls":
+			return `{"Name":"backend","Labels":"io.podcd.managed=true,io.podcd.network=backend"}` + "\n", nil
+		case "network rm":
+			return "", errors.New("Error response from daemon: network backend has active endpoints")
+		}
+		return "", nil
+	})
+	writeNetworkRecord(t, r, "backend")
+	if err := r.RemoveNetwork(context.Background(), "backend"); err == nil {
+		t.Fatal("want the removal to fail")
+	}
+	if _, err := os.Stat(filepath.Join(r.unitDir, renderer.NetworkFileName("backend"))); err != nil {
+		t.Fatalf("want the record kept: %v", err)
 	}
 }

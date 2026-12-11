@@ -107,6 +107,17 @@ type State struct {
 	FailureCount int      `json:"consecutiveFailures"`
 
 	Applications map[string]AppRecord `json:"applications,omitempty"`
+	// Retained maps each network the last pass left as it is, held or kept, to why.
+	Retained map[string]string `json:"retainedNetworks,omitempty"`
+	// Networks holds the recreates that failed, so that none is tried on every pass.
+	Networks map[string]NetworkRecord `json:"networks,omitempty"`
+}
+
+// NetworkRecord is a network recreate that failed: the unit of Git it was for, why, and when.
+type NetworkRecord struct {
+	UnitHash string `json:"unitHash"`
+	Error    string `json:"error"`
+	At       string `json:"at"`
 }
 
 // RecordApplied updates an application's record after a successful apply, keeping the previous deployment's identifiers.

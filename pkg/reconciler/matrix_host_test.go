@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/planner"
 	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 	"github.com/podcd/podcd/pkg/state"
@@ -26,24 +27,30 @@ type mxHost struct {
 	apps   map[string]*mxApp
 	nets   map[string]*mxNet
 
-	outcome  map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
-	crashes  map[string]bool   // by spec hash: the version crash-loops once started
-	canceled map[string]bool   // a cancelled outcome fires once per version
-	cancel   func()            // cancels the running pass
+	outcome     map[string]string // by spec hash: ok, fail-pre, rolled-back, restore-failed, cancelled
+	crashes     map[string]bool   // by spec hash: the version crash-loops once started
+	broken      map[string]bool   // by spec hash: the version does not start
+	canceled    map[string]bool   // a cancelled outcome fires once per version
+	cancel      func()            // cancels the running pass
+	onNet       func(name string) // called as a network change starts, after the pass inspected the host
+	failCreates int               // how many network creations to come the runtime refuses
 
-	subnets    map[string]bool // the subnets of Git's networks
-	calls      []string        // this pass's runtime calls, for the pass log
-	applies    []mxApplyRec    // this pass's applies
-	violations []string        // what the host saw that breaks an invariant
+	calls      []string     // this pass's runtime calls, for the pass log
+	probed     []string     // this pass's health probes
+	applies    []mxApplyRec // this pass's applies
+	netStops   []mxStop     // this pass's stops by a network operation: nothing planned them for the app itself
+	violations []string     // what the host saw that breaks an invariant
 }
 
 type mxApp struct {
 	unit     []byte // nil: no unit (or docker record) file
 	unit2    []byte // a second unit file naming the same app: a conflict; it is the one systemd runs
 	manifest []byte // nil: no file; empty: an empty file
-	foreign  bool   // the unit was not written by podcd
+	foreign  bool   // the unit was not written by podcd; its containers carry no podcd label
+	labelled bool   // foreign, but its containers carry podcd's labels
 	ctr      *mxCtr // nil: no containers
 	marker   *mxMarker
+	bad      bool // podman: a marker moved aside as bad
 }
 
 // mxCtr is an app's containers: the version they run, their state, and the networks (by generation) they joined.
@@ -56,15 +63,24 @@ type mxCtr struct {
 
 type mxMarker struct {
 	unit, manifest []byte
+	newUnit        []byte // the unit the update writes; nil in a version 1 marker
 	wasRunning     bool
+	corrupt        bool // not a marker podcd can read
 }
 
 type mxNet struct {
-	foreign bool // the unit was not written by podcd
-	unit    []byte
-	subnet  string
-	exists  bool
-	gen     int
+	foreign  bool // the unit was not written by podcd
+	unit     []byte
+	subnet   string // the network's, once created
+	internal bool   // the network's, once created
+	exists   bool
+	gen      int
+}
+
+// mxStop is an app a network operation stopped, and the networks it was on.
+type mxStop struct {
+	app, op string
+	nets    []string
 }
 
 type mxApplyRec struct {
@@ -74,7 +90,7 @@ type mxApplyRec struct {
 
 func newMxHost(docker bool) *mxHost {
 	return &mxHost{docker: docker, rend: &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"},
-		apps: map[string]*mxApp{}, nets: map[string]*mxNet{}, outcome: map[string]string{}, crashes: map[string]bool{}, canceled: map[string]bool{}}
+		apps: map[string]*mxApp{}, nets: map[string]*mxNet{}, outcome: map[string]string{}, crashes: map[string]bool{}, broken: map[string]bool{}, canceled: map[string]bool{}}
 }
 
 // unitNetworks names the managed networks a unit joins, as Quadlet reads its Network= lines.
@@ -114,8 +130,16 @@ func (h *mxHost) subnetErr(name, subnet string) error {
 	return nil
 }
 
+// createNet creates a network with the settings of its unit.
 func (h *mxHost) createNet(name string) error {
 	n := h.nets[name]
+	if renderer.ParseMarkers(n.unit).Managed {
+		n.subnet, n.internal = planner.OnDiskSubnet(n.unit), strings.Contains(string(n.unit), "\nInternal=true\n")
+	}
+	if h.failCreates > 0 {
+		h.failCreates--
+		return errors.New("injected: the runtime refuses to create the network")
+	}
 	if err := h.subnetErr(name, n.subnet); err != nil {
 		return err
 	}
@@ -131,6 +155,9 @@ func (h *mxHost) start(name string, unit, manifest []byte) error {
 		return errors.New("playing the manifest: no documents to play")
 	}
 	m := renderer.ParseMarkers(unit)
+	if h.broken[m.SpecHash] {
+		return errors.New("injected: the version does not start")
+	}
 	nets := map[string]int{}
 	for _, n := range unitNetworks(unit) {
 		net := h.nets[n]
@@ -168,9 +195,25 @@ func (h *mxHost) stop(name string) {
 	a.ctr = nil
 }
 
+// owned: podcd's ownership is established, by its own unit file or a valid update marker; labels alone are not.
+func (a *mxApp) owned() bool {
+	return !a.foreign && a.unit2 == nil && (a.unit != nil && renderer.ParseMarkers(a.unit).Managed || a.marker != nil && !a.marker.corrupt)
+}
+
+// unowned: something of the app is on the host, but podcd's ownership of it is not established, or its marker
+// matches neither the unit it replaced nor the one it wrote.
+func (a *mxApp) unowned() bool {
+	return a != nil && (!a.owned() && (a.unit != nil || a.ctr != nil || a.marker != nil || a.bad) || a.recoveryConflict())
+}
+
+func (a *mxApp) recoveryConflict() bool {
+	m := a.marker
+	return m != nil && !m.corrupt && a.unit != nil && !bytes.Equal(a.unit, m.unit) && (m.newUnit == nil || !bytes.Equal(a.unit, m.newUnit))
+}
+
 func (h *mxHost) untouchable(op, name string) error {
-	if a := h.apps[name]; a != nil && (a.foreign || a.unit2 != nil) {
-		h.violations = append(h.violations, fmt.Sprintf("inv2: %s touched %s, whose unit is foreign or conflicting", op, name))
+	if a := h.apps[name]; a.unowned() {
+		h.violations = append(h.violations, fmt.Sprintf("inv2: %s touched %s, whose ownership is not established", op, name))
 		return fmt.Errorf("%s %s: refused by the fake host", op, name)
 	}
 	return nil
@@ -187,7 +230,7 @@ func (h *mxHost) Logs(context.Context, string, int) (string, error) { return "",
 func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 	st := model.ActualState{Runtime: h.Name(), Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{}}
 	for name, a := range h.apps {
-		cur := model.ActualApp{Name: name, Managed: true, UnitName: renderer.ServiceName(name), UnitState: model.UnitMissing}
+		cur := model.ActualApp{Name: name, Managed: a.marker != nil && !a.marker.corrupt && !h.docker, UnitName: renderer.ServiceName(name), UnitState: model.UnitMissing}
 		if a.unit != nil {
 			m := renderer.ParseMarkers(a.unit)
 			cur = model.ActualApp{Name: name, Managed: m.Managed, UnitFile: "/units/" + renderer.KubeFileName(name), UnitFileHash: model.HashBytes(a.unit),
@@ -203,10 +246,16 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.UnitContent = slices.Concat(a.unit, []byte("\n"), a.unit2)
 			}
 		}
+		if a.bad {
+			cur.Leftovers = []string{"set-aside update marker /kube/." + name + ".update.bad (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: keep what is still needed, then delete it)"}
+		}
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
+			if a.recoveryConflict() && cur.Conflict == "" {
+				cur.Conflict = "recovery conflict: update marker /kube/." + name + ".update matches neither the unit it replaced nor the one it wrote"
+			}
 		}
-		if c := a.ctr; c != nil && !a.foreign { // a foreign app's containers carry no podcd label
+		if c := a.ctr; c != nil && (!a.foreign || a.labelled) {
 			state := c.state
 			if state == "restarting" && !h.docker {
 				state = "exited"
@@ -226,20 +275,29 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.UnitState, cur.UnitRestarts = model.UnitRestarting, 3
 			}
 		}
-		if a.unit == nil && a.ctr == nil && a.marker == nil {
-			continue
+		if a.unit == nil && a.ctr == nil && a.marker == nil && !a.bad || a.foreign && !a.labelled && a.unit == nil {
+			continue // nothing, or a container podman cannot tell from any other: no unit, no label
 		}
 		st.Apps[name] = cur
 	}
+	runtime.CheckOwnership(st)
 	for name, n := range h.nets {
-		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitMissing, Exists: n.exists}
-		if n.unit != nil {
-			cur.UnitFile, cur.UnitFileHash, cur.UnitContent = "/units/"+renderer.NetworkFileName(name), model.HashBytes(n.unit), n.unit
-			cur.SpecHash = renderer.ParseMarkers(n.unit).SpecHash
-			cur.UnitState = model.UnitInactive
+		if n.unit == nil {
+			continue // no unit: not podcd's, whatever its labels say
 		}
+		cur := model.ActualNetwork{Name: name, Managed: !n.foreign, UnitState: model.UnitInactive, Exists: n.exists}
+		cur.UnitFile, cur.UnitFileHash, cur.UnitContent = "/units/"+renderer.NetworkFileName(name), model.HashBytes(n.unit), n.unit
+		cur.SpecHash = renderer.ParseMarkers(n.unit).SpecHash
 		if n.exists {
-			cur.UnitState = model.UnitActive
+			cur.UnitState, cur.Subnets = model.UnitActive, []string{n.subnet}
+		}
+		// As ps --all tells: every container on the network but those of an application whose ownership is established.
+		for _, app := range slices.Sorted(maps.Keys(h.apps)) {
+			if c := h.apps[app].ctr; c != nil && !st.Apps[app].Managed {
+				if _, on := c.nets[name]; on {
+					cur.Attached = append(cur.Attached, app)
+				}
+			}
 		}
 		st.Networks[name] = cur
 	}
@@ -274,13 +332,37 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 			h.cancel() // SIGTERM while the start runs
 		}
 	}
-	if m := a.marker; m != nil { // podman: an update cut short; its version goes back first
+	defer func() { // runs last: an apply that moves a marker aside warns, and that one stays
+		if err == nil {
+			a.bad = false
+		}
+	}()
+	if m := a.marker; m != nil && m.corrupt { // podman: moved aside, the apply goes on and warns
+		a.marker, a.bad = nil, true
+		defer func() {
+			if err == nil {
+				err = mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+			}
+		}()
+	}
+	carried, restored := false, false // podman: the marker's version is back on disk but did not start; the marker stays until a version runs
+	if m := a.marker; m != nil {      // podman: an update cut short; its version goes back first
 		h.stop(app.Name)
 		a.unit, a.manifest, a.marker = m.unit, m.manifest, nil
 		if m.wasRunning {
-			if err := h.start(app.Name, a.unit, a.manifest); err != nil {
-				h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, err))
-				return fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)
+			if recoverErr := h.start(app.Name, a.unit, a.manifest); recoverErr != nil {
+				if !h.broken[renderer.ParseMarkers(a.unit).SpecHash] { // one that does not start on its own is no fault of podcd's
+					h.violations = append(h.violations, fmt.Sprintf("inv3: the version an interrupted update of %s replaced cannot start again: %v", app.Name, recoverErr))
+				}
+				a.marker, carried = m, true
+				defer func() {
+					if err != nil {
+						err = mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)}
+					}
+					if err == nil || restored {
+						a.marker = nil
+					}
+				}()
 			}
 		}
 	}
@@ -290,10 +372,10 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	oldUnit, oldManifest := bytes.Clone(a.unit), bytes.Clone(a.manifest)
 	hasOld := a.manifest != nil
 	wasRunning := false
-	if h.docker {
-		hasOld = hasOld && a.unit != nil
+	if h.docker { // an empty manifest is no previous version
+		hasOld = hasOld && a.unit != nil && len(a.manifest) > 0
 	} else if hasOld {
-		wasRunning = a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited"
+		wasRunning = a.unit != nil && len(a.manifest) > 0 && (carried || a.ctr != nil && !a.ctr.orphan && a.ctr.state != "exited") // podman: only a runnable version starts again
 		h.stop(app.Name)
 	}
 	a.unit, a.manifest = u.Content, u.Manifest
@@ -313,8 +395,12 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if out == "cancelled" {
 		startErr = errors.Join(startErr, ctx.Err())
 	}
+	down := fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", startErr, app.Name)
 	if !hasOld {
 		a.ctr = nil
+		if h.docker && (oldManifest != nil || oldUnit != nil) {
+			return down
+		}
 		return startErr
 	}
 	a.ctr = nil
@@ -326,12 +412,26 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 		if err := h.start(app.Name, a.unit, a.manifest); err != nil {
 			return fmt.Errorf("%w\nputting the previous version back: %w", startErr, err)
 		}
+		restored = true
 		return mxRolledBack{fmt.Errorf("%w\nthe previous version runs again", startErr)}
+	}
+	restored = true
+	if oldUnit == nil || len(oldManifest) == 0 { // podman: the files go back, but they cannot run
+		return down
 	}
 	return mxRolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", startErr)}
 }
 
 type mxRolledBack struct{ error }
+
+type mxWarning struct{ error }
+
+func (e mxWarning) Is(target error) bool { return target == runtime.ErrWarning }
+
+type mxRecovery struct{ error }
+
+func (e mxRecovery) Is(target error) bool { return target == runtime.ErrRecovery }
+func (e mxRecovery) Unwrap() error        { return e.error }
 
 func (e mxRolledBack) Is(target error) bool { return target == runtime.ErrRolledBack }
 func (e mxRolledBack) Unwrap() error        { return e.error }
@@ -351,6 +451,28 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 		return err
 	}
 	a := h.apps[name]
+	if m := a.marker; m != nil && m.corrupt { // podman: moved aside; the unit on disk, if any, restarts
+		a.marker, a.bad = nil, true
+		warn := mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+		if a.unit == nil {
+			return warn
+		}
+		if err := h.Restart(context.Background(), name); err != nil {
+			return err
+		}
+		return warn
+	}
+	if m := a.marker; m != nil { // podman: an update cut short; its version goes back as it was
+		h.stop(name)
+		a.unit, a.manifest = m.unit, m.manifest
+		if m.wasRunning {
+			if err := h.start(name, a.unit, a.manifest); err != nil {
+				return mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", name, err)}
+			}
+		}
+		a.marker = nil
+		return nil
+	}
 	switch {
 	case a == nil || a.unit == nil && !h.docker:
 		return fmt.Errorf("Unit %s not found", renderer.ServiceName(name))
@@ -363,6 +485,7 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 }
 
 func (h *mxHost) Health(_ context.Context, app model.Application) (model.Health, error) {
+	h.probed = append(h.probed, app.Name)
 	hl := model.Health{App: app.Name, Status: model.HealthHealthy, CheckedAt: time.Now()}
 	switch a := h.apps[app.Name]; {
 	case a == nil || a.ctr == nil:
@@ -383,9 +506,10 @@ func (h *mxHost) stopDependents(net string) []string {
 	var stopped []string
 	for _, name := range h.runningOn(net) {
 		if a := h.apps[name]; !a.ctr.orphan {
-			if a.foreign || a.unit2 != nil {
-				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose unit is foreign or conflicting", net, name))
+			if a.unowned() {
+				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
 			}
+			h.netStops = append(h.netStops, mxStop{name, h.calls[len(h.calls)-1], slices.Sorted(maps.Keys(a.ctr.nets))})
 			h.stop(name)
 			stopped = append(stopped, name)
 		}
@@ -398,6 +522,10 @@ func (h *mxHost) stopLabelled(net string) []string {
 	var stopped []string
 	for _, name := range h.runningOn(net) {
 		if a := h.apps[name]; !a.foreign {
+			if a.unowned() {
+				h.violations = append(h.violations, fmt.Sprintf("inv2: stopping network %s stopped %s, whose ownership is not established", net, name))
+			}
+			h.netStops = append(h.netStops, mxStop{name, h.calls[len(h.calls)-1], slices.Sorted(maps.Keys(a.ctr.nets))})
 			a.ctr.state = "exited"
 			stopped = append(stopped, name)
 		}
@@ -420,8 +548,23 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 		h.violations = append(h.violations, "inv2: apply network touched "+net.Name+", whose unit is foreign")
 		return fmt.Errorf("network %s: refused by the fake host", net.Name)
 	}
-	recreate := n.unit != nil
-	n.unit, n.subnet = u.Content, net.Subnet
+	if h.onNet != nil {
+		h.onNet(net.Name)
+	}
+	recreate, old := n.unit != nil, n.unit
+	n.unit = u.Content                // written first, as both runtimes do
+	failed := func(err error) error { // a recreate that fails puts the previous network back from the old unit, and checks it
+		if err == nil || !recreate {
+			return err
+		}
+		n.unit = old
+		if !n.exists {
+			if rerr := h.createNet(net.Name); rerr != nil {
+				return fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
+			}
+		}
+		return fmt.Errorf("%w; the previous network is back", err)
+	}
 	if h.docker {
 		if n.exists {
 			if !recreate {
@@ -429,24 +572,24 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 			}
 			h.stopLabelled(net.Name)
 			if users := h.runningOn(net.Name); len(users) > 0 {
-				return fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name)
+				return failed(fmt.Errorf("removing network %s so it can be recreated: Error response from daemon: network %s has active endpoints", net.Name, net.Name))
 			}
 			n.exists = false
 		}
-		return h.createNet(net.Name)
+		return failed(h.createNet(net.Name))
 	}
 	if recreate {
 		h.stopDependents(net.Name)
 		if users := h.runningOn(net.Name); len(users) > 0 {
-			return fmt.Errorf("removing network %s so it can be recreated: network %s is being used by %s", net.Name, net.Name, strings.Join(users, ", "))
+			return failed(fmt.Errorf("removing network %s so it can be recreated: network %s is being used by %s", net.Name, net.Name, strings.Join(users, ", ")))
 		}
 		n.exists = false
 	}
-	if n.exists { // --ignore adopts it
+	if n.exists { // --ignore adopts it, subnet and all
 		return nil
 	}
 	if err := h.createNet(net.Name); err != nil {
-		return fmt.Errorf("starting %s: %w", u.ServiceName, err)
+		return failed(fmt.Errorf("starting %s: %w", u.ServiceName, err))
 	}
 	return nil
 }
@@ -461,18 +604,19 @@ func (h *mxHost) RemoveNetwork(_ context.Context, name string) error {
 		h.violations = append(h.violations, "inv2: remove network touched "+name+", whose unit is foreign")
 		return fmt.Errorf("network %s: refused by the fake host", name)
 	}
+	for _, app := range h.runningOn(name) {
+		if h.apps[app].unowned() {
+			h.violations = append(h.violations, fmt.Sprintf("inv2: remove network touched %s, which %s, whose ownership is not established, uses", name, app))
+		}
+	}
 	stopped := h.stopDependents(name)
 	if h.docker && n.exists {
 		stopped = h.stopLabelled(name)
 	}
 	for _, app := range stopped {
-		if h.subnets[n.subnet] { // accepted: a network handing its subnet to another of Git's goes before that one starts
-			continue
-		}
 		h.violations = append(h.violations, fmt.Sprintf("inv4: removing network %s stopped %s's running version, which uses it", name, app))
 	}
-	n.unit = nil
-	if users := h.runningOn(name); len(users) > 0 && n.exists {
+	if users := h.runningOn(name); len(users) > 0 && n.exists { // the unit stays until the network is gone
 		if h.docker {
 			return fmt.Errorf("removing network %s: Error response from daemon: error while removing network: network %s has active endpoints", name, name)
 		}
@@ -520,11 +664,14 @@ func (h *mxHost) snapshot() string {
 		if a.marker != nil {
 			b.WriteString(" marker")
 		}
+		if a.bad {
+			b.WriteString(" marker.bad")
+		}
 		b.WriteString("; ")
 	}
 	for _, name := range slices.Sorted(maps.Keys(h.nets)) {
 		n := h.nets[name]
-		fmt.Fprintf(&b, "net %s unit=%s subnet=%s exists=%v gen=%d; ", name, short(n.unit), n.subnet, n.exists, n.gen)
+		fmt.Fprintf(&b, "net %s unit=%s subnet=%s internal=%v exists=%v gen=%d; ", name, short(n.unit), n.subnet, n.internal, n.exists, n.gen)
 	}
 	return b.String()
 }
@@ -560,6 +707,12 @@ func (s *mxStore) advance(d time.Duration) {
 			}
 		}
 		st.Applications[name] = rec
+	}
+	for name, rec := range st.Networks {
+		if at, err := time.Parse(time.RFC3339, rec.At); err == nil {
+			rec.At = at.Add(-d).UTC().Format(time.RFC3339)
+		}
+		st.Networks[name] = rec
 	}
 	_ = s.Save(st)
 }

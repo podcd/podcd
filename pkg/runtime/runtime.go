@@ -10,8 +10,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 )
 
 // ErrNotImplemented is returned by runtimes that exist but are not finished.
@@ -22,6 +25,9 @@ var ErrRolledBack = errors.New("rolled back")
 
 // ErrWarning matches an Apply error after which the application runs as specified: a note, not a failure.
 var ErrWarning = errors.New("warning")
+
+// ErrRecovery matches an Apply or Restart error after which the version an interrupted update replaced is not back.
+var ErrRecovery = errors.New("recovery failed")
 
 // Runtime manages containerized applications on this host.
 type Runtime interface {
@@ -67,4 +73,38 @@ type Runtime interface {
 	// Login stores credentials for one registry where this runtime's pulls
 	// read them. The password travels on stdin, never in arguments.
 	Login(ctx context.Context, server, username, password string) error
+}
+
+// ErrNetworkLost is in the error of a network recreate that failed and could not put the previous network back:
+// the network does not exist, and what ran on it cannot start.
+var ErrNetworkLost = errors.New("the previous network could not be put back")
+
+// CheckOwnership marks, after Inspect, an application whose evidence disagrees as an ownership conflict: a unit file
+// without podcd's header whose application podcd-labelled containers name, or a unit file named after one application
+// whose header names another while containers labelled for the first have no unit of their own. Nothing is guessed.
+func CheckOwnership(state model.ActualState) {
+	conflict := func(name, why string) {
+		a := state.Apps[name]
+		if a.Conflict != "" {
+			why = a.Conflict + "; " + why
+		}
+		a.Conflict = why
+		state.Apps[name] = a
+	}
+	for _, name := range state.Names() {
+		a := state.Apps[name]
+		if a.UnitFile == "" {
+			continue
+		}
+		if !a.Managed && len(a.Containers) > 0 {
+			conflict(name, fmt.Sprintf("ownership conflict: unit %s has no podcd header, but containers labelled %s are podcd's", a.UnitFile, name))
+			continue
+		}
+		file, ok := renderer.AppFromFileName(filepath.Base(a.UnitFile))
+		if other, found := state.Apps[file]; ok && file != name && found && other.UnitFile == "" && len(other.Containers) > 0 {
+			why := fmt.Sprintf("ownership conflict: unit %s: its header names %s, its file name and the containers' labels %s", a.UnitFile, name, file)
+			conflict(name, why)
+			conflict(file, why)
+		}
+	}
 }

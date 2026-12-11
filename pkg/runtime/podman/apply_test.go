@@ -3,6 +3,7 @@ package podman
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -339,6 +340,62 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 	}
 }
 
+// A restart after an update cut short (the application left Git, pruning off) puts the previous version back as
+// Apply does, running or stopped as it was, and the marker goes; one that cannot run it keeps the marker.
+func TestARestartUndoesAKilledApply(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"restart": 1}}
+		r, old, _ := killedApply(t, running, m)
+		if err := r.Restart(context.Background(), "api"); err != nil {
+			t.Fatalf("running %v: %v", running, err)
+		}
+		requirePrevious(t, old, m, running)
+		if _, err := os.Stat(r.markerPath("api")); !os.IsNotExist(err) {
+			t.Errorf("running %v: the marker is still there: %v", running, err)
+		}
+	}
+	m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"restart": 1}}
+	r, _, _ := killedApply(t, true, m)
+	m.fail = map[string][]int{"commit": {3}}
+	if err := r.Restart(context.Background(), "api"); err == nil {
+		t.Error("want the failed restore reported")
+	}
+	if _, err := os.Stat(r.markerPath("api")); err != nil {
+		t.Errorf("the marker is gone after a failed restore: %v", err)
+	}
+}
+
+// A restart moves a marker it cannot read aside, as Apply does, and says so in a warning: it restarts the unit on
+// disk, and without one calls nothing. Moved aside, the application is no update cut short any more.
+func TestARestartMovesABadMarkerAside(t *testing.T) {
+	for _, withUnit := range []bool{true, false} {
+		r, f := newRuntime(t, nil)
+		u := writeUnit(t, r, app("api"), true)
+		if !withUnit {
+			if err := os.Remove(u.Path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := r.Restart(context.Background(), "api")
+		if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+			t.Errorf("unit %v: want the bad marker reported as a warning, got %v", withUnit, err)
+		}
+		if got := f.has("systemctl", "restart podcd-api.service"); got != withUnit {
+			t.Errorf("unit %v: restarted %v, calls %+v", withUnit, got, f.calls)
+		}
+		st, err := r.Inspect(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur, ok := st.Apps["api"]; !ok || strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
+			t.Errorf("unit %v: want api listed, not as an update cut short: %q", withUnit, cur.UnitFileHash)
+		}
+	}
+}
+
 // killedApply sets up an update and runs it until the model kills it, leaving what the kill left.
 func killedApply(t *testing.T, running bool, m *systemdModel) (*Runtime, renderer.Unit, model.Application) {
 	t.Helper()
@@ -374,8 +431,8 @@ func TestAKillAfterASuccessfulStartEndsWithTheNewVersion(t *testing.T) {
 	}
 }
 
-// The marker stays while a file of the old version could not be put back, and goes once only a start failed.
-func TestTheMarkerStaysUntilTheOldFilesAreBack(t *testing.T) {
+// The marker stays until a version runs, or the old one is back as it was.
+func TestTheMarkerStaysUntilAVersionRuns(t *testing.T) {
 	marker := func(r *Runtime) bool { _, err := os.Stat(r.markerPath("api")); return err == nil }
 	// Killed after the new manifest's rename; the next apply cannot write the old manifest back (commit 3).
 	m := &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"commit": 1}}
@@ -389,25 +446,34 @@ func TestTheMarkerStaysUntilTheOldFilesAreBack(t *testing.T) {
 	}
 	requirePrevious(t, old, m, true)
 
-	// The old version does not start again: the files are back, so the marker goes and the next commit is not blocked.
+	// The old version does not start again: the marker stays and the update goes on; the new version running ends it.
 	m = &systemdModel{calls: map[string]int{}, kill: map[string]int{"stop": 1}}
 	r, _, next = killedApply(t, true, m)
 	m.fail = map[string][]int{"start-fails": {1}}
-	if err := r.Apply(context.Background(), next); err == nil || marker(r) {
-		t.Errorf("want the failed start reported and the marker gone, got %v, marker %v", err, marker(r))
+	if err := r.Apply(context.Background(), next); err != nil || marker(r) {
+		t.Errorf("want the next version running and the marker gone, got %v, marker %v", err, marker(r))
 	}
-	if err := r.Apply(context.Background(), next); err != nil {
-		t.Errorf("the next version is blocked: %v", err)
+	// The new version and the rollback fail too: the marker stays, the old version still marked as running, and
+	// both failures are reported.
+	m = &systemdModel{calls: map[string]int{}, nextFails: true, kill: map[string]int{"stop": 1}}
+	r, _, next = killedApply(t, true, m)
+	m.fail = map[string][]int{"start-fails": {1, 2, 3}}
+	err := r.Apply(context.Background(), next)
+	if err == nil || !strings.HasPrefix(err.Error(), "putting back the version an interrupted update of api replaced: ") || !marker(r) {
+		t.Errorf("want the failed recovery reported and the marker kept, got %v, marker %v", err, marker(r))
+	}
+	if kept, _ := readMarker(r.markerPath("api")); kept == nil || !kept.WasRunning {
+		t.Errorf("the kept marker does not say the old version ran: %+v", kept)
 	}
 
-	// The same within one apply: a rollback that cannot write a file back keeps it, one whose start failed does not.
-	for keep, fail := range map[bool]map[string][]int{
-		true:  {"start-fails": {1}, "commit": {3}}, // the rollback's unit rename
-		false: {"start-fails": {1, 2}},             // the old version's start
+	// The same within one apply: a rollback that cannot write a file back, or start the old version again, keeps it.
+	for _, fail := range []map[string][]int{
+		{"start-fails": {1}, "commit": {3}}, // the rollback's unit rename
+		{"start-fails": {1, 2}},             // the old version's start
 	} {
 		_, m, _ := applyFailing(t, true, fail)
-		if _, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); (err == nil) != keep {
-			t.Errorf("%v failing in the rollback: want the marker kept %v, got %v", fail, keep, err)
+		if info, err := os.Stat(filepath.Join(filepath.Dir(m.unit.ManifestPath), ".api.update")); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%v failing in the rollback: want the marker kept, mode 0600 (it holds the manifest's secrets), got %v, %v", fail, info, err)
 		}
 	}
 }
@@ -425,6 +491,9 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(r.markerPath("api") + ".bad"); string(got) != "{}" {
 		t.Errorf("the bad marker was not kept aside: %q", got)
+	}
+	if info, err := os.Stat(r.markerPath("api") + ".bad"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("want the marker moved aside to keep mode 0600, got %v, %v", info, err)
 	}
 	if !m.active || !bytes.HasPrefix(m.played, []byte("# next\n")) {
 		t.Errorf("the apply did not go on: active %v, manifest\n%s", m.active, m.played)
@@ -453,12 +522,14 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 	}
 }
 
-// A marker whose application has no unit and no container left is still listed, so a prune removes it.
+// A valid marker whose application has no unit and no container left is listed as podcd's, so a prune removes it.
+// A marker set aside or unreadable is listed, but establishes no ownership.
 func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	r, _ := newRuntime(t, nil)
 	writeUnit(t, r, app("api"), true) // creates the kube directory
-	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
-		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+	valid, _ := json.Marshal(previousVersion{Version: markerVersion, Manifest: []byte("kind: Pod\n"), Unit: []byte("[Kube]\n"), HadUnit: true, NewUnit: "x"})
+	for path, data := range map[string][]byte{r.markerPath("gone"): valid, r.markerPath("bad") + ".bad": []byte("{}"), r.markerPath("corrupt"): []byte("{}")} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -466,18 +537,30 @@ func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, app := range []string{"gone", "bad"} {
-		if a, ok := state.Apps[app]; !ok || !a.Managed {
-			t.Fatalf("the orphan marker of %s is not listed as ours: %+v", app, state.Apps)
-		}
-		if err := r.Remove(context.Background(), app); err != nil {
-			t.Fatal(err)
+	if a, ok := state.Apps["gone"]; !ok || !a.Managed {
+		t.Fatalf("the orphan marker of gone is not listed as podcd's: %+v", state.Apps)
+	}
+	for _, app := range []string{"bad", "corrupt"} {
+		if a, ok := state.Apps[app]; !ok || a.Managed || !a.Unverified() {
+			t.Fatalf("%s: a marker set aside or unreadable establishes no ownership: %+v", app, a)
 		}
 	}
-	for _, path := range []string{r.markerPath("gone"), r.markerPath("bad") + ".bad"} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s is still there: %v", path, err)
-		}
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only update marker " + r.markerPath("corrupt") + ": "; !strings.HasPrefix(state.Apps["corrupt"].WhyNotVerified(), want) ||
+		!strings.HasSuffix(state.Apps["corrupt"].WhyNotVerified(), " (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: fix what stops the read, or keep what is still needed and delete it)") {
+		t.Fatalf("want %q, got %q", want, state.Apps["corrupt"].WhyNotVerified())
+	}
+	if _, err := os.Stat(r.markerPath("corrupt")); err != nil {
+		t.Fatalf("an inspect only reads: the marker that cannot be read stays where it is: %v", err)
+	}
+	// The message names the file, says podcd recovers nothing from it, and that deleting it loses what it holds.
+	if want := "ownership not verified: no podcd unit file of this configuration names it, only set-aside update marker " + r.markerPath("bad") + ".bad (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: keep what is still needed, then delete it)"; state.Apps["bad"].WhyNotVerified() != want {
+		t.Fatalf("want %q, got %q", want, state.Apps["bad"].WhyNotVerified())
+	}
+	if err := r.Remove(context.Background(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.markerPath("gone")); !os.IsNotExist(err) {
+		t.Errorf("the marker is still there: %v", err)
 	}
 }
 
@@ -638,7 +721,7 @@ func TestLeftoverStagedFilesAreSwept(t *testing.T) {
 }
 
 // A manifest without its unit (a first apply killed between its two renames) had nothing running: even when
-// systemd cannot be asked, the rollback removes the new unit and starts nothing.
+// systemd cannot be asked, the rollback removes the new unit, starts nothing and says the application is down.
 func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-fails": {1}}, calls: map[string]int{}, showFails: true}
 	r, _ := newRuntime(t, m.run)
@@ -650,8 +733,9 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	next := app("api")
 	next.UserNS = "keep-id"
 	err := r.Apply(context.Background(), next)
-	if err == nil || strings.Contains(err.Error(), "putting the previous version back") {
-		t.Errorf("want only the failed start, got %v", err)
+	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+		errors.Is(err, runtime.ErrRolledBack) {
+		t.Errorf("want the failed start and api down, no rollback, got %v", err)
 	}
 	if _, statErr := os.Stat(old.Path); !os.IsNotExist(statErr) {
 		t.Errorf("the new unit was left in place: %v", statErr)
@@ -661,6 +745,39 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	}
 	if m.active || m.pending || m.autoRestart || m.loaded != nil {
 		t.Errorf("something runs or is loaded: active %v pending %v restarting %v loaded %q", m.active, m.pending, m.autoRestart, m.loaded)
+	}
+}
+
+// An empty manifest is no version that can run: the failed update puts the files back and says the
+// application is down, with no rollback to count.
+// Running or not, nothing is started again, and no marker is kept as a version to put back.
+func TestAnEmptyManifestIsNoRollback(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		m := &systemdModel{fail: map[string][]int{"start-fails": {1, 2}}, calls: map[string]int{}, active: active}
+		r, _ := newRuntime(t, m.run)
+		old := writeUnit(t, r, app("api"), true)
+		if err := os.WriteFile(old.ManifestPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.unit, m.loaded = old, old.Content
+		next := app("api")
+		next.UserNS = "keep-id"
+		err := r.Apply(context.Background(), next)
+		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+			errors.Is(err, runtime.ErrRolledBack) {
+			t.Errorf("active %v: want the failed start and api down, no rollback, got %v", active, err)
+		}
+		if got, _ := os.ReadFile(old.ManifestPath); len(got) != 0 {
+			t.Errorf("active %v: the manifest is not the previous, empty one:\n%s", active, got)
+		}
+		if m.calls["start"] != 1 {
+			t.Errorf("active %v: %d starts, want the new version's only", active, m.calls["start"])
+		}
+		for _, path := range []string{r.markerPath("api"), r.markerPath("api") + ".bad"} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("active %v: %s is there: %v", active, path, err)
+			}
+		}
 	}
 }
 
@@ -782,8 +899,11 @@ func TestOnlyAWholeMarkerIsRead(t *testing.T) {
 		ok      bool
 	}{
 		{`{"version":1,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, true},
-		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, true}, // a first apply: no unit before
-		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false},
+		{`{"version":1,"manifest":"YQ==","hadUnit":false}`, false}, // no unit before: no runnable version
+		{`{"version":1,"manifest":"","unit":"Yg==","hadUnit":true}`, false},
+		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true}`, false}, // no hash of the unit it writes
+		{`{"version":2,"manifest":"YQ==","unit":"Yg==","hadUnit":true,"newUnit":"abc"}`, true},
+		{`{"version":3,"manifest":"YQ==","unit":"Yg==","hadUnit":true,"newUnit":"abc"}`, false},
 		{`{"version":1,"unit":"Yg==","hadUnit":true}`, false},
 		{`{"version":1,"manifest":"YQ==","hadUnit":true}`, false},
 		{`{}`, false},
@@ -799,5 +919,50 @@ func TestOnlyAWholeMarkerIsRead(t *testing.T) {
 	}
 	if old, err := readMarker(filepath.Join(dir, "missing")); old != nil || err != nil {
 		t.Errorf("no marker: %+v, %v", old, err)
+	}
+}
+
+// A marker is read against the unit on disk: the unit it replaced or the one it wrote. Any other is a recovery
+// conflict, its marker kept. One of version 1 knows only the unit it replaced.
+func TestInspectRefusesAMarkerThatMatchesNeitherUnit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		marker   func(onDisk []byte) previousVersion
+		conflict bool
+	}{
+		{"replaced", func(u []byte) previousVersion { return previousVersion{Version: 2, Unit: u, NewUnit: "x"} }, false},
+		{"wrote", func(u []byte) previousVersion {
+			return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: model.HashBytes(u)}
+		}, false},
+		{"neither", func([]byte) previousVersion {
+			return previousVersion{Version: 2, Unit: []byte("[Kube]\n"), NewUnit: "x"}
+		}, true},
+		{"v1 replaced", func(u []byte) previousVersion { return previousVersion{Version: 1, Unit: u} }, false},
+		{"v1 other", func([]byte) previousVersion { return previousVersion{Version: 1, Unit: []byte("[Kube]\n")} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newRuntime(t, nil)
+			u := writeUnit(t, r, app("api"), true)
+			onDisk, err := os.ReadFile(u.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := tc.marker(onDisk)
+			m.Manifest, m.HadUnit, m.WasRunning = []byte("kind: Pod\n"), true, true
+			data, _ := json.Marshal(m)
+			if err := os.WriteFile(r.markerPath("api"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := r.Inspect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(st.Apps["api"].Conflict, "recovery conflict"); got != tc.conflict {
+				t.Fatalf("recovery conflict %v, want %v: %+v", got, tc.conflict, st.Apps["api"].Conflict)
+			}
+			if _, err := os.Stat(r.markerPath("api")); err != nil {
+				t.Fatalf("the marker is gone: %v", err)
+			}
+		})
 	}
 }

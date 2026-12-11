@@ -2,11 +2,15 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/podcd/podcd/pkg/config"
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/planner"
+	"github.com/podcd/podcd/pkg/renderer"
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
@@ -250,5 +254,167 @@ func TestAConflictingNetworkRefusesItsApplicationsOnly(t *testing.T) {
 	}
 	if strings.Join(rt.applied, ",") != "web" || len(rt.networksApplied)+len(rt.networksRemoved) != 0 {
 		t.Fatalf("applied %v, networks applied %v removed %v: want web only", rt.applied, rt.networksApplied, rt.networksRemoved)
+	}
+}
+
+// An update cut short of an application refused only because its network is held says its recovery is pending.
+func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	before, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	actual := model.ActualState{
+		Apps: map[string]model.ActualApp{
+			"api":    {Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", UnitContent: on, PreviousUnit: on},
+			"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}, // not podcd's, not in Git
+		},
+		Networks: map[string]model.ActualNetwork{"front": {Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+			UnitFileHash: model.HashBytes(before.Content), UnitContent: before.Content, Exists: true}},
+	}
+	desired := model.DesiredState{
+		Applications: []model.Application{{Name: "api", Networks: []string{"front"}}},
+		Networks:     []model.Network{{Name: "front", Subnet: "10.89.5.0/24"}},
+	}
+	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
+		!strings.Contains(err.Error(), "recovery pending: the interrupted update's previous version goes back once this is cleared") {
+		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)
+	}
+
+	// A marker that cannot be read, and no unit: nothing goes back, and the refusal does not promise it.
+	actual.Apps["api"] = model.ActualApp{Name: "api", UnitFileHash: model.InterruptedUpdate,
+		Leftovers: []string{"update marker /kube/.api.update: unexpected end of JSON input (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: fix what stops the read, or keep what is still needed and delete it)"}}
+	desired.Applications = []model.Application{{Name: "api", Networks: []string{"front"}}}
+	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
+	if err == nil || strings.Contains(err.Error(), "recovery pending") ||
+		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only update marker /kube/.api.update: unexpected end of JSON input`) {
+		t.Errorf("want api refused with the marker to delete and no recovery promised, got %v", err)
+	}
+}
+
+// A network Git dropped hands its subnet to a network of Git only while nothing is on it: an application of any
+// class or a container that is not podcd's holds the new network.
+func TestASubnetIsHandedOverOnlyByANetworkNothingIsOn(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	front, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	network := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+		UnitFileHash: model.HashBytes(front.Content), UnitContent: front.Content, Exists: true}
+	for name, tc := range map[string]struct {
+		app      model.ActualApp
+		attached []string
+		want     string
+	}{
+		"nothing on it":       {},
+		"managed":             {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"recovering":          {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitFileHash: model.InterruptedUpdate + "x", PreviousUnit: on}, want: `"api" uses it`},
+		"foreign":             {app: model.ActualApp{Name: "api", UnitFile: "/units/podcd-api.kube", UnitContent: on}, want: `"api" uses it`},
+		"only labelled":       {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}, attached: []string{"c"}, want: `container "c" is attached`},
+		"labelled, not on it": {app: model.ActualApp{Name: "api", Containers: []model.ContainerStatus{{Name: "c"}}}},
+		"a container":         {attached: []string{"stray"}, want: `container "stray" is attached`},
+		"both":                {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: on}, attached: []string{"stray"}, want: `"api" uses it and container "stray" is attached`},
+		"on another one":      {app: model.ActualApp{Name: "api", Managed: true, UnitFile: "/units/podcd-api.kube", UnitContent: []byte("Network=podcd-back.network\n")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			network.Attached = tc.attached
+			actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": network}}
+			if tc.app.Name != "" {
+				actual.Apps[tc.app.Name] = tc.app
+			}
+			desired := model.DesiredState{Networks: []model.Network{{Name: "front2", Subnet: "10.89.1.0/24"}}}
+			_, err := refuseConflicts(&desired, actual, rend, true, nil, nil)
+			if tc.want == "" {
+				if err != nil || len(desired.Networks) != 1 {
+					t.Fatalf("want front2 planned, got %v, %v", err, desired.Networks)
+				}
+				return
+			}
+			want := `network "front2" is held: it needs subnet 10.89.1.0/24, which network "front" keeps while ` + tc.want + `; give "front2" another subnet`
+			if err == nil || !strings.Contains(err.Error(), want) || len(desired.Networks) != 0 {
+				t.Fatalf("want %s\ngot  %v, %v", want, err, desired.Networks)
+			}
+		})
+	}
+}
+
+// A network Git dropped that stays says why. Under a foreign application a pruning pass holds it: in the pass error
+// and the plan. Kept for another reason, an application whose removal is refused or pruning being off, the plan says
+// which application still uses it.
+func TestADroppedNetworkThatStaysSaysWhy(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	front, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte("Network=" + renderer.NetworkFileName("front") + "\n")
+	network := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+		UnitFileHash: model.HashBytes(front.Content), UnitContent: front.Content, Exists: true}
+	reason := func(actual model.ActualState, prune bool) (string, error) {
+		desired := model.DesiredState{}
+		protected, err := refuseConflicts(&desired, actual, rend, prune, nil, nil)
+		plan, perr := planner.Build(desired, actual, rend, planner.Options{Prune: prune, Protected: protected, Held: heldNetworks(err)})
+		if perr != nil || len(plan.Actions) == 0 {
+			t.Fatalf("plan: %v, %+v", perr, plan.Actions)
+		}
+		for _, a := range plan.Actions {
+			if a.Kind == model.KindNetwork && a.App == "front" && a.Type == model.ActionNoOp {
+				return a.Reason, err
+			}
+		}
+		t.Fatalf("want front kept in the plan, with why, got %+v", plan.Actions)
+		return "", nil
+	}
+	foreign := model.ActualState{Apps: map[string]model.ActualApp{"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}},
+		Networks: map[string]model.ActualNetwork{"front": network}}
+	held := `Git dropped it, but foreign application legacy uses it; waiting until it leaves`
+	if got, err := reason(foreign, true); got != "held: "+held || err == nil || !strings.Contains(err.Error(), `network "front" is held: `+held) {
+		t.Errorf("pruning, a foreign application: want front held in the plan and the pass error, got %q, %v", got, err)
+	}
+	kept := "kept: no longer needed by anything in Git, but application legacy on this host still uses it"
+	if got, err := reason(foreign, false); got != kept || err != nil {
+		t.Errorf("not pruning: want %q and no error, got %q, %v", kept, got, err)
+	}
+	refused := model.ActualState{Apps: map[string]model.ActualApp{"twice": {Name: "twice", Managed: true, UnitFile: "/units/podcd-twice.kube", Conflict: "two unit files", UnitContent: on}},
+		Networks: map[string]model.ActualNetwork{"front": network}}
+	kept = "kept: no longer needed by anything in Git, but application twice on this host still uses it"
+	if got, err := reason(refused, true); got != kept || err == nil || !strings.Contains(err.Error(), "two unit files") {
+		t.Errorf("pruning, a refused application: want %q beside its refusal, got %q, %v", kept, got, err)
+	}
+}
+
+// A held network whose applications of Git were all refused already stays as it is, and says why on its own.
+func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
+	rend := &renderer.Renderer{UnitDir: "/units", KubeDir: "/kube"}
+	before, err := rend.RenderNetwork(model.Network{Name: "front", Subnet: "10.89.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := model.ActualState{
+		Apps: map[string]model.ActualApp{"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube",
+			UnitContent: []byte("Network=" + renderer.NetworkFileName("front") + "\n")}},
+		Networks: map[string]model.ActualNetwork{"front": {Name: "front", Managed: true, UnitFile: "/units/podcd-front.network",
+			UnitFileHash: model.HashBytes(before.Content), UnitContent: before.Content, Exists: true}},
+	}
+	desired := model.DesiredState{Networks: []model.Network{{Name: "front", Subnet: "10.89.5.0/24"}}} // api refused by the pod policy
+	policy := &config.ProvisioningError{Applications: map[string]error{"api": errors.New("refused by the pod policy")}}
+	_, err = refuseConflicts(&desired, actual, rend, true, map[string]bool{"api": true}, policy)
+	if len(desired.Networks) != 0 || !errors.As(err, new(*config.ProvisioningError)) ||
+		!strings.Contains(fmt.Sprint(err), `network "front" is held: it must be recreated, but refused or foreign application legacy uses it; waiting until it leaves`) {
+		t.Errorf("want front held with its reason, api still refused; got networks %v, error %v", desired.Networks, err)
+	}
+}
+
+// An application Git names that only containers name on the host: the refusal says what is left, and suggests no
+// removal.
+func TestAnAdoptionConflictNamesWhatIsLeft(t *testing.T) {
+	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}).Error()
+	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything); Git's version is not applied over it"
+	if got != want {
+		t.Fatalf("want %q, got %q", want, got)
 	}
 }

@@ -3,10 +3,12 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/podcd/podcd/pkg/model"
+	"github.com/podcd/podcd/pkg/renderer"
 )
 
 func TestRemoveRemovesTheGivenNames(t *testing.T) {
@@ -62,7 +64,7 @@ func TestRemoveAllRemovesEveryManagedApplication(t *testing.T) {
 func TestRemoveNeverTouchesAnUnmanagedUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
-	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitState: model.UnitActive}
+	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube", UnitState: model.UnitActive}
 
 	res, err := e.Remove(context.Background(), []string{"theirs"}, false)
 	if err != nil {
@@ -84,6 +86,70 @@ func TestRemoveNeverTouchesAnUnmanagedUnit(t *testing.T) {
 		if name == "theirs" {
 			t.Fatal("--all removed a unit podcd does not manage")
 		}
+	}
+}
+
+// Labels name no podcd instance: remove, remove --all and prune report an application only they name, and never
+// remove it, nor a network: which ones its containers are on is unknown.
+func TestRemoveAndPruneNeverTouchALabelledAppWithoutAUnit(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.apps["old"] = model.ActualApp{Name: "old", UnitState: model.UnitMissing, Containers: []model.ContainerStatus{{Name: "old", State: "running"}}}
+	rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true, Attached: []string{"old"}}
+
+	named, err := e.Remove(context.Background(), []string{"old"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := e.Remove(context.Background(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := e.Prune(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range []RemoveResult{named, all, pruned} {
+		if strings.Join(res.Unverified, ",") != "old" || slices.Contains(res.Removed, "old") {
+			t.Fatalf("want old reported as not verified, got %+v", res)
+		}
+	}
+	if slices.Contains(rt.removed, "old") {
+		t.Fatalf("runtime.Remove was called for an application only labels name: %v", rt.removed)
+	}
+	for _, res := range []RemoveResult{all, pruned} {
+		if len(rt.networksRemoved) > 0 || strings.Join(res.InUse, ",") != `front (container "old" is attached)` {
+			t.Fatalf("want front left and reported as in use, with why, got removed %v, in use %v", rt.networksRemoved, res.InUse)
+		}
+	}
+}
+
+// remove --all leaves a network something that stays on the host uses: a hand-made unit, an application whose removal
+// is refused, a container that is not podcd's. It removes the others.
+func TestRemoveAllLeavesTheNetworksOfWhatStays(t *testing.T) {
+	rt := newFakeRuntime()
+	e, _ := newTestEngine(t, rt, twoApps)
+	rt.onHost("api")
+	for _, n := range []string{"byhand", "refused", "attached", "free"} {
+		rt.networks[n] = model.ActualNetwork{Name: n, Managed: true, UnitFile: "/units/" + renderer.NetworkFileName(n), Exists: true}
+	}
+	rt.apps["legacy"] = model.ActualApp{Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: []byte("[Kube]\nNetwork=" + renderer.NetworkFileName("byhand") + "\n")}
+	rt.apps["twice"] = model.ActualApp{Name: "twice", Managed: true, UnitFile: "/units/podcd-twice.kube", Conflict: "two unit files",
+		UnitContent: []byte("[Kube]\nNetwork=" + renderer.NetworkFileName("refused") + "\n")}
+	n := rt.networks["attached"]
+	n.Attached = []string{"stray"}
+	rt.networks["attached"] = n
+
+	_, candidates, _, err := e.RemoveCandidates(context.Background(), nil, true)
+	if err != nil || strings.Join(candidates, ",") != "free" {
+		t.Fatalf("want only free offered for removal, got %v, %v", candidates, err)
+	}
+	res, err := e.Remove(context.Background(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rt.networksRemoved, ",") != "free" || strings.Join(res.Networks, ",") != "free" || strings.Join(res.InUse, ", ") != `attached (container "stray" is attached), byhand (application legacy uses it), refused (application twice uses it)` {
+		t.Fatalf("want free removed and the others reported as in use, got removed %v, result %+v", rt.networksRemoved, res)
 	}
 }
 
@@ -239,7 +305,7 @@ func TestPruneLeavesEverythingStillInGitAlone(t *testing.T) {
 func TestPruneNeverTouchesAnUnmanagedUnit(t *testing.T) {
 	rt := newFakeRuntime()
 	e, _ := newTestEngine(t, rt, twoApps)
-	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitState: model.UnitActive}
+	rt.apps["theirs"] = model.ActualApp{Name: "theirs", Managed: false, UnitFile: "/units/podcd-theirs.kube", UnitState: model.UnitActive}
 
 	names, _, _, err := e.PruneCandidates(context.Background())
 	if err != nil {
@@ -286,6 +352,26 @@ func TestRemovePathsRefuseConflictingUnitFiles(t *testing.T) {
 		}
 		if name != "remove gone" && res.Failed["network oldnet"] == nil {
 			t.Fatalf("%s: oldnet not refused: %+v", name, res)
+		}
+	}
+}
+
+// A prune keeps a network Git dropped by what the units on the host reference, never by name.
+func TestPruneKeepsANetworkByReferenceNotByName(t *testing.T) {
+	for _, c := range []struct {
+		name, unit string
+		kept       bool
+	}{
+		{"front", "[Kube]\nYaml=/srv/front.yaml\n# podcd-front.network\n", false},                              // looks like front, not on it
+		{"legacy", "[Kube]\nYaml=/srv/legacy.yaml\nNetwork=" + renderer.NetworkFileName("front") + "\n", true}, // on front
+	} {
+		rt := newFakeRuntime()
+		e, _ := newTestEngine(t, rt, oneApp)
+		rt.networks["front"] = model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true}
+		rt.apps[c.name] = model.ActualApp{Name: c.name, UnitFile: "/units/" + renderer.KubeFileName(c.name), UnitContent: []byte(c.unit), UnitState: model.UnitActive}
+		apps, networks, _, err := e.PruneCandidates(context.Background())
+		if err != nil || len(apps) != 0 || slices.Contains(networks, "front") == c.kept {
+			t.Errorf("foreign %s: want front kept %v, got apps %v, networks %v, %v", c.name, c.kept, apps, networks, err)
 		}
 	}
 }

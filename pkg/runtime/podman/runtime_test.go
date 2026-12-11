@@ -255,7 +255,8 @@ func TestInspectReadsUnitsContainersAndSystemdTogether(t *testing.T) {
 	}
 }
 
-func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
+// Labels name no podcd instance: a labelled container with no unit is reported, never podcd's.
+func TestInspectSeesAContainerWithNoUnitAsUnverified(t *testing.T) {
 	r, f := newRuntime(t, nil)
 	f.respond = func(bin string, args []string) (string, error) {
 		if bin == "podman" {
@@ -270,8 +271,14 @@ func TestInspectSeesAContainerWithNoUnitAsManagedButMissing(t *testing.T) {
 	}
 	for _, name := range []string{"vault-dev", "demo-app"} {
 		a := st.Apps[name]
-		if !a.Managed || a.UnitState != model.UnitMissing {
-			t.Fatalf("%s: a labelled container with no unit is ours to clean up: %+v", name, a)
+		if a.Managed || !a.Unverified() || a.UnitState != model.UnitMissing {
+			t.Fatalf("%s: a labelled container with no unit establishes no ownership: %+v", name, a)
+		}
+		// Whose they are is unknown: the containers and their pod are named, no removal is suggested.
+		why := a.WhyNotVerified()
+		if !strings.Contains(why, " of pod "+name+" (they may belong to another podcd configuration: identify the one that owns them before removing anything)") ||
+			strings.Contains(why, " rm ") || strings.Contains(why, "remove them") {
+			t.Fatalf("%s: want the containers named and no removal suggested, got %s", name, why)
 		}
 	}
 }
@@ -535,8 +542,8 @@ func TestRemoveStopsCleansAndTakesThePodDown(t *testing.T) {
 	}
 	want := []string{
 		"systemctl --user stop podcd-api.service",
+		"podman pod rm --force --ignore --time 10 api",
 		"systemctl --user daemon-reload",
-		"podman pod rm --force --time 10 api",
 	}
 	var got []string
 	for _, c := range f.calls {
@@ -544,6 +551,26 @@ func TestRemoveStopsCleansAndTakesThePodDown(t *testing.T) {
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("want %v\n got %v", want, got)
+	}
+}
+
+// A pod that cannot be removed fails the remove and keeps the unit: the application stays podcd's, the next remove
+// tries again, and no labelled container is left without a unit.
+func TestRemoveKeepsTheUnitWhileThePodIsNotGone(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, args []string) (string, error) {
+		if bin == "podman" && args[0] == "pod" {
+			return "", errors.New("Error: container state improper")
+		}
+		return "", nil
+	})
+	u := writeUnit(t, r, app("api"), true)
+	if err := r.Remove(context.Background(), "api"); err == nil || !strings.Contains(err.Error(), "removing pod api") {
+		t.Fatalf("want the failed pod removal reported, got %v", err)
+	}
+	for _, p := range []string{u.Path, u.ManifestPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s should still be there: %v", p, err)
+		}
 	}
 }
 
@@ -881,5 +908,55 @@ func TestJournalTailsAreTheLastRuns(t *testing.T) {
 	}
 	if !strings.Contains(h.Message, "this run's line") || strings.Contains(h.Message, "earlier run") {
 		t.Errorf("a gone pod should quote its last run only: %s", h.Message)
+	}
+}
+
+// A marker under a unit without podcd's header is read too: the refusal says its recovery is pending. The unit stays
+// foreign.
+func TestInspectReadsAMarkerUnderAForeignUnit(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	if err := os.WriteFile(filepath.Join(r.unitDir, renderer.KubeFileName("api")), []byte("[Kube]\nYaml=/srv/api.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(r.markerPath("api")), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.markerPath("api"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.Inspect(context.Background())
+	if a := st.Apps["api"]; err != nil || a.Managed || !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate) {
+		t.Errorf("want api foreign, its update cut short: %v %+v", err, a)
+	}
+}
+
+// Evidence that disagrees is an ownership conflict, for every application it names: nothing is guessed.
+func TestInspectRefusesOwnershipEvidenceThatDisagrees(t *testing.T) {
+	r, _ := newRuntime(t, func(bin string, _ []string) (string, error) {
+		if bin == "podman" {
+			return psJSON, nil
+		}
+		return "", nil
+	})
+	// No podcd header, but containers labelled vault-dev.
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-vault-dev.kube"), []byte("[Kube]\nYaml=/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// podcd's header names api, the file name and the containers' labels demo-app.
+	u, err := r.rend.Render(app("api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.unitDir, "podcd-demo-app.kube"), u.Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vault-dev", "api", "demo-app"} {
+		if c := st.Apps[name].Conflict; !strings.Contains(c, "ownership conflict") {
+			t.Errorf("%s: want an ownership conflict, got %+v", name, st.Apps[name])
+		}
 	}
 }

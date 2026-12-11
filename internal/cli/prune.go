@@ -65,12 +65,13 @@ func newPruneCommand(f *configFlags) *cobra.Command {
 			"touched. To remove an application regardless of Git, use remove.",
 		Args: cobra.NoArgs,
 		RunE: withEngineArgs(f, func(ctx context.Context, env *environment, cmd *cobra.Command, _ []string) error {
-			candidates, networks, _, err := env.engine.PruneCandidates(ctx)
+			candidates, networks, actual, err := env.engine.PruneCandidates(ctx)
 			if err != nil {
 				return err
 			}
 			if len(candidates) == 0 && len(networks) == 0 {
 				fmt.Fprintln(env.out, "nothing to prune: everything podcd manages here is still declared in Git")
+				printRemoveResult(env.out, reconciler.RemoveResult{Unverified: reconciler.Unverified(actual)})
 				return nil
 			}
 			fmt.Fprintln(env.out, "no longer declared in Git, will stop and remove:")
@@ -120,6 +121,12 @@ func printRemoveResult(w io.Writer, res reconciler.RemoveResult) {
 	}
 	if len(res.Skipped) > 0 {
 		fmt.Fprintln(w, "not managed by podcd, left alone: "+strings.Join(res.Skipped, ", "))
+	}
+	if len(res.Unverified) > 0 {
+		fmt.Fprintln(w, "ownership not verified, left alone: "+strings.Join(res.Unverified, ", ")+" (podcd plan lists what is left of each)")
+	}
+	if len(res.InUse) > 0 {
+		fmt.Fprintln(w, "networks in use, left alone: "+strings.Join(res.InUse, ", "))
 	}
 	if len(res.NotFound) > 0 {
 		fmt.Fprintln(w, "not found: "+strings.Join(res.NotFound, ", "))

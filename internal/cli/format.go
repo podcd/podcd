@@ -61,7 +61,10 @@ func printStatus(env *environment, st reconciler.Status) {
 			a := st.Actual.Apps[name]
 			rec := st.State.Applications[name]
 			owner := ""
-			if !a.Managed {
+			switch {
+			case a.Unverified():
+				owner = " (ownership not verified)"
+			case !a.Managed:
 				owner = " (not managed by podcd)"
 			}
 			if a.Conflict != "" {
@@ -93,6 +96,9 @@ func printStatus(env *environment, st reconciler.Status) {
 		if n.Conflict != "" {
 			owner += " (" + n.Conflict + ")"
 		}
+		if len(n.Attached) > 0 {
+			owner += " (attached, not podcd's: " + strings.Join(n.Attached, ", ") + ")"
+		}
 		exists := "missing"
 		if n.Exists {
 			exists = "exists"
@@ -100,6 +106,14 @@ func printStatus(env *environment, st reconciler.Status) {
 		fmt.Fprintf(w, "  %s\t%s%s\t%s\n", name, string(n.UnitState), owner, exists)
 	}
 	w.Flush()
+	printRetained(env.out, st.State.Retained)
+}
+
+// printRetained lists the networks the last pass left as they are, held or kept, with why, as podcd plan does.
+func printRetained(w io.Writer, retained map[string]string) {
+	for _, name := range slices.Sorted(maps.Keys(retained)) {
+		fmt.Fprintf(w, "  = network %s - %s\n", name, retained[name])
+	}
 }
 
 // printOutOfSync lists applications whose update to the version in Git failed and was rolled back.
@@ -139,6 +153,12 @@ func printPlan(w io.Writer, res reconciler.Result) {
 	for _, a := range res.Plan.Actions {
 		if a.Type == model.ActionNoOp && a.Kind == model.KindApplication && res.Actual.Apps[a.App].UnitState == model.UnitRestarting {
 			fmt.Fprintf(w, "  warning: %s %s\n", a.App, a.Reason)
+		}
+	}
+	// What Git does not name and podcd leaves alone: extraneous and unverified applications, held networks.
+	for _, a := range res.Plan.Actions {
+		if a.Type == model.ActionNoOp && !inGit(res.Desired, a) {
+			fmt.Fprintf(w, "  = %s - %s\n", a.Subject(), a.Reason)
 		}
 	}
 	changes := res.Plan.Changes()
@@ -345,4 +365,13 @@ func restartSummary(a model.ActualApp) string {
 		out += fmt.Sprintf(" (unit %d)", a.UnitRestarts)
 	}
 	return out
+}
+
+// inGit reports whether the action's application or network is in the desired state.
+func inGit(d model.DesiredState, a model.Action) bool {
+	if a.Kind == model.KindNetwork {
+		return slices.ContainsFunc(d.Networks, func(n model.Network) bool { return n.Name == a.App })
+	}
+	_, ok := d.App(a.App)
+	return ok
 }

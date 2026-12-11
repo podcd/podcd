@@ -105,3 +105,12 @@ func TestForeignUnitIsNotClaimed(t *testing.T) {
 		t.Errorf("AppFromFileName(podcd-api.kube) = %q, %v", app, ok)
 	}
 }
+
+// A network unit's values are read back as they were written, quotes and backslashes included.
+func TestUnquoteReadsBackWhatQuoteIfNeededWrote(t *testing.T) {
+	for _, v := range []string{"", "plain", "two words", `say "hi"`, `back\slash`, `ends with \`, `\"`, `"quoted"`, `a=b c="d\e"`, "$HOME %n", `"`} {
+		if got := Unquote(quoteIfNeeded(v)); got != v {
+			t.Errorf("%q: written as %s, read back as %q", v, quoteIfNeeded(v), got)
+		}
+	}
+}

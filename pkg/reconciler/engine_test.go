@@ -47,6 +47,7 @@ type fakeRuntime struct {
 	loginErr error
 
 	applyErr   error
+	restartErr error
 	onApply    func() // called inside Apply, e.g. to cancel the reconcile
 	inspectErr error
 	removeErr  map[string]error
@@ -120,7 +121,7 @@ func (f *fakeRuntime) Restart(_ context.Context, app string) error {
 	cur := f.apps[app]
 	cur.UnitState = model.UnitActive
 	f.apps[app] = cur
-	return nil
+	return f.restartErr
 }
 
 func (f *fakeRuntime) Health(_ context.Context, app model.Application) (model.Health, error) {
@@ -481,7 +482,7 @@ func TestPruneCanBeDisabledPerRun(t *testing.T) {
 	// The orphan is still reported, so it cannot be forgotten about.
 	found := false
 	for _, a := range res.Plan.Actions {
-		if a.App == "web" && strings.Contains(a.Reason, "pruning is disabled") {
+		if a.App == "web" && strings.Contains(a.Reason, "pruning disabled (extraneous)") {
 			found = true
 		}
 	}
@@ -678,6 +679,26 @@ func TestAnInterruptedUpdateIsNotSkippedAsDegraded(t *testing.T) {
 	rt.applyErr = nil
 	if _, err := e.Reconcile(context.Background(), Options{}); err != nil || rt.tried != 2 {
 		t.Fatalf("applies tried %d, %v; want the interrupted update applied", rt.tried, err)
+	}
+}
+
+// The restart of an application Git dropped (pruning off) that puts back its interrupted update fails the pass but
+// not the others; one with a warning (a marker moved aside) fails nothing.
+func TestARestartOfADroppedApplicationBlocksNoOther(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		fail bool
+	}{{errors.New("putting back the version an interrupted update of old replaced: injected"), true}, {fmt.Errorf("moved aside: %w", runtime.ErrWarning), false}} {
+		rt := newFakeRuntime()
+		rt.restartErr = c.err
+		e, _ := newTestEngine(t, rt, oneApp)
+		prune := false
+		e.cfg.Prune = &prune
+		rt.apps["old"] = model.ActualApp{Name: "old", Managed: true, UnitFileHash: model.InterruptedUpdate, UnitState: model.UnitInactive}
+		_, err := e.Reconcile(context.Background(), Options{})
+		if (err != nil) != c.fail || !slices.Equal(rt.restarts, []string{"old"}) || !slices.Equal(rt.applied, []string{"api"}) {
+			t.Errorf("restart %v: got %v, restarts %v, applied %v; want api applied, the pass failed %v", c.err, err, rt.restarts, rt.applied, c.fail)
+		}
 	}
 }
 

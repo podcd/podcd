@@ -3,6 +3,7 @@
 package model
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -307,7 +308,9 @@ func CrashLooping(restarts int) string {
 type ActualApp struct {
 	Name string `json:"name"`
 
-	// Managed is false for units podcd did not write. podcd never touches those.
+	// Managed: podcd's ownership is established, by a unit file in this config's unit directory whose header names
+	// the application, or by a valid update marker in its state directory. Container labels alone are not. podcd
+	// never touches an application whose ownership is not established.
 	Managed bool `json:"managed"`
 
 	UnitFile     string `json:"unitFile,omitempty"`
@@ -334,6 +337,21 @@ type ActualApp struct {
 
 	// Conflict says why the application is refused on its own, e.g. two unit files name it; empty when none.
 	Conflict string `json:"conflict,omitempty"`
+
+	// Leftovers are what names an application that has no unit file, each with how to remove it.
+	Leftovers []string `json:"leftovers,omitempty"`
+}
+
+// Unverified: only container labels, or an update marker that is no evidence, name the application. podcd never
+// touches it.
+func (a ActualApp) Unverified() bool { return !a.Managed && a.UnitFile == "" && a.Conflict == "" }
+
+// NotVerified starts what podcd says of an Unverified application.
+const NotVerified = "ownership not verified"
+
+// WhyNotVerified says why podcd leaves an Unverified application alone, and how to remove what is left of it.
+func (a ActualApp) WhyNotVerified() string {
+	return NotVerified + ": no podcd unit file of this configuration names it, only " + cmp.Or(strings.Join(a.Leftovers, ", and "), "container labels")
 }
 
 // ContainerStatus is what the runtime reports about one container.
@@ -376,6 +394,14 @@ type ActualNetwork struct {
 
 	// Exists reports whether podman has a network of this name right now.
 	Exists bool `json:"exists"`
+	// Subnets are the ones the network has right now; empty when the runtime does not tell.
+	Subnets []string `json:"subnets,omitempty"`
+	// Attached are the containers on the network that no application this config manages owns. podcd never stops
+	// them, so the network is neither recreated nor removed under them.
+	// RecreateFailed says, for a network whose recreate to Git's version failed and is not due again, why and
+	// when it is tried next. Set by the engine from its state, not by Inspect.
+	RecreateFailed string   `json:"recreateFailed,omitempty"`
+	Attached       []string `json:"attached,omitempty"`
 }
 
 // ActualState is the observed state of the whole host.

@@ -237,6 +237,11 @@ func TestADegradedApplicationRestartsTheVersionOnDisk(t *testing.T) {
 			c.Containers = []model.ContainerStatus{{Name: "api-api", State: "exited"}}
 		}, "", true, ":restart:api"},
 		{"its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", true, "network:update:backend :restart:api"},
+		// The version on disk first, so a failed update puts back a running version; not one cut short: the apply
+		// puts the marker's version back first.
+		{"not degraded, its network recreated", func(*model.ActualApp) {}, "10.91.0.0/24", false, "network:update:backend :restart:api :update:api"},
+		{"an update cut short, its network recreated", func(c *model.ActualApp) { c.UnitFileHash = model.InterruptedUpdate + c.UnitFileHash },
+			"10.91.0.0/24", false, "network:update:backend :update:api"},
 	}
 	for _, c := range cases {
 		cur := running(t, old)
@@ -293,5 +298,49 @@ func TestADegradedApplicationWithoutItsFilesIsUpdated(t *testing.T) {
 		if err != nil || p.Actions[0].Type != model.ActionUpdate || p.Actions[0].Degraded != "" {
 			t.Errorf("%s gone: %+v, %v; want Git's version applied, not called degraded", name, p.Actions, err)
 		}
+	}
+}
+
+// A held network is planned as held, with why: never as one Git no longer needs.
+func TestAHeldNetworkIsPlannedAsHeld(t *testing.T) {
+	cur := model.ActualNetwork{Name: "front", Managed: true, UnitFile: "/units/podcd-front.network", Exists: true, UnitState: model.UnitActive}
+	actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": cur}}
+	p, err := Build(model.DesiredState{}, actual, rend(), Options{Held: map[string]string{"front": "it must be recreated, but refused or foreign application old uses it"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || !strings.HasPrefix(p.Actions[0].Reason, "held: it must be recreated") {
+		t.Fatalf("want front held, with why, got %+v", p.Actions)
+	}
+}
+
+// A recreate that failed after its unit was written leaves the unit as Git wants it and the network as it was: the
+// subnet the network has, not the unit alone, says it is still to be recreated.
+func TestANetworkWithTheWrongSubnetIsRecreated(t *testing.T) {
+	net := model.Network{Name: "front", Subnet: "10.89.5.0/24"}
+	u, err := rend().RenderNetwork(net)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := model.ActualNetwork{Name: "front", Managed: true, UnitFile: u.Path, UnitFileHash: model.HashBytes(u.Content), UnitContent: u.Content,
+		Exists: true, UnitState: model.UnitActive, Subnets: []string{"10.89.1.0/24"}}
+	actual := model.ActualState{Apps: map[string]model.ActualApp{}, Networks: map[string]model.ActualNetwork{"front": cur}}
+	p, err := Build(model.DesiredState{Networks: []model.Network{net}}, actual, rend(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionUpdate || !strings.Contains(p.Actions[0].Reason, "subnet 10.89.1.0/24") {
+		t.Fatalf("want front recreated, got %+v", p.Actions)
+	}
+}
+
+// The runtime reports a subnet masked: one Git writes with host bits set is the same subnet.
+func TestASubnetWithHostBitsIsTheSameSubnet(t *testing.T) {
+	cur := model.ActualNetwork{Exists: true, Subnets: []string{"10.89.1.0/24", "fd00::/64"}}
+	if SubnetDiffers(cur, model.Network{Subnet: "10.89.1.5/24"}) {
+		t.Fatal("10.89.1.5/24 is 10.89.1.0/24")
+	}
+	if !SubnetDiffers(cur, model.Network{Subnet: "10.89.2.0/24"}) {
+		t.Fatal("10.89.2.0/24 is another subnet")
 	}
 }
