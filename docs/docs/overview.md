@@ -87,7 +87,7 @@ With docker:
 Retries:
 
 - podcd tries a rolled-back version again on the retry backoff, `retryLimit` times (default 5). Each try has its own downtime.
-- After that, the application is degraded. podcd skips it without failing the pass. It tries it again every `degradedRetryInterval`, on a new commit, or on `podcd reconcile`.
+- After that, the application is degraded. podcd skips it without failing the pass. It tries it again every `degradedRetryInterval`, when Git changes that application's version, or on `podcd reconcile`.
 - Only two things count toward `retryLimit`: an update that itself rolled back, and any failed try of a degraded application. A version restored from a marker does not count.
 - `podcd plan` (`! degraded`, JSON `degraded`), `podcd status` and the [metrics](#metrics) show both rolled-back and degraded applications.
 - Sometimes no old version can run: the old unit file (docker: its record) is missing, or the manifest is empty. The update's containers have then replaced whatever ran. podcd starts nothing again, and no marker keeps the old version. The error says the application is down. This is not a rollback: it never counts toward `retryLimit` and never degrades the application. It fails the pass, and podcd retries on the retry backoff.

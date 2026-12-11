@@ -413,7 +413,7 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 // removal.
 func TestAnAdoptionConflictNamesWhatIsLeft(t *testing.T) {
 	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}).Error()
-	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration. Find the one that owns them before you remove anything); podcd does not apply Git's version over it"
+	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything); podcd does not apply Git's version over it"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
 	}

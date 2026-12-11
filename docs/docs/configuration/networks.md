@@ -164,7 +164,7 @@ podcd does not recreate a network while an application that is not [managed](../
 
 A network Git dropped stays while such an application uses it, and podcd says why:
 
-- If a foreign application uses it, a pruning pass holds it: `Git dropped it, but foreign application ... uses it; waiting until it leaves`.
+- If a foreign application uses it, a pruning pass holds it: `Git dropped it, but foreign application ... uses it, so podcd waits until it leaves`.
 - Otherwise `podcd plan` lists it as `kept: ... application ... on this host still uses it`.
 
 `podcd plan` shows a held network as `held: <why>`. `podcd status` lists every network the last pass held or kept, with the same reason, whether that pass failed or not.
