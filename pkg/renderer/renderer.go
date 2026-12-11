@@ -327,6 +327,14 @@ func unitQuote(s string) string {
 	return `"` + r.Replace(s) + `"`
 }
 
+// Unquote reads a unit value back as quoteIfNeeded wrote it.
+func Unquote(s string) string {
+	if len(s) < 2 || !strings.HasPrefix(s, `"`) || !strings.HasSuffix(s, `"`) {
+		return s
+	}
+	return strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(s[1 : len(s)-1])
+}
+
 // checkUnitValue rejects values that cannot survive a unit file.
 func checkUnitValue(what, v string) error {
 	if strings.ContainsAny(v, "\n\r") {

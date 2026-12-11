@@ -1064,7 +1064,7 @@ func recordedNetwork(name string, record []byte) model.Network {
 	net := model.Network{Name: name}
 	for _, line := range strings.Split(string(record), "\n") {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-		value = strings.Trim(value, `"`) // shortcut: an option value with a quote in it is read back wrong; parse as Quadlet does if one appears
+		value = renderer.Unquote(value)
 		switch key {
 		case "Driver":
 			net.Driver = value

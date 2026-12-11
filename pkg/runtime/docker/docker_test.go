@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1096,6 +1097,25 @@ func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
 				t.Fatalf("want the old network created again with its recorded settings, got %s", got)
 			}
 		})
+	}
+}
+
+// A network's settings are read back from its record as Git had them: an option value with spaces, quotes and
+// backslashes too. The previous network is created again from them.
+func TestARecordedNetworkIsReadBackAsItWasRendered(t *testing.T) {
+	r, _ := newRuntime(t, nil)
+	want := model.Network{Name: "backend", Driver: "macvlan", Subnet: "10.90.0.0/24", Gateway: "10.90.0.1", IPRange: "10.90.0.128/25", Internal: true, IPv6: true,
+		Options: map[string]string{"mtu": "1400", "com.docker.network.bridge.name": `br "one" \two`, "note": `ends with \`, "empty": ""}}
+	u, err := r.rend.RenderNetwork(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := recordedNetwork("backend", u.Content)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("want %+v\ngot  %+v", want, got)
+	}
+	if args := strings.Join(createNetworkArgs(got), "|"); !strings.Contains(args, `--opt|com.docker.network.bridge.name=br "one" \two|`) {
+		t.Fatalf("want the option passed to docker as Git had it, got %s", args)
 	}
 }
 
