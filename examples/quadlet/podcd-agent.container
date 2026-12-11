@@ -51,6 +51,8 @@ After=podman.socket
 Requires=podman.socket
 
 [Container]
+# Pin a version, and check that podcd's release workflow built it:
+#   gh attestation verify oci://ghcr.io/podcd/podcd:<version> --repo podcd/podcd
 Image=ghcr.io/podcd/podcd:latest
 ContainerName=podcd-agent
 Exec=run

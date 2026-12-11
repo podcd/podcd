@@ -108,7 +108,8 @@ Run one agent per user; separating agents by user is strongly encouraged. Rootle
 To add an agent to a host, give it its own user:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
+curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh
+sudo bash bootstrap.sh \
   --user podcd-b \
   --revision main \
   --repo-url git@github.com:you/gitops-b.git
