@@ -17,8 +17,9 @@
 #   - a repository the container can reach: a URL, not a path on this host,
 #     and not this host's loopback
 #
-# No HealthCmd: podcd has no health endpoint, and `podcd health` reports the
-# applications, not the agent. Restart=always restarts an agent that exits;
+# No HealthCmd: podcd has no health endpoint. `podcd health` reports the
+# applications, not the agent, and fetches Git and resolves secrets on every
+# call. Restart=always restarts an agent that exits;
 # alert on podcd_last_success_timestamp_seconds for one that stops reconciling.
 #
 # Keep this container off the networks podcd manages: podcd holds a network

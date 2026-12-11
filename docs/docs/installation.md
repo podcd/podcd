@@ -149,4 +149,4 @@ To reconcile from inside a container, it needs the host's Podman socket and syst
 | `~/.config` owned by its user (the example mounts a tmpfs there) | The podman client refuses a config folder owned by root, which bind mounts beneath it create |
 | A repository URL it can reach | A path on the host or the host's loopback is not visible from the container |
 
-It has no health check: `podcd health` reports the applications, not the agent. Alert on `podcd_last_success_timestamp_seconds`.
+It has no health check: `podcd health` reports the applications, not the agent, and fetches Git on every call. Alert on `podcd_last_success_timestamp_seconds`.
