@@ -72,7 +72,7 @@ jobs:
     permissions:
       contents: write # upload assets, publish the draft
       id-token: write # sign the attestation
-      attestations: write
+      attestations: write # store the attestation
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
@@ -96,6 +96,7 @@ jobs:
 
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release upload "v$VERSION" dist/release/* --clobber
           gh release edit "v$VERSION" --draft=false --latest
@@ -105,10 +106,10 @@ jobs:
     if: needs.release.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: read # check out the tag
       packages: write # push the image to ghcr.io
       id-token: write # sign the attestation
-      attestations: write
+      attestations: write # store the attestation
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
