@@ -110,7 +110,7 @@ Podman cannot change a network in place, so `podcd` stops the network's service,
 It then runs `podman network rm`, starts the service to create the network fresh, and restarts every pod on it in the same pass:
 
 ```text
-  ~ update network backend - configuration in Git changed; the network is recreated and every application on it restarted
+  ~ update network backend - configuration in Git changed; podcd recreates the network and restarts every application on it
       - Subnet=10.90.0.0/24
       + Subnet=10.91.0.0/24
   > restart api - network backend is recreated
@@ -176,8 +176,8 @@ podcd also holds a network with a container on it that no application of this co
 
 If the runtime refuses a recreate, the change stays pending. The pass fails with `network ... stays pending`, and the applications joining the network keep their version (`application ... waits for network ...`).
 
-- podcd restores the previous network from its old unit (docker: creates it again from its record) and checks it. Only then does podcd start the applications on it again: `the previous network is back`.
-- If podcd cannot restore it, podcd starts nothing on it. The pass says `the previous network could not be put back` and `application ... is down`. The next pass has nothing left to stop and creates the network again.
+- podcd restores the previous network from its old unit (docker: creates it again from its record) and checks it. Only then does podcd start the applications on it again: `podcd restored the previous network`.
+- If podcd cannot restore it, podcd starts nothing on it. The pass says `podcd could not restore the previous network` and `application ... is down`. The next pass has nothing left to stop and creates the network again.
 - podcd does not repeat a failed recreate on every pass. While the network exists, podcd holds it and stops nothing on it (`its recreate failed (...)`). podcd tries again once `degradedRetryInterval` has passed, Git changes the network, or `podcd reconcile` runs.
 
 If the runtime refuses a removal, the removal stays pending too, and podcd tries it again on the next pass. The planner compares the subnet the network actually has, not only its unit.

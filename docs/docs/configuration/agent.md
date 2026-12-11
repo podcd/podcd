@@ -27,56 +27,56 @@ podcd run --config <file>
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `host` | string | – | Which Host document this machine is. Empty means the system hostname (with any domain stripped). PODCD_HOST in the environment overrides both. |
-| `interval` | duration | `1m0s` | How often to pull and reconcile. |
-| `jitter` | duration | `10s` | Random extra delay on top of interval, so a fleet does not hit Git in lockstep. |
-| `retryInterval` | duration | `15s` | Wait after a failed reconcile; doubles on each further failure. |
-| `maxRetryInterval` | duration | `10m0s` | Cap for the retry backoff. |
-| `retryLimit` | int | `5` | How often a version of an application is tried again after its update failed and was rolled back. Then the application is degraded: tried only every degradedRetryInterval until Git changes it; podcd reconcile always tries it. 0: no retry. Failures that roll nothing back (pull, create, a failed restore) are not counted: tried on every pass. |
-| `degradedRetryInterval` | duration | `1h0m0s` | How often a degraded application is tried once more. 0s: never, it waits for Git or podcd reconcile. |
-| `imagePrune` | duration | `0s` | How often to remove images no container uses, after a successful reconcile. 0s (the default) disables it. It covers every unused image of the agent user (podman) or the whole daemon (docker), not only podcd's. |
-| `runtime` | string | `podman` | Container runtime: podman (rootless, via Quadlet) or docker (via Compose). |
+| `host` | string | – | Which Host document this machine is. If empty, podcd uses the system hostname, in lower case and without its domain. PODCD_HOST in the environment overrides both. |
+| `interval` | duration | `1m0s` | How often the agent pulls Git and runs a pass. |
+| `jitter` | duration | `10s` | A random extra delay on top of interval, so that a fleet of hosts does not hit Git all at once. |
+| `retryInterval` | duration | `15s` | How long podcd waits after a failed pass. The wait doubles after each further failure. |
+| `maxRetryInterval` | duration | `10m0s` | The longest that the wait after failed passes can grow to. |
+| `retryLimit` | int | `5` | How many times podcd retries a version of an application after its update failed and podcd restored the previous version. After that, the application is degraded: podcd retries it only every degradedRetryInterval, until Git changes it. podcd reconcile always retries it. 0 means no retry. Failures that restore nothing (a failed pull, create or restore) don't count, and podcd retries those on every pass. |
+| `degradedRetryInterval` | duration | `1h0m0s` | How often podcd retries a degraded application. 0s means never: the application waits for a change in Git or for podcd reconcile. A network whose recreate failed waits the same interval. |
+| `imagePrune` | duration | `0s` | How often podcd removes images that no container uses, after a successful pass. 0s, the default, turns it off. It removes every unused image of the agent's user (podman) or of the whole daemon (docker), not only the images podcd pulled. |
+| `runtime` | string | `podman` | The container runtime: podman (rootless, via Quadlet) or docker (via Compose). |
 | `repository` | object | – | The Git repository this host reconciles against. |
-| `repository.name` | string | `infrastructure` | A short name for this repository; it appears in logs and status. |
-| `repository.url` | string | required | Where to fetch from: https://, ssh (git@host:path) or a local path. |
-| `repository.revision` | string | required | A branch, a tag or a commit. A tag or commit pins the host. |
+| `repository.name` | string | `infrastructure` | A short name for this repository. It appears in logs and status. |
+| `repository.url` | string | required | Where podcd fetches the repository from: an https:// URL, an SSH address such as git@host:path, or a local path. |
+| `repository.revision` | string | required | The branch, tag or commit to check out. A tag or a commit pins the host to that version. |
 | `repository.path` | string | – | Read only this subdirectory of the repository. |
-| `repository.values` | list of strings | – | Values file(s), relative to this repository's tree (path, if set), for \{\{ .Values \}\} templating of *.tpl files - a host-local fallback beneath what Host, Group and Environment documents declare. Repeated files merge, later ones winning per key. |
-| `repository.insecure` | bool | – | Disable host key / TLS verification. Visible here on purpose, rather than an environment variable nobody sees. |
-| `repository.auth` | object | – | A private repository needs a read credential. The token or sshKey is a secret reference (env:, file:, or vault: with a vault block), never a literal in this file; it is resolved on every fetch. GitLab deploy tokens have their own username. |
-| `repository.auth.username` | string | – | Username for HTTPS. Needed for GitLab deploy tokens; access tokens work with the default (x-access-token on github.com, oauth2 elsewhere). |
-| `repository.auth.token` | string | – | A secret reference to the token, resolved at fetch time. |
-| `repository.auth.sshKeyPath` | string | – | Instead of a token: a private key on this host, used with IdentitiesOnly. |
-| `repository.auth.sshKey` | string | – | Instead of sshKeyPath: a secret reference to the private key, resolved at fetch time and written to a private temporary file for that fetch only. |
-| `repository.auth.sshKnownHostsPath` | string | – | Overrides ~/.ssh/known_hosts for host key checks. |
-| `registries` | list of objects | – | Container registries to log in to before applying: server (host[:port]) with username (a literal or a secret reference) and password (a secret reference), or with secretRef, the name of a Secret the agent provisions - an ExternalSecret target, typically fetched from Vault, or a plain Secret in Git - holding a .dockerconfigjson or username and password keys. Pods add their own through imagePullSecrets. The agent runs podman login (docker login) with the password on stdin, again whenever the credentials change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot clears; the restarted agent logs in again. Docker writes it to ~/.docker/config.json. |
-| `registries[].server` | string | required |  |
-| `registries[].username` | string | – |  |
-| `registries[].password` | string | – |  |
-| `registries[].secretRef` | string | – |  |
-| `vault` | object | – | A Vault or OpenBao server the agent reads its own credentials from, for vault: references in this file (repository.auth.token, repository.auth.sshKey, registry username and password). Git cannot use it: SecretStores in Git name their own server and login. |
-| `vault.server` | string | required | Address of the Vault or OpenBao server. |
-| `vault.namespace` | string | – | Namespace to log in and read in; for Vault Enterprise or an OpenBao namespace. |
-| `vault.caCert` | string | – | PEM bundle of a private CA. It replaces the system store for this server; leave it unset to trust the system store. |
-| `vault.appRole` | object | required | AppRole login: roleId and secretId are env: or file: references, resolved at each login. |
-| `vault.appRole.roleId` | string | required |  |
-| `vault.appRole.secretId` | string | required |  |
+| `repository.values` | list of strings | – | Values files for \{\{ .Values \}\} templating of *.tpl files, relative to this repository's tree (or to path, if set). They are a host-local fallback: values that Host, Group and Environment documents declare take precedence. When several files set the same key, the later file wins. |
+| `repository.insecure` | bool | – | Turns off SSH host key checking and TLS certificate verification for this repository. This setting lives here on purpose, where everyone sees it, rather than in an environment variable nobody sees. |
+| `repository.auth` | object | – | The read credential for a private repository. token and sshKey are secret references (env:, file:, or vault: with a vault block), never literals in this file. podcd resolves them on every fetch. GitLab deploy tokens need their own username. |
+| `repository.auth.username` | string | – | The username for HTTPS. GitLab deploy tokens need it. Access tokens work with the default: x-access-token on github.com, oauth2 elsewhere. |
+| `repository.auth.token` | string | – | A secret reference to the token. podcd resolves it at fetch time. |
+| `repository.auth.sshKeyPath` | string | – | A private key on this host, used instead of a token. podcd passes it to ssh with IdentitiesOnly, so ssh offers no other key. |
+| `repository.auth.sshKey` | string | – | A secret reference to the private key, used instead of sshKeyPath. podcd resolves it at fetch time and writes it to a private temporary file for that fetch only. |
+| `repository.auth.sshKnownHostsPath` | string | – | A known_hosts file that podcd uses instead of ~/.ssh/known_hosts for host key checks. |
+| `registries` | list of objects | – | Container registries the agent logs in to before it applies applications. Each entry has a server (host or host:port) and either a username and password or a secretRef. The username is a literal or a secret reference. The password must be a secret reference. secretRef is the name of a Secret the agent provisions, such as an ExternalSecret target fetched from Vault or a plain Secret in Git. That Secret holds a .dockerconfigjson, or username and password keys. Pods add their own registries through imagePullSecrets. The agent runs podman login (or docker login) with the password on stdin, and runs it again whenever the credentials change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot clears, so the restarted agent logs in again. Docker writes the login to ~/.docker/config.json. |
+| `registries[].server` | string | required | The registry, as host or host:port. |
+| `registries[].username` | string | – | The login name: a literal or a secret reference. |
+| `registries[].password` | string | – | A secret reference to the password, never a literal. |
+| `registries[].secretRef` | string | – | Instead of username and password: the name of a Secret the agent provisions, such as an ExternalSecret target or a plain Secret in Git, holding the login. |
+| `vault` | object | – | A Vault or OpenBao server that the agent reads its own credentials from. It serves the vault: references in this file: repository.auth.token, repository.auth.sshKey, and registry usernames and passwords. Documents in Git cannot use it, because a SecretStore in Git mentions its own server and login. |
+| `vault.server` | string | required | The address of the Vault or OpenBao server. |
+| `vault.namespace` | string | – | The namespace to log in to and read from, for Vault Enterprise or an OpenBao namespace. |
+| `vault.caCert` | string | – | A PEM bundle of a private CA. It replaces the system store for this server. Leave it unset to trust the system store. |
+| `vault.appRole` | object | required | The AppRole login. roleId and secretId are env: or file: references, which podcd resolves at each login. |
+| `vault.appRole.roleId` | string | required | An env: or file: reference to the AppRole role ID. |
+| `vault.appRole.secretId` | string | required | An env: or file: reference to the AppRole secret ID. |
 | `stateDir` | string | `/home/podcd/.local/state/podcd` | Where the agent keeps checkouts, played manifests and state.json. |
-| `unitDir` | string | `/home/podcd/.config/containers/systemd` | Where Quadlet units are written. Must be a directory systemd --user reads. |
-| `secretsDir` | string | – | Root for relative file: secret references, and the only place file: references written in Git may read. |
-| `envFile` | string | required | KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart. |
-| `podPolicy` | object | – | What pods from Git may reach on this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless allowAgentPaths names that path exactly. Nor may a pod mount a path inside a folder some pod mounts read-write, since that pod could swap it for a link to anywhere. hostPID, hostNetwork, hostIPC and privileged containers are refused unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set, and so are capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. A refused pod is not applied; the others are. |
-| `podPolicy.allowHostPaths` | list of strings | – | Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files. |
-| `podPolicy.allowAgentPaths` | list of strings | – | Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access. |
-| `podPolicy.allowHostPID` | bool | – | Let pods set hostPID. Such a pod sees every process of the host and can signal them. |
-| `podPolicy.allowPrivileged` | bool | – | Let containers run privileged. With docker that is root on the host; with rootless podman it is every device and no confinement, as the agent's user. |
-| `podPolicy.allowHostNetwork` | bool | – | Let pods set hostNetwork. Such a pod shares the host's network, so it reaches every service listening on the host's loopback. |
-| `podPolicy.allowHostIPC` | bool | – | Let pods set hostIPC. Such a pod shares the host's shared memory and message queues. |
-| `podPolicy.allowCapabilities` | list of strings | – | Capabilities containers may add beyond the Kubernetes baseline set. SYS_ADMIN, SYS_MODULE or ALL make a docker container root on the host. allowPrivileged allows every capability. |
-| `prune` | bool | `true` | Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift. |
-| `logFormat` | string | `text` | text or json. |
-| `metricsEnabled` | bool | `false` | Serve Prometheus metrics at http://&lt;metricsAddress&gt;/metrics. Off by default: the agent listens on no port unless asked to. |
-| `metricsAddress` | string | `127.0.0.1:9464` | host:port the metrics are served on, when metricsEnabled. |
+| `unitDir` | string | `/home/podcd/.config/containers/systemd` | Where podcd writes Quadlet units. It must be a directory that systemd --user reads. |
+| `secretsDir` | string | – | The root for relative file: secret references. It is also the only place that file: references in Git may read from. |
+| `envFile` | string | required | A KEY=value file that holds this host's secrets. podcd reads it for env: references, and the systemd unit loads it. It is required, because podcd never guesses where secrets live. podcd re-reads it on every lookup, so rotating a secret needs no restart. |
+| `podPolicy` | object | – | What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others. |
+| `podPolicy.allowHostPaths` | list of strings | – | Folders that pods may mount from. A hostPath volume must lie inside one of them. If unset, pods may mount any path. This list never opens a path that reaches the agent's own files. |
+| `podPolicy.allowAgentPaths` | list of strings | – | Paths that reach the agent's own files but that pods may mount anyway. Write each path exactly as the pod writes it. An entry applies to every pod on this host, so to anyone who can push to Git. A pod with such a mount can take over the agent's access. |
+| `podPolicy.allowHostPID` | bool | – | Lets pods set hostPID. Such a pod sees every process on the host and can send signals to them. |
+| `podPolicy.allowPrivileged` | bool | – | Lets containers run privileged. With docker, that makes the container root on the host. With rootless podman, the container gets every device and no confinement, as the agent's user. |
+| `podPolicy.allowHostNetwork` | bool | – | Lets pods set hostNetwork. Such a pod shares the host's network, so it reaches every service that listens on the host's loopback. |
+| `podPolicy.allowHostIPC` | bool | – | Lets pods set hostIPC. Such a pod shares the host's shared memory and message queues. |
+| `podPolicy.allowCapabilities` | list of strings | – | Capabilities that containers may add beyond the Kubernetes baseline set. SYS_ADMIN, SYS_MODULE or ALL make a docker container root on the host. allowPrivileged allows every capability. |
+| `prune` | bool | `true` | Whether podcd removes applications that Git no longer declares. It is on by default, because leaving orphans running is its own kind of drift. |
+| `logFormat` | string | `text` | The log format: text or json. |
+| `metricsEnabled` | bool | `false` | Serves Prometheus metrics at http://&lt;metricsAddress&gt;/metrics. It is off by default, so the agent listens on no port unless you turn this on. |
+| `metricsAddress` | string | `127.0.0.1:9464` | The host:port that serves the metrics when metricsEnabled is on. |
 
 The same fields as `podcd config create` writes them, defaults commented out:
 
@@ -84,64 +84,74 @@ The same fields as `podcd config create` writes them, defaults commented out:
 # podcd agent configuration.
 # Lines starting with # show the default; uncomment one to change it.
 
-# Which Host document this machine is. Empty means the system hostname (with
-# any domain stripped). PODCD_HOST in the environment overrides both.
+# Which Host document this machine is. If empty, podcd uses the system
+# hostname, in lower case and without its domain. PODCD_HOST in the
+# environment overrides both.
 host: local
 
-# How often to pull and reconcile.
+# How often the agent pulls Git and runs a pass.
 # interval: 1m0s
 
-# Random extra delay on top of interval, so a fleet does not hit Git in
-# lockstep.
+# A random extra delay on top of interval, so that a fleet of hosts does not
+# hit Git all at once.
 # jitter: 10s
 
-# Wait after a failed reconcile; doubles on each further failure.
+# How long podcd waits after a failed pass. The wait doubles after each
+# further failure.
 # retryInterval: 15s
 
-# Cap for the retry backoff.
+# The longest that the wait after failed passes can grow to.
 # maxRetryInterval: 10m0s
 
-# How often a version of an application is tried again after its update
-# failed and was rolled back. Then the application is degraded: tried only
-# every degradedRetryInterval until Git changes it; podcd reconcile always
-# tries it. 0: no retry. Failures that roll nothing back (pull, create, a
-# failed restore) are not counted: tried on every pass.
+# How many times podcd retries a version of an application after its update
+# failed and podcd restored the previous version. After that, the
+# application is degraded: podcd retries it only every
+# degradedRetryInterval, until Git changes it. podcd reconcile always
+# retries it. 0 means no retry. Failures that restore nothing (a failed
+# pull, create or restore) don't count, and podcd retries those on every
+# pass.
 # retryLimit: 5
 
-# How often a degraded application is tried once more. 0s: never, it waits
-# for Git or podcd reconcile.
+# How often podcd retries a degraded application. 0s means never: the
+# application waits for a change in Git or for podcd reconcile. A network
+# whose recreate failed waits the same interval.
 # degradedRetryInterval: 1h0m0s
 
-# How often to remove images no container uses, after a successful
-# reconcile. 0s (the default) disables it. It covers every unused image of
-# the agent user (podman) or the whole daemon (docker), not only podcd's.
+# How often podcd removes images that no container uses, after a successful
+# pass. 0s, the default, turns it off. It removes every unused image of the
+# agent's user (podman) or of the whole daemon (docker), not only the images
+# podcd pulled.
 # imagePrune: 0s
 
-# Container runtime: podman (rootless, via Quadlet) or docker (via Compose).
+# The container runtime: podman (rootless, via Quadlet) or docker (via
+# Compose).
 # runtime: podman
 
 # The Git repository this host reconciles against.
 repository:
-  # A short name for this repository; it appears in logs and status.
+  # A short name for this repository. It appears in logs and status.
   # name: infrastructure
-  # Where to fetch from: https://, ssh (git@host:path) or a local path.
+  # Where podcd fetches the repository from: an https:// URL, an SSH address
+  # such as git@host:path, or a local path.
   url: git@github.com:podcd/podcd-gitops.git
-  # A branch, a tag or a commit. A tag or commit pins the host.
+  # The branch, tag or commit to check out. A tag or a commit pins the host
+  # to that version.
   revision: main
   # Read only this subdirectory of the repository.
   # path: ""
-  # Values file(s), relative to this repository's tree (path, if set), for
-  # {{ .Values }} templating of *.tpl files - a host-local fallback beneath
-  # what Host, Group and Environment documents declare. Repeated files
-  # merge, later ones winning per key.
+  # Values files for {{ .Values }} templating of *.tpl files, relative to
+  # this repository's tree (or to path, if set). They are a host-local
+  # fallback: values that Host, Group and Environment documents declare take
+  # precedence. When several files set the same key, the later file wins.
   # values: []
-  # Disable host key / TLS verification. Visible here on purpose, rather
-  # than an environment variable nobody sees.
+  # Turns off SSH host key checking and TLS certificate verification for
+  # this repository. This setting lives here on purpose, where everyone sees
+  # it, rather than in an environment variable nobody sees.
   # insecure: false
-  # A private repository needs a read credential. The token or sshKey is a
-  # secret reference (env:, file:, or vault: with a vault block), never a
-  # literal in this file; it is resolved on every fetch. GitLab deploy
-  # tokens have their own username.
+  # The read credential for a private repository. token and sshKey are
+  # secret references (env:, file:, or vault: with a vault block), never
+  # literals in this file. podcd resolves them on every fetch. GitLab deploy
+  # tokens need their own username.
   # auth:
   #   username: gitlab+deploy-token-42
   #   token: env:GITOPS_TOKEN
@@ -149,25 +159,28 @@ repository:
   #   sshKey: vault:secret/nodes/host-a/git/private_key
   #   sshKnownHostsPath: ~/.ssh/known_hosts
 
-# Container registries to log in to before applying: server (host[:port])
-# with username (a literal or a secret reference) and password (a secret
-# reference), or with secretRef, the name of a Secret the agent provisions -
-# an ExternalSecret target, typically fetched from Vault, or a plain Secret
-# in Git - holding a .dockerconfigjson or username and password keys. Pods
-# add their own through imagePullSecrets. The agent runs podman login
-# (docker login) with the password on stdin, again whenever the credentials
-# change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a
-# reboot clears; the restarted agent logs in again. Docker writes it to
+# Container registries the agent logs in to before it applies applications.
+# Each entry has a server (host or host:port) and either a username and
+# password or a secretRef. The username is a literal or a secret reference.
+# The password must be a secret reference. secretRef is the name of a Secret
+# the agent provisions, such as an ExternalSecret target fetched from Vault
+# or a plain Secret in Git. That Secret holds a .dockerconfigjson, or
+# username and password keys. Pods add their own registries through
+# imagePullSecrets. The agent runs podman login (or docker login) with the
+# password on stdin, and runs it again whenever the credentials change.
+# Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot
+# clears, so the restarted agent logs in again. Docker writes the login to
 # ~/.docker/config.json.
 # registries:
 #   - server: registry.example.com
 #     username: robot-pull
 #     password: env:REGISTRY_PASSWORD
 
-# A Vault or OpenBao server the agent reads its own credentials from, for
-# vault: references in this file (repository.auth.token,
-# repository.auth.sshKey, registry username and password). Git cannot use
-# it: SecretStores in Git name their own server and login.
+# A Vault or OpenBao server that the agent reads its own credentials from.
+# It serves the vault: references in this file: repository.auth.token,
+# repository.auth.sshKey, and registry usernames and passwords. Documents in
+# Git cannot use it, because a SecretStore in Git mentions its own server
+# and login.
 # vault:
 #   server: https://bao.example.internal:8200
 #   namespace: team-a
@@ -179,32 +192,34 @@ repository:
 # Where the agent keeps checkouts, played manifests and state.json.
 # stateDir: /home/podcd/.local/state/podcd
 
-# Where Quadlet units are written. Must be a directory systemd --user reads.
+# Where podcd writes Quadlet units. It must be a directory that systemd
+# --user reads.
 # unitDir: /home/podcd/.config/containers/systemd
 
-# Root for relative file: secret references, and the only place file:
-# references written in Git may read.
+# The root for relative file: secret references. It is also the only place
+# that file: references in Git may read from.
 # secretsDir: ""
 
-# KEY=value file read for env: references, and loaded by the systemd unit.
-# Required: this file is where secrets live, so it is never guessed. Re-read
-# on every lookup so rotation needs no restart.
+# A KEY=value file that holds this host's secrets. podcd reads it for env:
+# references, and the systemd unit loads it. It is required, because podcd
+# never guesses where secrets live. podcd re-reads it on every lookup, so
+# rotating a secret needs no restart.
 envFile: /home/podcd/.config/podcd/agent.env
 
 # What pods from Git may reach on this host. allowHostPaths lists the
-# folders hostPath volumes may come from; unset, every path is allowed.
-# Whatever that list says, a pod may not mount a path that reaches the
-# agent's own files - its home folder and runtime folder (which hold this
-# file, envFile, stateDir, unitDir, SSH keys, registry logins and the
-# systemd and container sockets), the files this file names for credentials,
-# the container runtime's sockets and /proc - unless allowAgentPaths names
-# that path exactly. Nor may a pod mount a path inside a folder some pod
-# mounts read-write, since that pod could swap it for a link to anywhere.
-# hostPID, hostNetwork, hostIPC and privileged containers are refused unless
-# allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set,
-# and so are capabilities beyond the Kubernetes baseline set unless
-# allowCapabilities lists them. A refused pod is not applied; the others
-# are.
+# folders that hostPath volumes may come from. If it is unset, every path is
+# allowed. Whatever that list says, a pod may not mount a path that reaches
+# the agent's own files, unless allowAgentPaths lists that exact path. The
+# agent's own files are its home folder and runtime folder (which hold this
+# file, envFile, stateDir, unitDir, SSH keys, registry logins, and the
+# systemd and container sockets), the credential files this file mentions,
+# the container runtime's sockets, and /proc. A pod also may not mount a
+# path inside a folder that some pod mounts read-write, because that pod
+# could swap the path for a link to anywhere. podcd refuses hostPID,
+# hostNetwork, hostIPC and privileged containers unless allowHostPID,
+# allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses
+# capabilities beyond the Kubernetes baseline set unless allowCapabilities
+# lists them. podcd skips a refused pod and applies the others.
 # podPolicy:
 #   allowHostPaths: [/srv, /var/log/journal]
 #   allowAgentPaths: [/run/user/1001/podman/podman.sock]
@@ -214,18 +229,18 @@ envFile: /home/podcd/.config/podcd/agent.env
 #   allowHostIPC: true
 #   allowCapabilities: [NET_ADMIN]
 
-# Remove applications that Git no longer declares. On by default; leaving
-# orphans running is its own kind of drift.
+# Whether podcd removes applications that Git no longer declares. It is on
+# by default, because leaving orphans running is its own kind of drift.
 # prune: true
 
-# text or json.
+# The log format: text or json.
 # logFormat: text
 
-# Serve Prometheus metrics at http://<metricsAddress>/metrics. Off by
-# default: the agent listens on no port unless asked to.
+# Serves Prometheus metrics at http://<metricsAddress>/metrics. It is off by
+# default, so the agent listens on no port unless you turn this on.
 # metricsEnabled: false
 
-# host:port the metrics are served on, when metricsEnabled.
+# The host:port that serves the metrics when metricsEnabled is on.
 # metricsAddress: 127.0.0.1:9464
 ```
 

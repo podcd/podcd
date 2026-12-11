@@ -69,17 +69,17 @@ type VaultSpec struct {
 
 // VaultAppRole holds the references to an AppRole's role and secret IDs.
 type VaultAppRole struct {
-	RoleID   string `yaml:"roleId" example:"env:BAO_ROLE_ID"`
-	SecretID string `yaml:"secretId" example:"env:BAO_SECRET_ID"`
+	RoleID   string `yaml:"roleId" example:"env:BAO_ROLE_ID" doc:"An env: or file: reference to the AppRole role ID."`
+	SecretID string `yaml:"secretId" example:"env:BAO_SECRET_ID" doc:"An env: or file: reference to the AppRole secret ID."`
 }
 
 // RegistryAuth is a container registry the agent logs in to before it pulls:
 // username and password (a secret reference), or a Secret in Git.
 type RegistryAuth struct {
-	Server    string `yaml:"server" example:"registry.example.com"`
-	Username  string `yaml:"username,omitempty" example:"robot-pull"`
-	Password  string `yaml:"password,omitempty" example:"env:REGISTRY_PASSWORD"`
-	SecretRef string `yaml:"secretRef,omitempty"`
+	Server    string `yaml:"server" example:"registry.example.com" doc:"The registry, as host or host:port."`
+	Username  string `yaml:"username,omitempty" example:"robot-pull" doc:"The login name: a literal or a secret reference."`
+	Password  string `yaml:"password,omitempty" example:"env:REGISTRY_PASSWORD" doc:"A secret reference to the password, never a literal."`
+	SecretRef string `yaml:"secretRef,omitempty" doc:"Instead of username and password: the name of a Secret the agent provisions, such as an ExternalSecret target or a plain Secret in Git, holding the login."`
 }
 
 // AgentConfig is the host-local agent configuration.

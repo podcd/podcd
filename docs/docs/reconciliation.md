@@ -57,7 +57,7 @@ podcd recognizes its own network via its `.network` unit in `unitDir` (docker: i
 | refused: a Secret unavailable, pod policy, unit conflict, ownership | left as it is | reconciled | fails, with the refusal |
 | image pull or staging fails | keeps running its current version; no try counted | not reached this pass | fails |
 | update fails after the stop | previous version restored, running or stopped as it was; one try counted | not reached this pass | fails |
-| rollback of a failed update fails | down; the error says `putting the previous version back` | not reached this pass | fails |
+| rollback of a failed update fails | down; the error says `restoring the previous version` | not reached this pass | fails |
 | create fails | not running | not reached this pass | fails |
 | delete, or restart of an application in Git, fails | as the failed command left it | not reached this pass | fails |
 | retry of a degraded application fails | stays degraded; one more try counted | reconciled | fails |
