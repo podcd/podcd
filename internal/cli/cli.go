@@ -61,7 +61,7 @@ func newRootCommand() *cobra.Command {
 	f := &configFlags{}
 	root := &cobra.Command{
 		Use:           "podcd",
-		Short:         "keep the containers on a host matching Git",
+		Short:         "Git-driven reconciler for container workloads",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
