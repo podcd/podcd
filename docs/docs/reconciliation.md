@@ -11,10 +11,12 @@ What podcd does in one pass with everything it finds on a host. More detail: [Ov
 2. Inspect the host: units in `unitDir`, update markers in `stateDir`, containers and networks.
 3. Sort every application and network into a class (below).
 4. Plan: compare desired with actual for each application and network.
-5. Apply: deletes and network changes first, then restarts, updates and creates.
+5. Apply, in this order: application deletes, network deletes, network creates and recreates, restarts, updates, creates. A network that an update moves an application off is deleted last.
 6. Check health and record the pass in `state.json`.
 
 Only one pass runs at a time. A file lock keeps the agent loop and `podcd reconcile` from overlapping.
+
+A failed pass makes `podcd reconcile` exit non-zero, shows as the last attempt in `podcd status`, and is retried after `retryInterval`, doubling each time up to `maxRetryInterval`.
 
 ## Ownership
 
@@ -24,7 +26,7 @@ podcd touches an application only when it recognizes the application as its own.
 |---|---|
 | A unit file in this config's `unitDir` whose podcd header mentions the application (docker: its record in `stateDir`) | yes |
 | A valid update marker in this config's `stateDir`, with podcd's unit or no unit | yes |
-| Container labels | no: labels don't mention which config created the container |
+| Container labels | no: labels don't say which config created the container |
 
 podcd recognizes its own network via its `.network` unit in `unitDir` (docker: its record). A network with podcd's label but no unit is foreign.
 
@@ -34,76 +36,89 @@ podcd recognizes its own network via its `.network` unit in `unitDir` (docker: i
 |---|---|---|
 | managed | in Git; podcd's own, or not on the host yet | reconciled |
 | recovering | has a valid update marker | previous version restored first, then reconciled |
-| extraneous | podcd's own, not in Git | `prune: true`: deleted. `prune: false`: left alone and listed |
+| extraneous | podcd's own, not in Git | `prune: true`: deleted. `prune: false`: left alone and listed; an interrupted update of it is restored first |
 | foreign | podcd doesn't recognize it as its own | never touched |
 
 ## Refused and left alone
 
 | Reported as | When | podcd | You |
 |---|---|---|---|
-| `ownership not verified` | only container labels; a marker moved aside as `.bad`; an unreadable marker with no unit | never pruned or removed, not even by `prune: true`, `remove --all` or `teardown`; listed with what is left | find the config that owns it, or delete it by hand |
-| `adoption conflict` | Git mentions an application podcd doesn't recognize as its own | application refused | remove it by hand, or restore its podcd header |
-| `ownership conflict` | the evidence disagrees: podcd-labelled containers mention a unit without podcd's header, or the header mentions a different application than the file name and labels | application refused | fix or remove the unit by hand |
+| `ownership not verified` | only container labels; or, with no unit, an unreadable marker or one moved aside as `.bad` | never pruned or removed, not even by `prune: true`, `remove --all` or `teardown`; listed with what is left | containers: find the config that owns them before removing anything. Marker: save what you need, then delete it |
+| `adoption conflict` | Git has an application podcd doesn't recognize as its own | application refused; Git's version is not applied over it | a unit without podcd's header: remove it, or restore the header. Only container labels: find the config that owns them |
+| `ownership conflict` | a unit file has no podcd header, but containers labelled for that application exist; or a unit's header says one application while its file name and the containers' labels say another | application refused | fix or remove the unit by hand |
 | `recovery conflict` | the unit on disk is neither the one the marker replaced nor the one it wrote | marker kept, application refused | restore one of the two units, or delete the marker |
 | `recovery pending` | an application with an update marker is refused | marker kept, nothing restored | fix the refusal; the previous version is then restored |
 
 ## Failures
 
-Which failures stop the pass, and which let the other applications go on:
-
-| Failure | This application | The others |
-|---|---|---|
-| compile: template, YAML or spec error | – | nothing changes on the host; the pass fails |
-| refused: a Secret unavailable, pod policy, unit conflict, ownership | left as it is | reconciled; the pass reports the refusal |
-| apply: create, update or delete fails (image pull, unit start, removal) | recorded | **stop**: they wait for the next pass |
-| update of a degraded application fails again | stays degraded | go on |
-| restore from an update marker fails | stops | go on; the pass fails |
-| restart of an application not in Git fails | recorded | go on; the pass fails |
-| network change fails | – | applications on that network keep their version; the others go on |
-| unhealthy after the pass | recorded | applied; the pass fails |
-
-A failed pass is retried after `retryInterval`, doubling each time up to `maxRetryInterval`.
+| Failure | This application | The others | Pass |
+|---|---|---|---|
+| compile: template, YAML or spec error | unchanged | unchanged | fails before the plan |
+| refused: a Secret unavailable, pod policy, unit conflict, ownership | left as it is | reconciled | fails, with the refusal |
+| image pull or staging fails | keeps running its current version; no try counted | not reached this pass | fails |
+| update fails after the stop | previous version restored, running or stopped as it was; one try counted | not reached this pass | fails |
+| rollback of a failed update fails | down; the error says `putting the previous version back` | not reached this pass | fails |
+| create fails | not running | not reached this pass | fails |
+| delete, or restart of an application in Git, fails | as the failed command left it | not reached this pass | fails |
+| retry of a degraded application fails | stays degraded; one more try counted | reconciled | fails |
+| restore from an update marker fails | as the interrupted update left it (usually stopped); marker kept, tried again next pass | reconciled | fails |
+| restart of an application not in Git fails | as the failed restart left it | reconciled | fails |
+| network change fails | applications joining that network keep their current version | applications the recreate stopped restart on the version on disk, or stay down if the previous network is lost; the rest are reconciled | fails; health not checked |
+| unhealthy after the pass | applied, but unhealthy | reconciled | fails |
 
 ## Retry and degraded
 
 1. A failed update is rolled back and tried again on the retry backoff. Each try costs a short downtime.
-2. After `retryLimit` tries (default 5) the application is **degraded**: podcd skips Git's version and keeps the previous one running. The pass doesn't fail.
-3. podcd tries a degraded application again:
-   - every `degradedRetryInterval`
-   - when Git changes
+2. A try counts when the update failed and the previous version was restored. Once an application is degraded, every failed retry counts.
+3. After the first failure plus `retryLimit` more tries (default 5), the application is **degraded**: podcd skips Git's version and keeps the previous one. Skipping it doesn't fail the pass.
+4. podcd tries a degraded application again:
+   - every `degradedRetryInterval` (`0s`: never)
+   - when Git changes that application's version
    - when you run `podcd reconcile` (the manual retry)
 
-Two cases don't count toward `retryLimit`: a version restored from an update marker, and an update with no runnable version on disk (no old unit or record, or an empty manifest). The second fails the pass and is retried on the backoff; the error says the application is down.
+Not counted: a failure before the stop (image pull, staging), a first create, a failed restore from a marker, an update with no runnable version on disk, a rollback that itself fails, and a cancelled apply. These fail the pass and are retried on the backoff.
 
 `podcd plan` (`! degraded`), `podcd status` and the metrics show degraded applications.
 
 ## Update marker
 
-podman only. podcd writes the marker next to the manifest while an update runs, so an agent killed midway can restore the previous version.
+podman only. podcd writes the marker next to the manifest while an update runs, so an agent killed midway can restore the previous version. A valid marker is readable, written by this podcd, and holds a unit and a non-empty manifest.
 
-| Marker | On the next pass |
+| Marker | What podcd does |
 |---|---|
-| valid | previous version restored first, running or stopped as it was |
-| previous version doesn't start | marker kept, tried again on the next pass; Git's next version still goes ahead |
+| valid; previous version restored and running | deletes the marker, then applies Git's version |
+| valid; files can't be restored | recovery error: marker kept, tried again next pass; the application's other actions skipped |
+| valid; previous version restored but doesn't start | marker kept; applies Git's current version in the same pass; a recovery error only if that fails too |
 | unit on disk matches neither side | `recovery conflict` |
-| unreadable | moved aside as `.bad`: `ownership not verified`, nothing restored |
+| unreadable, with a unit | moves it aside as `.bad` and applies Git's version with a warning; the next successful apply deletes the `.bad` file |
+| unreadable, no unit | leaves it in place, reported as `ownership not verified`; nothing restored |
 
 podcd deletes the marker once the previous version is back as it was, or a newer version from Git runs. `podcd remove` and pruning delete it along with the application.
 
-A `.bad` marker may hold the only copy of the previous manifest. Save what you need before you delete it.
+A `.bad` marker may hold the only copy of the previous manifest. Copy what you need from it before the next successful apply deletes it.
 
 ## Network holds
 
-podcd doesn't remove or recreate a held network, and stops nothing on it. `podcd plan` shows `held: <why>` or `kept: <why>`; `podcd status` lists every network the last pass held or kept.
+podcd doesn't remove or recreate a held or kept network, and stops nothing on it. `podcd plan` shows `held: <why>` or `kept: <why>`; `podcd status` lists every network the last pass held or kept. A held network fails the pass; a kept one doesn't.
 
-| Held because | Until |
+Held:
+
+| Why | Until |
 |---|---|
-| a refused, foreign or extraneous application uses it | that application leaves |
-| a container that no application of this config owns is attached | you detach it |
+| Git changes it so it must be recreated, and a refused or foreign application uses it, or an extraneous one with `prune: false` | that application is removed or moved off the network |
+| it must be recreated, and a container that no application of this config owns is attached | you detach the container |
 | an application with no runnable version on disk uses it | that application's update has run; the next pass recreates the network |
-| a new network needs a subnet that another network in use still has | you give it another subnet |
-| its recreate failed (previous network restored, or lost) | `degradedRetryInterval`, a change in Git, or `podcd reconcile` |
-| Git dropped it, but an application still uses it | that application leaves (`kept:`; `held:` if the application is foreign) |
+| a new network needs a subnet that a network Git dropped still has, and an application or container still uses the old one | you give the new network another subnet, or everything leaves the old network |
+| its recreate failed and the previous network was restored | `degradedRetryInterval` (`0s`: never), a change to that network in Git, or `podcd reconcile` |
+| Git dropped it, `prune: true`, and a foreign application or a container that isn't podcd's is on it | they are removed or moved off the network |
+
+Kept:
+
+| Why | Until |
+|---|---|
+| Git dropped it, and a refused or degraded application uses it | that application is removed or moved off the network |
+| Git dropped it, `prune: false`, and an application uses it | that application is removed or moved off the network, and pruning is on |
+| Git dropped it, `prune: false`, nothing on it: `no longer needed by anything in Git, but pruning is disabled` | pruning is on, or you remove it |
 
 If a recreate fails, podcd restores the previous network and restarts what ran on it. If the previous network can't be restored, podcd starts nothing on it and the pass reports which applications are down; the next pass creates the network again.
 

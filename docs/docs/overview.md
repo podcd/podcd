@@ -42,7 +42,7 @@ podcd acts only on an application whose ownership is established: a unit file in
 - An extraneous application back in Git is managed again.
 - A foreign application keeps its `adoption conflict` until it is removed by hand, or its podcd header is restored.
 - Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message mentions what is left: the containers with their pod (docker: project), a marker by its path, with why podcd cannot use it. podcd puts nothing back from such a marker, and it may hold the only copy of the previous manifest: keep what is still needed before deleting it. It suggests no removal of the containers: another podcd configuration may own them, so identify the one that does first.
-- Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers mention, or a unit file whose header mentions one application while its file name and the containers' labels mention another.
+- Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header while containers labelled for that application exist, or a unit file whose header says one application while its file name and the containers' labels say another.
 - An update marker whose unit on disk is neither the one it replaced nor the one it wrote is a `recovery conflict`: kept, the application refused. A marker of an earlier podcd (version 1) is recovered when the unit on disk is the one it replaced, or none.
 - A network is podcd's only by its `.network` unit in `unitDir` (docker: its record). One that only carries podcd's label is not: never removed or recreated.
 - A network is never removed or recreated while something podcd may not stop is on it: an application that is not managed (extraneous, foreign or in conflict), a container no application of this config owns, or an application that runs with no runnable version on disk. It is `held` in `podcd plan`, with why: nothing on it is stopped, and the pass fails. A new network that needs the subnet of a network in use is held the same way. See [Networks](configuration/networks.md#what-podcd-will-not-touch).
@@ -102,7 +102,7 @@ Degraded: retried every `degradedRetryInterval` (default `1h`; `0s`: never, like
 The port is bound once, at start. If that fails, the agent logs it and reconciles without metrics; restart the agent after freeing the port.
 
 :::warning
-The endpoint has no authentication and mentions the host, the version and every application. Keep it on loopback; bind another address only on a network you trust.
+The endpoint has no authentication and exposes the host, the version and every application. Keep it on loopback; bind another address only on a network you trust.
 :::
 
 - Containerized agent (`examples/quadlet`): it has its own loopback. Set `metricsAddress: 0.0.0.0:9464` and publish it with `PublishPort=127.0.0.1:9464:9464`.
@@ -136,7 +136,7 @@ Per repository, in `state.json` and `podcd_repository_info`:
 | `last_attempt_revision` | commit the target resolved to on the last reconcile: what podcd tried to deploy (`lastAttempt.revisions`) |
 | `last_success_revision` | commit of the last successful reconcile, applied and healthy: what the host runs (`lastSuccess.revisions`) |
 
-`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then mentions a commit that application does not run.
+`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then points at a commit that application does not run.
 
 - While the remote is unreachable, podcd compares against the commit on disk: check `podcd_repository_offline` too.
 - It reads 0 when the last reconcile failed before the commit was known, e.g. on an authentication error.
