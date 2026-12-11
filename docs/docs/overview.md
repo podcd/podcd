@@ -97,16 +97,29 @@ Retries:
 
 ## Agents per host
 
+Run one agent per user; separating agents by user is strongly encouraged. Rootless podman keeps each user's containers, networks, Quadlet units and systemd user services apart, so agents of different users never see each other.
+
 | Setup | Support |
 |---|---|
 | One agent per host | Supported |
-| Several agents on one host | Possible, but experimental and not encouraged |
+| Several agents on one host, each under its own user | Supported |
+| Several agents under one user | Not officially supported |
 
-All agents of one user label their containers and networks the same way. Labels alone don't establish ownership of an application or a network. But agents that share a `unitDir` or `stateDir` treat each other's applications and networks as their own. To run more than one agent anyway:
+To add an agent to a host, give it its own user:
 
-- Give each its own `unitDir` and `stateDir`. An agent then never prunes or removes anything based on labels alone. It sees another agent's applications and networks as `ownership not verified` or foreign, even with `prune: true`, `remove --all` or `teardown`.
-- Declare each application name in one agent only. If Git mentions a name another agent runs, podcd reports an `adoption conflict`.
-- Keep `prune: false` on every agent but one. No test runs two agents with `prune: true` yet ([#78](https://github.com/podcd/podcd/issues/78)).
+```bash
+curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.sh | sudo bash -s -- \
+  --user podcd-b \
+  --revision main \
+  --repo-url git@github.com:you/gitops-b.git
+```
+
+- Each user needs its own subordinate ID range: check that the ranges in `/etc/subuid` and `/etc/subgid` don't overlap.
+- Host ports are shared: publish each `hostPort` from one agent only.
+- With metrics on, give each agent its own `metricsAddress`.
+- Docker: a rootful daemon serves every user, so run one agent per daemon. For more agents, run a rootless daemon per user and set `DOCKER_HOST` in each agent's `agent.env`.
+
+Several agents under one user share one systemd user manager and one Quadlet folder, so their units can collide, and each sees the other's containers. Labels alone never establish ownership, so an agent with its own `unitDir` and `stateDir` doesn't prune or remove the other's applications, but it reports them as `ownership not verified` on every pass.
 
 ## State
 
