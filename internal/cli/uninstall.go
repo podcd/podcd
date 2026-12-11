@@ -17,9 +17,9 @@ func newUninstallCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "stop the agent's systemd user service and remove its unit file",
-		Long: "The reverse of `podcd install`: stops and disables " + serviceUnitName + ", removes its unit\n" +
-			"file, and reloads systemd. It does not touch the applications the agent manages - see\n" +
-			"`podcd prune` and `podcd teardown` for that.",
+		Long: "The reverse of `podcd install`. Stops and disables " + serviceUnitName + ", removes its unit\n" +
+			"file, and reloads systemd. The applications the agent manages keep running. To remove\n" +
+			"them, use `podcd remove`, `podcd prune` or `podcd teardown`.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dest := output
@@ -31,7 +31,7 @@ func newUninstallCommand() *cobra.Command {
 			}
 			_, statErr := os.Stat(dest)
 			if os.IsNotExist(statErr) {
-				fmt.Fprintln(cmd.OutOrStdout(), dest+" is not there; nothing to uninstall")
+				fmt.Fprintln(cmd.OutOrStdout(), dest+" does not exist; nothing to uninstall")
 				return nil
 			}
 			if statErr != nil {

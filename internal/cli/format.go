@@ -148,7 +148,7 @@ func printOutOfSync(out io.Writer, st reconciler.Status) {
 func printPlan(w io.Writer, res reconciler.Result) {
 	fmt.Fprintf(w, "plan for %s at %s\n", res.Desired.Host, res.Desired.RevisionString())
 	for _, r := range res.Offline {
-		fmt.Fprintf(w, "  warning: repository %q could not be refreshed; using the commit already on disk\n", r)
+		fmt.Fprintf(w, "  warning: podcd could not refresh repository %q and uses the commit already on disk\n", r)
 	}
 	for _, a := range res.Plan.Actions {
 		if a.Type == model.ActionNoOp && a.Kind == model.KindApplication && res.Actual.Apps[a.App].UnitState == model.UnitRestarting {

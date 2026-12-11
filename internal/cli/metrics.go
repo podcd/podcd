@@ -16,7 +16,7 @@ func startMetrics(ctx context.Context, env *environment) {
 	addr := env.cfg.MetricsAddress
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		env.log.Error("metrics are not served", "address", addr, "error", err)
+		env.log.Error("not serving metrics", "address", addr, "error", err)
 		return
 	}
 	env.log.Info("serving metrics", "url", "http://"+ln.Addr().String()+"/metrics")

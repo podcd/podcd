@@ -61,7 +61,7 @@ func newRootCommand() *cobra.Command {
 	f := &configFlags{}
 	root := &cobra.Command{
 		Use:           "podcd",
-		Short:         "Git-driven reconciler for containers on a host",
+		Short:         "keep the containers on a host matching Git",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
@@ -113,16 +113,16 @@ Flags:
 {{.LocalNonPersistentFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
 {{if .HasAvailableSubCommands}}
 Use "{{.CommandPath}} [command] --help" for more information about a command.{{end}}
-Use "podcd options" for a list of global command-line options (applies to all commands).
+Use "podcd options" for the options every command accepts.
 `
 
 func newOptionsCommand(root *cobra.Command) *cobra.Command {
 	return &cobra.Command{
 		Use:   "options",
-		Short: "print the list of flags inherited by all commands",
+		Short: "print the options every command accepts",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintln(cmd.OutOrStdout(), "The following options can be passed to any command:")
+			fmt.Fprintln(cmd.OutOrStdout(), "Every command accepts these options:")
 			fmt.Fprintln(cmd.OutOrStdout())
 			fmt.Fprint(cmd.OutOrStdout(), root.PersistentFlags().FlagUsages())
 		},

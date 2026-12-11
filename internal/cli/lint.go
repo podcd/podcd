@@ -18,13 +18,13 @@ func newLintCommand() *cobra.Command {
 		Use:   "lint [PATH...]",
 		Short: "check repository files without fetching or touching the host",
 		Long: "Loads the given directories and files (default: the current directory) with the agent's\n" +
-			"loader and compiles them for every Host they define, applying the same rules a reconcile\n" +
-			"would: known fields, unique names, references that exist, no host port\n" +
-			"conflicts. Secret references are checked for syntax, not looked up, so this runs anywhere.\n" +
-			"*.tpl files are rendered per host against that host's Environment/Group/Host values;\n" +
-			"--values adds the lowest-precedence layer beneath them, the same way a host's own\n" +
-			"agent.yaml repository.values would.\n" +
-			"Exits non-zero on any finding other than a warning.",
+			"loader and compiles them for every Host they define. lint applies the same rules a reconcile\n" +
+			"does: known fields, unique names, references that exist, and no host port conflicts.\n" +
+			"lint checks the syntax of Secret references but does not look them up, so it runs anywhere.\n" +
+			"lint renders *.tpl files for each host with that host's Environment, Group and Host values.\n" +
+			"--values adds the lowest-precedence layer beneath them, as repository.values in a host's\n" +
+			"agent.yaml does.\n" +
+			"lint exits non-zero on any finding other than a warning.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths := args
