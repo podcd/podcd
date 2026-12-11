@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.s
   --repo-url https://github.com/podcd/podcd.git --repo-path examples --host local
 ```
 
-Without `--user`, the script sets up the invoking user and within a minute:
+Without `--user`, the script sets up the user who ran it. Within a minute:
 
 ```bash
 podcd status                          # last reconcile, and podcd-local running
@@ -39,7 +39,7 @@ curl -s http://127.0.0.1:8080/ | head -3
 journalctl --user -u podcd-agent -f   # see pull, plan, apply
 ```
 
-`podcd plan` shows what would change, you can also do `podcd reconcile` to do a manual reconcile.
+`podcd plan` shows what would change. `podcd reconcile` runs a pass by hand.
 
 Tear down when done:
 
@@ -51,11 +51,11 @@ podcd teardown --purge-state --purge-config -y
 
 ### Set up the GitOps repository
 
-A repository needs at least a `Host` and a `Pod`; there is no prescribed directory structure.
+A repository needs at least a `Host` and a `Pod`. There is no prescribed directory structure.
 
-See the [configuration model](configuration/model.md), [`examples/`](https://github.com/podcd/podcd/tree/main/examples) or [podcd/podcd-gitops](https://github.com/podcd/podcd-gitops). 
+See the [configuration model](configuration/model.md), [`examples/`](https://github.com/podcd/podcd/tree/main/examples) or [podcd/podcd-gitops](https://github.com/podcd/podcd-gitops).
 
-You could use `podcd init` to scaffold a podcd gitops repository as well as `podcd create` to output a single podcd manifest.
+`podcd init` scaffolds a podcd GitOps repository, and `podcd create` prints a single podcd manifest.
 
 ```bash
 podcd lint                          # current directory
@@ -101,11 +101,11 @@ podcd install
 systemctl --user daemon-reload && systemctl --user enable --now podcd-agent.service
 ```
 
-- `podcd config create` writes `~/.config/podcd/agent.yaml` (
-  - Use `--path` to point the config elsewhere and `--env-file` to point the `envFile` elsewhere
-  - Put [secrets](configuration/secrets.md) there, before or after starting the agent.
-- `podcd install` writes `~/.config/systemd/user/podcd-agent.service`
-  - This service runs `podcd run --config <config>`.
+- `podcd config create` writes `~/.config/podcd/agent.yaml`.
+  - `--path` writes the config elsewhere, and `--env-file` points `envFile` elsewhere.
+  - Put [secrets](configuration/secrets.md) in the `envFile`, before or after you start the agent.
+- `podcd install` writes `~/.config/systemd/user/podcd-agent.service`.
+  - The service runs `podcd run --config <config>`.
 
 ### `bootstrap.sh` helper script
 
@@ -118,11 +118,11 @@ curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.s
   --repo-url git@github.com:you/gitops.git
 ```
 
-Installs Podman (apt or dnf), creates the `podcd` service user with a subordinate uid range (add `--allow-user-login` if needed), enables lingering, downloads and verifies the latest release, writes the agent config, and starts the service.
+The script installs Podman (apt or dnf), creates the `podcd` service user with a subordinate uid range (add `--allow-user-login` if needed), enables lingering, downloads and verifies the latest release, writes the agent config, and starts the service.
 
 ### Status
 
-When running as a dedicated service user with no login shell:
+When the agent runs as a dedicated service user with no login shell:
 
 ```bash
 sudo -u podcd bash -lc 'cd && podcd status'
@@ -139,4 +139,4 @@ podman run --rm -v /repo:/repo:ro,Z ghcr.io/podcd/podcd:latest lint /repo
 ```
 
 The image runs as non-root UID 1000 and carries `git`, `podman` and `systemctl`.
-To reconcile from inside a container it needs the host's Podman socket and systemd user bus bind-mounted in.
+To reconcile from inside a container, it needs the host's Podman socket and systemd user bus bind-mounted in.

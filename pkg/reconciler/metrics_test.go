@@ -51,7 +51,7 @@ podcd_last_success_timestamp_seconds 1700000000
 # HELP podcd_consecutive_failures Reconciles failed since the last success.
 # TYPE podcd_consecutive_failures gauge
 podcd_consecutive_failures 2
-# HELP podcd_repository_info Always 1: the revision agent.yaml targets and the commits of the last reconcile and the last successful one.
+# HELP podcd_repository_info Always 1. The labels hold the revision agent.yaml targets and the commits of the last reconcile and of the last successful one.
 # TYPE podcd_repository_info gauge
 podcd_repository_info{repository="infra",target_revision="main",last_attempt_revision="a",last_success_revision="z"} 1
 # HELP podcd_repository_behind 1 if the host does not run the commit the last reconcile tried to deploy, or an application is out of sync.
@@ -65,12 +65,12 @@ podcd_repository_offline{repository="infra"} 0
 # TYPE podcd_application_healthy gauge
 podcd_application_healthy{application="api"} 1
 podcd_application_healthy{application="web"} 0
-# HELP podcd_application_out_of_sync 1 while the application does not run Git's version, for that reason: rolled_back (its update failed, the previous version runs again).
+# HELP podcd_application_out_of_sync 1 while the application does not run Git's version, for the given reason. rolled_back means its update failed and the previous version runs again.
 # TYPE podcd_application_out_of_sync gauge
 podcd_application_out_of_sync{application="api",reason="rolled_back"} 1
 podcd_application_out_of_sync{application="fresh",reason="rolled_back"} 0
 podcd_application_out_of_sync{application="web",reason="rolled_back"} 1
-# HELP podcd_application_degraded 1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.
+# HELP podcd_application_degraded 1 if the out-of-sync version used up retryLimit. podcd then tries it again only every degradedRetryInterval.
 # TYPE podcd_application_degraded gauge
 podcd_application_degraded{application="api"} 0
 podcd_application_degraded{application="fresh"} 0

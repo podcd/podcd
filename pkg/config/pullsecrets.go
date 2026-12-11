@@ -90,7 +90,7 @@ func PullLogins(sec corev1.Secret, hosts []string) ([]model.RegistryLogin, error
 		return nil, fmt.Errorf("needs a %s key, or username and password keys", DockerConfigJSONKey)
 	}
 	if len(hosts) != 1 || hosts[0] == "" {
-		return nil, fmt.Errorf("username and password name no registry, and the images do not come from exactly one fully qualified registry (%s); use a %s key",
+		return nil, fmt.Errorf("the username and password keys don't say which registry they are for, and the images don't come from exactly one fully qualified registry (%s). Use a %s key instead",
 			strings.Join(hosts, ", "), DockerConfigJSONKey)
 	}
 	if err := CheckRegistryServer(hosts[0]); err != nil {

@@ -50,7 +50,7 @@ func (r *Runtime) inspectNetworks(ctx context.Context, state *model.ActualState)
 			name = m.Network
 		}
 		if prev, ok := state.Networks[name]; ok {
-			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			prev.Conflict = fmt.Sprintf("two unit files: %s and %s. Remove one", prev.UnitFile, path)
 			state.Networks[name] = prev
 			continue
 		}
@@ -193,7 +193,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 				err = fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
 				return
 			}
-			err = fmt.Errorf("%w; the previous network is back", err)
+			err = fmt.Errorf("%w. podcd restored the previous network", err)
 		}()
 	}
 	if err := r.daemonReload(ctx); err != nil {
@@ -217,7 +217,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 // if it was never removed. It is back only when podman lists it.
 func (r *Runtime) restoreNetwork(ctx context.Context, name string, unit renderer.NetworkUnit, old []byte) error {
 	if err := atomicfile.Write(unit.Path, old, 0o644); err != nil {
-		return fmt.Errorf("putting the old unit back: %w", err)
+		return fmt.Errorf("restoring the old unit: %w", err)
 	}
 	if err := r.daemonReload(ctx); err != nil {
 		return err

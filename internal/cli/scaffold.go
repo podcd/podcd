@@ -19,9 +19,9 @@ func newInitCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init [directory]",
 		Short: "scaffold a minimal repository",
-		Long: "Writes apps.yaml, hosts.yaml and a README into the directory (default: current working dir).\n" +
-			"The Host is named after this machine unless --host is given, so `podcd validate` against\n" +
-			"the result works as soon as the repository is pushed.",
+		Long: "Writes apps.yaml, hosts.yaml and a README into the directory (default: the current directory).\n" +
+			"init names the Host after this machine's host identity unless you pass --host, so\n" +
+			"`podcd validate` works on this machine as soon as you push the repository.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
@@ -44,12 +44,12 @@ func newInitCommand() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), filepath.Join(abs, f))
 			}
 			if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "\n%s is not a git repository yet: git init && git add . && git commit -m 'podcd init'\n", abs)
+				fmt.Fprintf(cmd.ErrOrStderr(), "\n%s is not a git repository yet; create one with: git init && git add . && git commit -m 'podcd init'\n", abs)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&host, "host", "", "name of the Host document (default: this machine's hostname)")
+	cmd.Flags().StringVar(&host, "host", "", "name of the Host document (default: $PODCD_HOST, else this machine's hostname)")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite existing files")
 	return cmd
 }
@@ -58,8 +58,8 @@ func newCreateCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create KIND NAME [flags]",
 		Short: "print a validated document for the repository",
-		Long: "Builds one document from flags, per kind. It is checked with the same loader the agent\n" +
-			"uses and printed; put it where you want it (`>> apps.yaml`) and run `podcd lint`.",
+		Long: "Builds one document of the given kind from flags. create checks it with the same loader the\n" +
+			"agent uses and prints it. Append it where you want it (`>> apps.yaml`) and run `podcd lint`.",
 		Example: "  podcd create pod api --image ghcr.io/you/api:1.2.3 --port 8081:8080 >> apps.yaml",
 		// A kind that is no subcommand lands here as an argument.
 		Args: func(_ *cobra.Command, args []string) error {
@@ -102,7 +102,7 @@ func newCreatePod() *cobra.Command {
 	var o scaffold.PodOptions
 	cmd := &cobra.Command{
 		Use:   "pod NAME --image IMAGE [--port HOST:CONTAINER]... [--env KEY=VALUE]...",
-		Short: "a core/v1 Pod with one container, played by podman",
+		Short: "a core/v1 Pod with one container, which podman or docker runs",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.Name = args[0]
@@ -125,10 +125,10 @@ func newCreateNetwork() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "network NAME [--subnet CIDR] [--gateway IP] [--internal] [--dns IP]... [--opt KEY=VALUE]...",
 		Aliases: []string{"net"},
-		Short:   "a Network: a podman network the pods that name it join",
-		Long: "A Network is created on a host when a Pod there names it in its io.podcd.networks\n" +
-			"annotation, and removed when none does. Every flag is optional: with none, podman picks\n" +
-			"the subnet the way it does for `podman network create NAME`.",
+		Short:   "a Network: a container network that the pods listing it join",
+		Long: "podcd creates a Network on a host when a Pod there lists it in its io.podcd.networks\n" +
+			"annotation, and removes it when no Pod lists it any more. Every flag is optional. Without\n" +
+			"flags, the runtime picks the subnet as it does for `podman network create NAME`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.Name = args[0]

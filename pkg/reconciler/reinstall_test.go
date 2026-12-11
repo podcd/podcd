@@ -78,7 +78,7 @@ func TestAReinstallKeepsOwnership(t *testing.T) {
 		if a := res.Actual.Apps["api"]; !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate) || len(a.PreviousUnit) == 0 {
 			t.Fatalf("want api recovering, its marker read, got %+v", a)
 		}
-		if a := action(plan, "api"); a.Type != model.ActionUpdate || a.Reason != "an update was cut short; the previous version goes back first" {
+		if a := action(plan, "api"); a.Type != model.ActionUpdate || a.Reason != "an update was cut short; podcd restores the previous version first" {
 			t.Fatalf("want the recovery planned, got %+v", a)
 		}
 		r.pass("reconcile")

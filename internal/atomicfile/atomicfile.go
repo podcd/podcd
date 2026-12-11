@@ -50,7 +50,7 @@ func Stage(path string, data []byte, mode os.FileMode) (*Staged, error) {
 	if err == nil {
 		var back []byte
 		if back, err = os.ReadFile(s.tmp); err == nil && !bytes.Equal(back, data) {
-			err = fmt.Errorf("%s reads back different from what was written", s.tmp)
+			err = fmt.Errorf("%s reads back different from what podcd wrote", s.tmp)
 		}
 	}
 	if err != nil {

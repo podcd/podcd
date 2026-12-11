@@ -251,7 +251,7 @@ func Init(dir, host string, force bool) ([]string, error) {
 		}
 		if len(clash) > 0 {
 			sort.Strings(clash)
-			return nil, fmt.Errorf("%s already has %s; use --force to overwrite", dir, strings.Join(clash, ", "))
+			return nil, fmt.Errorf("%s already has %s. Use --force to overwrite them", dir, strings.Join(clash, ", "))
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {

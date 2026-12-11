@@ -412,8 +412,8 @@ func TestReconcileAppliesIndependentAppsWhenSecretProvisioningFails(t *testing.T
 // a conflicting application Git no longer declares is touched.
 func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b; remove one"}
-	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b. Remove one"}
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d. Remove one"}
 	e, _ := newTestEngine(t, rt, twoApps)
 
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
@@ -429,7 +429,7 @@ func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
 // An application refused already (its secret) that also has conflicting unit files keeps both reasons.
 func TestAConflictKeepsAnEarlierRefusal(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b. Remove one"}
 	e, _ := newTestEngine(t, rt, appWithUnavailableExternalSecret)
 
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
@@ -595,7 +595,7 @@ func TestARefusedApplicationIsNoAttempt(t *testing.T) {
 	e.cfg.RetryLimit = 0
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
 	cur := rt.apps["api"]
-	cur.Conflict = "two unit files: a and b; remove one"
+	cur.Conflict = "two unit files: a and b. Remove one"
 	rt.apps["api"] = cur
 	for _, opts := range []Options{{}, {Manual: true}} {
 		_, err := e.Reconcile(context.Background(), opts)
@@ -688,7 +688,7 @@ func TestARestartOfADroppedApplicationBlocksNoOther(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		fail bool
-	}{{errors.New("putting back the version an interrupted update of old replaced: injected"), true}, {fmt.Errorf("moved aside: %w", runtime.ErrWarning), false}} {
+	}{{errors.New("restoring the version that an interrupted update of old replaced: injected"), true}, {fmt.Errorf("moved aside: %w", runtime.ErrWarning), false}} {
 		rt := newFakeRuntime()
 		rt.restartErr = c.err
 		e, _ := newTestEngine(t, rt, oneApp)
@@ -792,14 +792,14 @@ func TestTheSwitchToDegradedIsWarnedOnce(t *testing.T) {
 	warned := func(pass string, want int) {
 		t.Helper()
 		_, _ = e.Reconcile(context.Background(), Options{})
-		if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != want {
+		if got := strings.Count(logs.String(), "level=WARN msg=\"application api is degraded"); got != want {
 			t.Errorf("%s: %d degraded WARNs, want %d\n%s", pass, got, want, logs.String())
 		}
 	}
 	warned("first rollback", 0)
 	warned("second rollback", 1)
 	warned("skipped", 1)
-	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api degraded") {
+	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api is degraded") {
 		t.Errorf("a skip after the WARN is not at DEBUG:\n%s", logs.String())
 	}
 
@@ -835,7 +835,7 @@ func TestPlanShowsADegradedApplication(t *testing.T) {
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
 	st, _ := e.store.Load()
 	at, _ := time.Parse(time.RFC3339, st.Applications["api"].OutOfSync.At)
-	next := "next try " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
+	next := "tries it again at " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
 	for _, want := range []model.ActionType{model.ActionNoOp, model.ActionRestart} {
 		res, err := e.Plan(context.Background())
 		if err != nil {
@@ -881,7 +881,7 @@ func TestReconcileRefusesToRunTwiceAtOnce(t *testing.T) {
 	defer lock.Release()
 
 	if _, err := e.Reconcile(context.Background(), Options{}); err == nil ||
-		!strings.Contains(err.Error(), "another reconcile") {
+		!strings.Contains(err.Error(), "another pass or podcd command") {
 		t.Fatalf("a second reconcile must refuse to start, got: %v", err)
 	}
 }
@@ -1095,7 +1095,7 @@ func TestASecondDegradationIsWarnedAgain(t *testing.T) {
 	writeRepo(t, repo, oneApp)
 	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded again
-	if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != 2 {
+	if got := strings.Count(logs.String(), "level=WARN msg=\"application api is degraded"); got != 2 {
 		t.Fatalf("%d degraded WARNs, want 2\n%s", got, logs.String())
 	}
 }
@@ -1128,7 +1128,7 @@ func TestPlanWarnsWhenStateCannotBeRead(t *testing.T) {
 	if _, err := e.Plan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"local state could not be read\"") {
+	if !strings.Contains(logs.String(), "level=WARN msg=\"could not read local state\"") {
 		t.Fatalf("no WARN:\n%s", logs.String())
 	}
 }

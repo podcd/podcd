@@ -14,7 +14,7 @@ func TestLockIsExclusiveAndReleasable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Acquire(path); err == nil || !strings.Contains(err.Error(), "another reconcile") {
+	if _, err := Acquire(path); err == nil || !strings.Contains(err.Error(), "another pass or podcd command") {
 		t.Fatalf("a second holder must be refused with a clear message, got %v", err)
 	}
 	if err := first.Release(); err != nil {

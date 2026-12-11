@@ -272,7 +272,7 @@ func (h hostDocuments) podToApplication(ctx context.Context, name string, pod co
 	for _, s := range secretDocs {
 		// podman refuses longer secret names; see scopeSecrets.
 		if n := len(name) + 1 + len(s.Name); n > validation.DNS1123SubdomainMaxLength {
-			p.add("Secret %q: played as %s.%s, %d characters, over the %d podman takes; shorten the Secret's name", s.Name, name, s.Name, n, validation.DNS1123SubdomainMaxLength)
+			p.add("Secret %q: podcd plays it as %s.%s, which has %d characters, more than the %d that podman accepts. Shorten the Secret's name", s.Name, name, s.Name, n, validation.DNS1123SubdomainMaxLength)
 		}
 	}
 
@@ -566,9 +566,9 @@ func hostPaths(pod corev1.Pod, p *problems) []model.HostPath {
 			p.add("annotation %s: mounting another container's volumes is not supported", key)
 		case strings.HasPrefix(key, "io.podman.annotations.cid-file"):
 			// podman removes the file this names along with the container.
-			p.add("annotation %s: naming a container ID file on the host is not supported", key)
+			p.add("annotation %s: setting a container ID file on the host is not supported", key)
 		case runtimeAnnotation(key) && !passedAnnotation(key):
-			p.add("annotation %s is read by the container runtime and is not passed on; podcd passes on %s", key, strings.Join(passedAnnotations, ", "))
+			p.add("annotation %s is read by the container runtime, and podcd does not pass it on. podcd passes on only %s", key, strings.Join(passedAnnotations, ", "))
 		}
 	}
 	var paths []model.HostPath

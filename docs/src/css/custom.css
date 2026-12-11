@@ -358,6 +358,12 @@ h3 code {
   overflow-wrap: anywhere;
 }
 
+/* agent.yaml keys are copied whole: keep each on one line */
+.config-reference td:first-child code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 /* --- admonitions --- */
 
 .theme-admonition.alert {

@@ -65,7 +65,7 @@ func TestMetricsOnATakenPortAreLogged(t *testing.T) {
 	env.cfg.MetricsAddress = taken.Addr().String()
 
 	startMetrics(context.Background(), env)
-	if !strings.Contains(logs.String(), "metrics are not served") {
+	if !strings.Contains(logs.String(), "not serving metrics") {
 		t.Errorf("logs:\n%s", logs.String())
 	}
 }

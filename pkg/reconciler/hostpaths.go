@@ -189,10 +189,10 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 			errs = append(errs, errors.New("hostIPC shares the host's shared memory and message queues with the pod. To allow it for every pod on this host, set podPolicy.allowHostIPC in agent.yaml"))
 		}
 		if extra := extraCapabilities(app.Capabilities, policy); len(extra) > 0 {
-			errs = append(errs, fmt.Errorf("the pod adds capabilities %s, beyond the Kubernetes baseline set; with docker, SYS_ADMIN, SYS_MODULE or ALL are root on the host. To allow them for every pod on this host, list them in podPolicy.allowCapabilities in agent.yaml", strings.Join(extra, ", ")))
+			errs = append(errs, fmt.Errorf("the pod adds capabilities %s beyond the Kubernetes baseline set. With docker, SYS_ADMIN, SYS_MODULE or ALL give the pod root on the host. To allow them for every pod on this host, list them in podPolicy.allowCapabilities in agent.yaml", strings.Join(extra, ", ")))
 		}
 		if homeErr != nil && len(app.HostPaths) > 0 {
-			errs = append(errs, fmt.Errorf("host paths cannot be checked: the agent's home folder is unknown: %w", homeErr))
+			errs = append(errs, fmt.Errorf("podcd cannot check host paths because it cannot find the agent's home folder: %w", homeErr))
 		}
 		for _, hp := range app.HostPaths {
 			if homeErr != nil {
@@ -200,7 +200,7 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 			}
 			real, links, planted := resolvePath(hp.Path, podsRunAsRoot)
 			if planted != "" {
-				errs = append(errs, fmt.Errorf("host path %s passes through the symlink %s, which a pod could have made and can change; name the real path, %s", hp.Path, planted, real))
+				errs = append(errs, fmt.Errorf("host path %s passes through the symlink %s, which a pod could have made and can change; use the real path %s instead", hp.Path, planted, real))
 				continue
 			}
 			// The path itself, and every link on the way to it, must lie outside what pods can rewrite.
@@ -212,7 +212,7 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 				continue
 			}
 			if i := slices.IndexFunc(protected, func(p string) bool { return within(real, p) || within(p, real) }); i >= 0 {
-				errs = append(errs, fmt.Errorf("host path %s reaches %s, which belongs to the agent or the container runtime; a pod with it can take the agent's access. To allow it for every pod on this host, add exactly %s to podPolicy.allowAgentPaths in agent.yaml", hp.Path, protected[i], filepath.Clean(hp.Path)))
+				errs = append(errs, fmt.Errorf("host path %s reaches %s, which belongs to the agent or the container runtime. A pod that mounts it can take over the agent's access. To allow it for every pod on this host, add exactly %s to podPolicy.allowAgentPaths in agent.yaml", hp.Path, protected[i], filepath.Clean(hp.Path)))
 				continue
 			}
 			if !slices.ContainsFunc(folders, func(dir string) bool { return within(dir, real) }) {

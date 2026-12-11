@@ -251,13 +251,13 @@ func TestAFailedApplyLeavesThePreviousVersion(t *testing.T) {
 		for _, running := range []bool{true, false} {
 			t.Run(strings.ReplaceAll(step.name, " ", "_"), func(t *testing.T) {
 				old, m, err := applyFailing(t, running, step.fail)
-				if err == nil || !strings.Contains(err.Error(), step.want) || strings.Contains(err.Error(), "putting the previous version back") {
+				if err == nil || !strings.Contains(err.Error(), step.want) || strings.Contains(err.Error(), "restoring the previous version") {
 					t.Errorf("running %v: want only %q, got %v", running, step.want, err)
 				}
 				requirePrevious(t, old, m, running)
 				restored := "\nthe previous version runs again"
 				if !running {
-					restored = "\nthe previous version is back, stopped as it was"
+					restored = "\npodcd restored the previous version, which stays stopped as it was"
 				}
 				early := strings.HasPrefix(step.name, "staging") || strings.HasPrefix(step.name, "pulling") // before the stop
 				if early == strings.HasSuffix(err.Error(), restored) {
@@ -326,7 +326,7 @@ func TestTheNextApplyUndoesAKilledOne(t *testing.T) {
 				err = r.Apply(context.Background(), next)
 				restored := "\nthe previous version runs again"
 				if !running {
-					restored = "\nthe previous version is back, stopped as it was"
+					restored = "\npodcd restored the previous version, which stays stopped as it was"
 				}
 				if err == nil || !strings.HasSuffix(err.Error(), restored) {
 					t.Errorf("running %v: want the failed start and %q, got %v", running, restored, err)
@@ -380,7 +380,7 @@ func TestARestartMovesABadMarkerAside(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := r.Restart(context.Background(), "api")
-		if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+		if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "podcd moved it to "+r.markerPath("api")+".bad") {
 			t.Errorf("unit %v: want the bad marker reported as a warning, got %v", withUnit, err)
 		}
 		if got := f.has("systemctl", "restart podcd-api.service"); got != withUnit {
@@ -459,7 +459,7 @@ func TestTheMarkerStaysUntilAVersionRuns(t *testing.T) {
 	r, _, next = killedApply(t, true, m)
 	m.fail = map[string][]int{"start-fails": {1, 2, 3}}
 	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.HasPrefix(err.Error(), "putting back the version an interrupted update of api replaced: ") || !marker(r) {
+	if err == nil || !strings.HasPrefix(err.Error(), "restoring the version that an interrupted update of api replaced: ") || !marker(r) {
 		t.Errorf("want the failed recovery reported and the marker kept, got %v, marker %v", err, marker(r))
 	}
 	if kept, _ := readMarker(r.markerPath("api")); kept == nil || !kept.WasRunning {
@@ -486,7 +486,7 @@ func TestABadMarkerIsMovedAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := r.Apply(context.Background(), next)
-	if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "moved to "+r.markerPath("api")+".bad") {
+	if !errors.Is(err, runtime.ErrWarning) || !strings.Contains(err.Error(), "podcd moved it to "+r.markerPath("api")+".bad") {
 		t.Errorf("want the bad marker reported as a warning, got %v", err)
 	}
 	if got, _ := os.ReadFile(r.markerPath("api") + ".bad"); string(got) != "{}" {
@@ -545,15 +545,15 @@ func TestAnOrphanMarkerIsListedAndRemoved(t *testing.T) {
 			t.Fatalf("%s: a marker set aside or unreadable establishes no ownership: %+v", app, a)
 		}
 	}
-	if want := "ownership not verified: no podcd unit file of this configuration names it, only update marker " + r.markerPath("corrupt") + ": "; !strings.HasPrefix(state.Apps["corrupt"].WhyNotVerified(), want) ||
-		!strings.HasSuffix(state.Apps["corrupt"].WhyNotVerified(), " (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: fix what stops the read, or keep what is still needed and delete it)") {
+	if want := "ownership not verified: no podcd unit file of this configuration mentions it, only update marker " + r.markerPath("corrupt") + ": "; !strings.HasPrefix(state.Apps["corrupt"].WhyNotVerified(), want) ||
+		!strings.HasSuffix(state.Apps["corrupt"].WhyNotVerified(), " (podcd restores nothing from it. It may hold the only copy of the previous manifest and its secrets. Fix what stops podcd from reading it, or keep what you still need and delete it)") {
 		t.Fatalf("want %q, got %q", want, state.Apps["corrupt"].WhyNotVerified())
 	}
 	if _, err := os.Stat(r.markerPath("corrupt")); err != nil {
 		t.Fatalf("an inspect only reads: the marker that cannot be read stays where it is: %v", err)
 	}
 	// The message names the file, says podcd recovers nothing from it, and that deleting it loses what it holds.
-	if want := "ownership not verified: no podcd unit file of this configuration names it, only set-aside update marker " + r.markerPath("bad") + ".bad (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: keep what is still needed, then delete it)"; state.Apps["bad"].WhyNotVerified() != want {
+	if want := "ownership not verified: no podcd unit file of this configuration mentions it, only update marker " + r.markerPath("bad") + ".bad, which podcd moved aside (podcd restores nothing from it. It may hold the only copy of the previous manifest and its secrets. Keep what you still need, then delete it)"; state.Apps["bad"].WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, state.Apps["bad"].WhyNotVerified())
 	}
 	if err := r.Remove(context.Background(), "gone"); err != nil {
@@ -589,7 +589,7 @@ func TestTwoFailedReloadsStillStartThePreviousVersion(t *testing.T) {
 // When the old files cannot be put back, nothing is started: the pair on disk would be neither version.
 func TestAFailedRestoreStartsNothing(t *testing.T) {
 	_, m, err := applyFailing(t, true, map[string][]int{"start-fails": {1}, "commit": {3}})
-	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: unit:") || errors.Is(err, runtime.ErrRolledBack) {
+	if err == nil || !strings.Contains(err.Error(), "restoring the previous version: unit:") || errors.Is(err, runtime.ErrRolledBack) {
 		t.Errorf("want the restore failure reported, not a rollback, got %v", err)
 	}
 	if m.active || m.calls["start"] != 1 {
@@ -603,7 +603,7 @@ func TestAPreviousVersionThatDoesNotComeBackIsReported(t *testing.T) {
 		"it exits at start": {"start-fails": {1}, "dies": {1}},
 	} {
 		_, m, err := applyFailing(t, true, fail)
-		if err == nil || !strings.Contains(err.Error(), "putting the previous version back") {
+		if err == nil || !strings.Contains(err.Error(), "restoring the previous version") {
 			t.Errorf("%s: want the old version's failure reported, got %v", name, err)
 		}
 		if m.active {
@@ -616,7 +616,7 @@ func TestAPreviousVersionThatDoesNotComeBackIsReported(t *testing.T) {
 func TestAPreviousVersionThatDiesRightAfterItsStartIsReported(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-fails": {1}, "dies-late": {1}}, calls: map[string]int{}, settle: 300 * time.Millisecond}
 	_, m, err := applyFailingWith(t, true, m)
-	if err == nil || !strings.Contains(err.Error(), "putting the previous version back: podcd-api.service is inactive after its start") {
+	if err == nil || !strings.Contains(err.Error(), "restoring the previous version: podcd-api.service is inactive after its start") {
 		t.Errorf("want the old version's exit reported, got %v", err)
 	}
 	if m.active {
@@ -658,7 +658,7 @@ func TestARollbackDoesNotJoinThePendingStart(t *testing.T) {
 			t.Run(outcome, func(t *testing.T) {
 				m := &systemdModel{fail: map[string][]int{"start-cut": {1}}, calls: map[string]int{}, pendingOutcome: outcome}
 				old, m, err := applyFailingWith(t, running, m)
-				if err == nil || strings.Contains(err.Error(), "putting the previous version back") {
+				if err == nil || strings.Contains(err.Error(), "restoring the previous version") {
 					t.Errorf("running %v: want only the cut start reported, got %v", running, err)
 				}
 				requirePrevious(t, old, m, running)
@@ -674,7 +674,7 @@ func TestARollbackDoesNotJoinThePendingStart(t *testing.T) {
 func TestARollbackRestartReplacesThePendingStart(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
 	old, m, err := applyFailingWith(t, true, m)
-	if err == nil || strings.Contains(err.Error(), "putting the previous version back") ||
+	if err == nil || strings.Contains(err.Error(), "restoring the previous version") ||
 		!strings.HasSuffix(err.Error(), "\nthe previous version runs again (stopping the new version: Failed to stop podcd-api.service: Access denied; See system logs for details.)") {
 		t.Errorf("want the old version reported running, with the refused stop as a one-line note, got %v", err)
 	}
@@ -733,7 +733,7 @@ func TestAManifestWithoutAUnitIsNotStarted(t *testing.T) {
 	next := app("api")
 	next.UserNS = "keep-id"
 	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+	if err == nil || !strings.HasSuffix(err.Error(), "\nrestoring the previous version: no runnable version on disk, so api is down") ||
 		errors.Is(err, runtime.ErrRolledBack) {
 		t.Errorf("want the failed start and api down, no rollback, got %v", err)
 	}
@@ -763,7 +763,7 @@ func TestAnEmptyManifestIsNoRollback(t *testing.T) {
 		next := app("api")
 		next.UserNS = "keep-id"
 		err := r.Apply(context.Background(), next)
-		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; api is down") ||
+		if err == nil || !strings.HasSuffix(err.Error(), "\nrestoring the previous version: no runnable version on disk, so api is down") ||
 			errors.Is(err, runtime.ErrRolledBack) {
 			t.Errorf("active %v: want the failed start and api down, no rollback, got %v", active, err)
 		}
@@ -786,7 +786,7 @@ func TestAnEmptyManifestIsNoRollback(t *testing.T) {
 func TestARefusedStopWithNothingToRunIsReported(t *testing.T) {
 	m := &systemdModel{fail: map[string][]int{"start-cut": {1}, "stop-refused": {2}}, calls: map[string]int{}, pendingOutcome: "starts"}
 	_, _, err := applyFailingWith(t, false, m)
-	if err == nil || !strings.Contains(err.Error(), "\nputting the previous version back: stopping the new version: ") {
+	if err == nil || !strings.Contains(err.Error(), "\nrestoring the previous version: stopping the new version: ") {
 		t.Errorf("want the refused stop reported as a restore failure, got %v", err)
 	}
 }
@@ -825,7 +825,7 @@ func TestARetiredUnitIsReportedStopped(t *testing.T) {
 	for step, fail := range map[string]map[string][]int{"the start": {"start-fails": {1}}, "the manifest": {"commit": {1}}} {
 		m := &systemdModel{fail: fail, calls: map[string]int{}}
 		old, err := applyOverLegacy(t, false, m)
-		if err == nil || !strings.HasSuffix(err.Error(), "\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds") {
+		if err == nil || !strings.HasSuffix(err.Error(), "\npodcd removed the previous version's unit, which had an older file name. The application stays stopped until an apply succeeds") {
 			t.Errorf("%s failing: want the retired unit reported, got %v", step, err)
 		}
 		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
@@ -840,7 +840,7 @@ func TestARefusedRetireIsNotReportedStopped(t *testing.T) {
 	for refused, extra := range map[int][]string{2: nil, 3: {"podcd-zz-api.kube"}} {
 		m := &systemdModel{fail: map[string][]int{"stop-refused": {refused}}, calls: map[string]int{}}
 		old, err := applyOverLegacy(t, false, m, extra...)
-		if err == nil || !strings.HasSuffix(err.Error(), "\na unit of the previous version under an older name could not be stopped and removed: it may still run") {
+		if err == nil || !strings.HasSuffix(err.Error(), "\npodcd could not stop and remove the previous version's unit, which has an older file name. It may still run") {
 			t.Errorf("stop %d refused: want the refused retire reported, got %v", refused, err)
 		}
 		if got, _ := os.ReadFile(old.ManifestPath); !bytes.Equal(got, old.Manifest) {
@@ -872,7 +872,7 @@ func TestARunningServiceWithoutItsFileIsNotReportedStopped(t *testing.T) {
 	next := app("api")
 	next.UserNS = "keep-id"
 	err := r.Apply(context.Background(), next)
-	if err == nil || !strings.Contains(err.Error(), "\nputting the previous version back: ") {
+	if err == nil || !strings.Contains(err.Error(), "\nrestoring the previous version: ") {
 		t.Errorf("want the old version reported not back, got %v", err)
 	}
 }

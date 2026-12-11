@@ -23,10 +23,10 @@ func newInstallCommand(f *configFlags) *cobra.Command {
 		Use:   "install",
 		Short: "write the systemd user service file that runs the agent",
 		Long: "Writes the systemd user unit that runs the agent, from deploy/podcd-agent.service.\n" +
-			"The unit is built from the agent config, so that must exist first (podcd config create):\n" +
-			"the service runs `podcd run --config <that file>` and loads the agent.env the config's\n" +
-			"envFile names. --config picks a config written somewhere other than the default.\n" +
-			"Enable it with: systemctl --user enable --now podcd-agent.service",
+			"install builds the unit from the agent config, so create that first with podcd config create.\n" +
+			"The service runs `podcd run --config <that file>` and loads the env file the config's\n" +
+			"envFile points at. Pass --config if the config is not in a default place.\n" +
+			"Enable the service with: systemctl --user enable --now podcd-agent.service",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dest := output
@@ -38,7 +38,7 @@ func newInstallCommand(f *configFlags) *cobra.Command {
 			}
 			configPath, err := existingConfig(f)
 			if err != nil {
-				return fmt.Errorf("%w; the service is built from the agent config, so create one first with podcd config create (then pass --config if it is not in a default place)", err)
+				return fmt.Errorf("%w; install builds the service from the agent config, so create one first with podcd config create, then pass --config if it is not in a default place", err)
 			}
 			cfg, err := config.LoadAgentConfig(configPath)
 			if err != nil {
@@ -86,7 +86,7 @@ func renderAgentService(configPath, envFile string) ([]byte, error) {
 		return nil, fmt.Errorf("resolving %s: %w", configPath, err)
 	}
 	if envFile == "" {
-		return nil, fmt.Errorf("%s names no envFile", abs)
+		return nil, fmt.Errorf("%s sets no envFile", abs)
 	}
 	if strings.ContainsAny(abs+envFile, "\n\r") {
 		return nil, fmt.Errorf("%s: the config path or envFile contains a newline, which a systemd unit cannot represent", abs)
@@ -115,7 +115,7 @@ func confirm(cmd *cobra.Command, question string) bool {
 func newConfigCommand(f *configFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "view or create the agent config file",
+		Short: "view, create or edit the agent config file",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.AddCommand(newConfigPathCommand(f), newConfigViewCommand(f), newConfigCreateCommand(f), newConfigSetCommand(f))
@@ -228,8 +228,8 @@ func newConfigSetCommand(f *configFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set <field> <value> | set <field>=<value> [<field>=<value>...]",
 		Short: "change fields of the agent config file in place",
-		Long: "Edits the file where it is: an existing key has its value replaced on its line, a new\n" +
-			"key is appended to its section, and nothing else - comments included - is touched.\n" +
+		Long: "Edits the file in place. set replaces the value of an existing key on its own line and\n" +
+			"appends a new key to its section. It leaves everything else alone, comments included.\n" +
 			"Fields are yaml paths: host, interval, jitter, prune, logFormat, stateDir, unitDir,\n" +
 			"secretsDir, envFile, repository.url, repository.auth.token, ...\n" +
 			"Shorthands for the repository: repo-url, repo-name, repo-path, revision.",

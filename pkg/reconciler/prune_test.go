@@ -221,7 +221,7 @@ func TestRemoveHoldsTheReconcileLock(t *testing.T) {
 	defer lock.Release()
 
 	if _, err := e.Remove(context.Background(), []string{"api"}, false); err == nil ||
-		!strings.Contains(err.Error(), "another reconcile") {
+		!strings.Contains(err.Error(), "another pass or podcd command") {
 		t.Fatalf("remove must not run alongside a reconcile, got: %v", err)
 	}
 }
@@ -337,8 +337,8 @@ func TestPruneFailsWhenGitIsUnreachable(t *testing.T) {
 // runtime would remove one file and leave the other. Nothing reaches the runtime's Remove.
 func TestRemovePathsRefuseConflictingUnitFiles(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: a and b; remove one"}
-	rt.networks["oldnet"] = model.ActualNetwork{Name: "oldnet", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: a and b. Remove one"}
+	rt.networks["oldnet"] = model.ActualNetwork{Name: "oldnet", Managed: true, Conflict: "two unit files: c and d. Remove one"}
 	e, _ := newTestEngine(t, rt, twoApps)
 
 	for name, run := range map[string]func() (RemoveResult, error){

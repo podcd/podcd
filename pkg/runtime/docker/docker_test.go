@@ -138,7 +138,7 @@ func TestInspectReadsRecordsAndContainersTogether(t *testing.T) {
 	if job.Managed || !job.Unverified() || job.UnitState != model.UnitInactive || job.SubState != "exited" {
 		t.Fatalf("job has containers but no record: labels establish no ownership: %+v", job)
 	}
-	if want := "ownership not verified: no podcd unit file of this configuration names it, only containers job-run of project podcd-job (they may belong to another podcd configuration: identify the one that owns them before removing anything)"; job.WhyNotVerified() != want {
+	if want := "ownership not verified: no podcd unit file of this configuration mentions it, only containers job-run of project podcd-job (they may belong to another podcd configuration. Find the one that owns them before you remove anything)"; job.WhyNotVerified() != want {
 		t.Fatalf("want %q, got %q", want, job.WhyNotVerified())
 	}
 	if n, ok := st.Networks["backend"]; ok {
@@ -225,11 +225,11 @@ func TestApplyFailurePutsThePreviousVersionBack(t *testing.T) {
 		wantText string
 	}{
 		{"old version comes back", false, psWebRunning, "\nthe previous version runs again"},
-		{"old version fails too", true, psWebRunning, "\nputting the previous version back: starting podcd-web: old broken"},
+		{"old version fails too", true, psWebRunning, "\nrestoring the previous version: starting podcd-web: old broken"},
 		{"old version exits after its start", false, strings.Replace(psWebRunning, `"State":"running"`, `"State":"exited"`, 1),
-			"\nputting the previous version back: web-nginx is exited after its start"},
-		{"old version has no container", false, "", "\nputting the previous version back: no container runs after its start"},
-		{"containers cannot be listed", false, "fail", "\nputting the previous version back: listing containers: daemon gone"},
+			"\nrestoring the previous version: web-nginx is exited after its start"},
+		{"old version has no container", false, "", "\nrestoring the previous version: no container runs after its start"},
+		{"containers cannot be listed", false, "fail", "\nrestoring the previous version: listing containers: daemon gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newRuntime(t, nil)
@@ -302,7 +302,7 @@ func TestApplyWithoutAnOldRecordPutsNothingBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = r.Apply(context.Background(), next)
-		if err == nil || !strings.HasSuffix(err.Error(), "\nputting the previous version back: no runnable version on disk; web is down") ||
+		if err == nil || !strings.HasSuffix(err.Error(), "\nrestoring the previous version: no runnable version on disk, so web is down") ||
 			errors.Is(err, runtime.ErrRolledBack) {
 			t.Fatalf("%s: want the new version's error and web down, no rollback, got %v", broken, err)
 		}
@@ -511,8 +511,8 @@ func TestHealthVerdicts(t *testing.T) {
 		message    string
 	}{
 		{"nothing", nil, nil, model.HealthUnhealthy, "no containers"},
-		{"running", []containerInfo{c("web-nginx", "running", 0, "")}, nil, model.HealthHealthy, "all workload containers running"},
-		{"init done", []containerInfo{c("web-seed", "exited", 0, ""), c("web-nginx", "running", 0, "")}, []string{"seed"}, model.HealthHealthy, "all workload"},
+		{"running", []containerInfo{c("web-nginx", "running", 0, "")}, nil, model.HealthHealthy, "all application containers running"},
+		{"init done", []containerInfo{c("web-seed", "exited", 0, ""), c("web-nginx", "running", 0, "")}, []string{"seed"}, model.HealthHealthy, "all application"},
 		{"init failed", []containerInfo{c("web-seed", "exited", 1, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnhealthy, "init container failed: web-seed exited with code 1"},
 		{"init running", []containerInfo{c("web-seed", "running", 0, ""), c("web-nginx", "created", 0, "")}, []string{"seed"}, model.HealthUnknown, "still running: web-seed"},
 		{"exited", []containerInfo{c("web-nginx", "exited", 1, "")}, nil, model.HealthUnhealthy, "web-nginx is exited"},
@@ -914,11 +914,11 @@ func TestApplyWriteFailuresAroundTheRollback(t *testing.T) {
 			func(r *Runtime, _ renderer.Unit, path string, data []byte) bool {
 				return path == r.composePath("web") && strings.Contains(string(data), "nginx:2")
 			}},
-		{"old record", "\nputting the previous version back: unit: no space left on device", 1,
+		{"old record", "\nrestoring the previous version: unit: no space left on device", 1,
 			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
 				return strings.HasSuffix(path, ".kube") && string(data) == string(u.Content)
 			}},
-		{"old manifest", "\nputting the previous version back: manifest: no space left on device", 1,
+		{"old manifest", "\nrestoring the previous version: manifest: no space left on device", 1,
 			func(_ *Runtime, u renderer.Unit, path string, data []byte) bool {
 				return strings.HasSuffix(path, ".yaml") && string(data) == string(u.Manifest)
 			}},
@@ -1087,7 +1087,7 @@ func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
 			exists, creates, created = true, 0, nil
 
 			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Subnet: "10.91.0.0/24", Internal: true})
-			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "podcd restored the previous network") == tc.lost {
 				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
 			}
 			if content, _ := os.ReadFile(path); len(old) == 0 || string(content) != string(old) {

@@ -3,21 +3,21 @@ id: model
 title: The configuration model
 ---
 
-Every `.yaml`/`.yml`/`.tpl` file in the repository is read; there is no prescribed directory structure. 
+podcd reads every `.yaml`, `.yml` and `.tpl` file in the repository. There is no prescribed directory structure.
 
 `podcd`'s Kinds use `apiVersion: gitops.podcd.io/v1`:
 
-- `Pod`: a workload definition, referenced by name
+- `Pod`: an application definition, referenced by name
 - `Network`: a podman network
-- `Environment`: what applies broadly to a whole environment
+- `Environment`: what applies to a whole environment
 - `Group`: a role or machine-purpose definition
-- `Host`: a specific VM, including its environment, groups, and overrides
+- `Host`: a specific VM, with its environment, groups and overrides
 
-`Environment`, `Group` and `Host` decide **which workloads run on a host** and may override them. Pods maybe assigned to a `Network`.
+`Environment`, `Group` and `Host` decide **which applications run on a host**, and may override them. A Pod can join a `Network`.
 
 ## Pod
 
-Pods in `podcd` is a plain Kubernetes `Pod`, played by podman through a Quadlet `.kube` unit:
+A Pod in `podcd` is a plain Kubernetes `Pod`. podman plays it through a Quadlet `.kube` unit:
 
 ```yaml
 apiVersion: v1
@@ -41,10 +41,10 @@ spec:
         httpGet: { path: /, port: 80 }
 ```
 
-A workload is healthy when its containers are running.
+An application is healthy when its containers are running.
 `initContainers` run before the containers.
 
-Networks are an annotation, written into the unit's `Network=` lines:
+A Pod sets its networks with an annotation. podcd writes them into the unit's `Network=` lines:
 
 ```yaml
 metadata:
@@ -52,10 +52,10 @@ metadata:
     io.podcd.networks: "edge,monitoring"
 ```
 
-You can assign workloads to a [`Network`](#network), which podcd will create and/or remove.
-You can assign workloads to a network already on the host (podman's own `podman`, or one made by hand).
+A Pod can join a [`Network`](#network), which podcd creates and removes.
+A Pod can also join a network already on the host (podman's own `podman`, or one made by hand).
 
-The user namespace can also be passed via annotations, internally written into the unit's `UserNS=` line (`podman kube play --userns`):
+An annotation also sets the user namespace. podcd writes it into the unit's `UserNS=` line (`podman kube play --userns`):
 
 ```yaml
 metadata:
@@ -65,18 +65,28 @@ metadata:
 
 A `--userns` value applies to every container in the pod.
 
-Referenced ConfigMaps and Secrets must exist (or marked optional), and host ports must not conflict across the host's workloads: both applications of a clash are refused, the others reconcile. Two unit files for one application (or network) on the host, one without podcd's header, or any other evidence that establishes no [ownership](../overview.md#ownership), refuse that application (or the applications on that network) the same way; an update of it cut short is left as it was, its marker kept (`recovery pending: ownership conflict`), and its previous version goes back once the conflict clears. `0.0.0.0` and an IPv6 address on the same port is only a warning: rootless podman cannot start both, other runtimes can. A reference to an optional Secret that does not exist is removed before the pod is played, and a secret volume for it becomes an empty directory, as in Kubernetes.
+podcd refuses an application in these cases, and reconciles the others:
+
+- A ConfigMap or Secret it references does not exist and is not marked optional.
+- Its host port conflicts with another application on the host. podcd refuses both applications of the clash.
+- The host has two unit files for the application (or its network), one without podcd's header, or any other evidence that establishes no [ownership](../overview.md#ownership). For a network, podcd refuses the applications on it.
+
+If an update of such an application was cut short, podcd leaves it as it was and keeps its marker (`recovery pending: ownership conflict`). podcd restores the previous version once the conflict clears.
+
+`0.0.0.0` and an IPv6 address on the same port only cause a warning: rootless podman cannot start both, other runtimes can.
+
+podcd removes a reference to an optional Secret that does not exist before it plays the pod. A secret volume for that Secret becomes an empty directory, as in Kubernetes.
 
 ## Network
 
-A `Network` defines how podman creates a network of that name. It will be kept on a host for as long as a pod names it via `io.podcd.networks`. It is not selected by `Host`, `Group` or `Environment`.
+A `Network` defines how podman creates a network of that name. podcd keeps it on a host as long as a pod there mentions it in `io.podcd.networks`. `Host`, `Group` and `Environment` do not select networks.
 
-Changing the network recreates it and will restart the pods on the network.
-Fields, lifecycle, `networkOverrides` and templating: [Networks](networks.md).
+Changing the network recreates it and restarts the pods on it.
+See [Networks](networks.md) for fields, lifecycle, `networkOverrides` and templating.
 
 ## Host
 
-A `Host` an agent identifies as determines what should run on a machine:
+The `Host` an agent identifies as decides what runs on its machine:
 
 ```yaml
 apiVersion: gitops.podcd.io/v1
@@ -91,7 +101,7 @@ spec:
     - my-api
 ```
 
-The final set is the union of everything selected by the environment, the groups and the host itself. A host can remove something a layer above prescribed:
+The final set is the union of everything the environment, the groups and the host itself select. A host can remove something a layer above selected:
 
 ```yaml
 spec:
@@ -101,11 +111,11 @@ spec:
     - node-exporter
 ```
 
-Excluding an application that was never selected will produce an error.
+Excluding an application that was never selected is an error.
 
 ## Groups and environments
 
-A group can specify what Hosts under it run, and may override them as well:
+A group selects what its hosts run, and may override it as well:
 
 ```yaml
 apiVersion: gitops.podcd.io/v1
@@ -126,7 +136,7 @@ spec:
                 hostPort: 9090
 ```
 
-An `Environment` works similarly. 
+An `Environment` works the same way.
 
 Both `Group` and `Environment` can list [values files](values.md).
 
@@ -138,7 +148,7 @@ Precedence runs from lowest to highest:
 Pod -> Environment override -> Group overrides -> Host override
 ```
 
-Groups are applied in the order listed by the host, so later entries win:
+Groups apply in the order the host lists them, so later entries win:
 
 ```yaml
 groups:

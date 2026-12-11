@@ -107,14 +107,14 @@ func Build(desired model.DesiredState, actual model.ActualState, rend *renderer.
 	for _, name := range actual.Names() {
 		cur := actual.Apps[name]
 		if !seen[name] && cur.Unverified() {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: cur.WhyNotVerified() + "; never pruned"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionNoOp, App: name, Reason: cur.WhyNotVerified() + "; podcd never prunes it"})
 			continue
 		}
 		if seen[name] || opts.Protected[name] || !cur.Managed || cur.Conflict != "" {
 			continue // ours and still wanted, or not ours at all
 		}
 		if !opts.Prune && strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate) {
-			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "not in Git, pruning disabled (extraneous); an update was cut short, its previous version goes back"})
+			plan.Actions = append(plan.Actions, model.Action{Type: model.ActionRestart, App: name, Reason: "not in Git, pruning disabled (extraneous); an update was cut short, so podcd restores its previous version"})
 			continue
 		}
 		if !opts.Prune {
@@ -178,12 +178,12 @@ func planNetworks(desired model.DesiredState, actual model.ActualState, rend *re
 				"remove it by hand or restore its podcd header before reconciling", net.Name, cur.UnitFile)
 		case cur.UnitFileHash != model.HashBytes(unit.Content):
 			recreated[net.Name] = true
-			act(model.ActionUpdate, "configuration in Git changed; the network is recreated and every application on it restarted",
+			act(model.ActionUpdate, "configuration in Git changed; podcd recreates the network and restarts every application on it",
 				unitDiff(contentLines(string(cur.UnitContent)), contentLines(string(unit.Content)))...)
 		case SubnetDiffers(cur, *net):
 			// A recreate that failed after its unit was written: the unit matches Git, the network does not.
 			recreated[net.Name] = true
-			act(model.ActionUpdate, fmt.Sprintf("the network has subnet %s, Git %s; it is recreated and every application on it restarted",
+			act(model.ActionUpdate, fmt.Sprintf("the network has subnet %s but Git says %s; podcd recreates it and restarts every application on it",
 				strings.Join(cur.Subnets, ", "), net.Subnet))
 		case !cur.Exists, cur.UnitState != model.UnitActive:
 			act(model.ActionRestart, "network should exist")
@@ -367,7 +367,7 @@ func deadContainers(cur model.ActualApp, app model.Application) []string {
 func updateReason(cur model.ActualApp, unit renderer.Unit) string {
 	switch {
 	case strings.HasPrefix(cur.UnitFileHash, model.InterruptedUpdate):
-		return "an update was cut short; the previous version goes back first"
+		return "an update was cut short; podcd restores the previous version first"
 	case cur.SpecHash != unit.SpecHash && onlySecretsChanged(cur, unit):
 		return "a secret's value changed (in Git or in its store)"
 	case cur.SpecHash != unit.SpecHash:

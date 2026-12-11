@@ -67,7 +67,7 @@ func TestPodsCannotMountTheAgentsFiles(t *testing.T) {
 		in("run", "bus"), in("run", "containers", "auth.json"), in("run", "podman", "podman.sock"), in("sock", "docker.sock"),
 		"/proc", "/var/run/docker.sock", "/run/podman/podman.sock", root, "/", in("data", "..", "env"),
 	} {
-		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "can take the agent's access") {
+		if err := mount(cfg, path); err == nil || !strings.Contains(err.Error(), "can take over the agent's access") {
 			t.Errorf("host path %s was allowed: %v", path, err)
 		}
 	}
@@ -106,7 +106,7 @@ func TestAHostPathDoesNotPassThroughAPlantedLink(t *testing.T) {
 		t.Errorf("dangling link resolved to %s through %v (planted %s)", real, links, planted)
 	}
 	// Naming the real path is the way out, and it is in the message.
-	if err := mount(cfg, in("data", "dir")); err == nil || !strings.Contains(err.Error(), "name the real path, "+in("data", "sub")) {
+	if err := mount(cfg, in("data", "dir")); err == nil || !strings.Contains(err.Error(), "use the real path "+in("data", "sub")+" instead") {
 		t.Errorf("the message does not name the real path: %v", err)
 	}
 
@@ -258,7 +258,7 @@ func TestAnUnknownHomeRefusesHostPaths(t *testing.T) {
 	lookup := agentHome
 	t.Cleanup(func() { agentHome = lookup })
 	agentHome = func() (string, error) { return "", os.ErrNotExist }
-	if err := mount(cfg, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "home folder is unknown") {
+	if err := mount(cfg, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "cannot find the agent's home folder") {
 		t.Errorf("a host path was judged although the agent's home is unknown: %v", err)
 	}
 	if got := checkPodPolicy(cfg, []model.Application{{Name: "plain"}}); len(got) != 0 {

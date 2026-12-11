@@ -15,12 +15,12 @@ func newTeardownCommand(f *configFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "teardown",
 		Short: "stop and remove everything podcd runs on this host, and uninstall the agent",
-		Long: "Composes `podcd prune --all` and `podcd uninstall`: every application podcd manages is\n" +
-			"stopped and removed, then the agent's own systemd unit is stopped, disabled and removed.\n" +
-			"--purge-state additionally deletes what podcd keeps in stateDir (checkouts, played manifests,\n" +
-			"state.json); the directory itself and anything else in it are left alone.\n" +
-			"--purge-config additionally deletes agent.yaml and its envFile - the repository URL and any\n" +
-			"secrets resolved through env: references live there.",
+		Long: "Runs `podcd remove --all`, then `podcd uninstall`. teardown stops and removes every\n" +
+			"application podcd manages, then stops, disables and removes the agent's own systemd unit.\n" +
+			"--purge-state also deletes what podcd keeps in stateDir: checkouts, played manifests and\n" +
+			"state.json. It leaves the directory itself and anything else in it alone.\n" +
+			"--purge-config also deletes agent.yaml and its envFile. They hold the repository URL and\n" +
+			"the secrets that env: references read.",
 		Args: cobra.NoArgs,
 		RunE: withEngineArgs(f, func(ctx context.Context, env *environment, cmd *cobra.Command, _ []string) error {
 			candidates, networks, _, err := env.engine.RemoveCandidates(ctx, nil, true)
@@ -39,7 +39,7 @@ func newTeardownCommand(f *configFlags) *cobra.Command {
 			if len(candidates) > 0 {
 				fmt.Fprintf(env.out, "  stop and remove %d application(s): %s\n", len(candidates), strings.Join(candidates, ", "))
 			} else {
-				fmt.Fprintln(env.out, "  stop and remove 0 applications (none are managed by podcd here)")
+				fmt.Fprintln(env.out, "  stop and remove 0 applications (podcd manages none here)")
 			}
 			if len(networks) > 0 {
 				fmt.Fprintf(env.out, "  remove %d network(s): %s\n", len(networks), strings.Join(networks, ", "))

@@ -168,7 +168,7 @@ func TestGetRepoResolvesNameThenPathThenURL(t *testing.T) {
 	if out, code := run(t, "--config", cfg, "get", "--repo", "nothing"); code == 0 || !strings.Contains(out, "(gitops)") {
 		t.Fatalf("an unknown --repo should name the configured repository:\n%s", out)
 	}
-	if out, code := run(t, "--config", filepath.Join(state, "nope.yaml"), "get", "--repo", "nothing"); code == 0 || !strings.Contains(out, "config could not be read") {
+	if out, code := run(t, "--config", filepath.Join(state, "nope.yaml"), "get", "--repo", "nothing"); code == 0 || !strings.Contains(out, "could not read the agent config") {
 		t.Fatalf("an unknown --repo without a config should say why the name lookup was impossible:\n%s", out)
 	}
 }
@@ -280,7 +280,7 @@ func TestGetRendersTemplatesForTheHost(t *testing.T) {
 
 func TestGetWithoutAHostNamesTheSkippedTemplates(t *testing.T) {
 	out, code := run(t, "get", "pods", "--repo", repoWithTemplate(t))
-	if code != 0 || !strings.Contains(out, "warning: 1 template(s) not listed: pass --host") || strings.Contains(out, "api.yaml.tpl") {
+	if code != 0 || !strings.Contains(out, "warning: 1 template(s) not listed because no host is set; pass --host") || strings.Contains(out, "api.yaml.tpl") {
 		t.Fatalf("%d\n%s", code, out)
 	}
 }
@@ -558,7 +558,7 @@ func TestGetPodsWithAnIdentityTheRepositoryLacksWarns(t *testing.T) {
 func TestGetRepoDirIgnoresTheAgentIdentity(t *testing.T) {
 	dir := repoWithTemplate(t)
 	out, code := run(t, "--config", agentConfigFor(t, dir, "vm-2"), "get", "pods", "--repo", dir)
-	if code != 0 || !strings.Contains(out, "warning: 1 template(s) not listed: pass --host") {
+	if code != 0 || !strings.Contains(out, "warning: 1 template(s) not listed because no host is set; pass --host") {
 		t.Fatalf("only --host renders another repository:\n%s", out)
 	}
 }

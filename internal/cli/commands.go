@@ -17,7 +17,7 @@ func newStatusCommand(f *configFlags) *cobra.Command {
 	var out outputFormat
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "what this host is running and when it last reconciled",
+		Short: "show what this host runs and when it last reconciled",
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			st, err := env.engine.Status(ctx)
@@ -40,7 +40,7 @@ func newPlanCommand(f *configFlags) *cobra.Command {
 	var out outputFormat
 	cmd := &cobra.Command{
 		Use:   "plan",
-		Short: "what would change, without changing anything",
+		Short: "show what a reconcile would change, without changing anything",
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			res, err := env.engine.Plan(ctx)
@@ -112,7 +112,7 @@ func newReconcileCommand(f *configFlags) *cobra.Command {
 		}),
 	}
 	out.addFlag(cmd)
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "plan only; change nothing")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show the plan without changing anything")
 	cmd.Flags().BoolVar(&noPrune, "no-prune", false, "keep applications Git no longer declares")
 	return cmd
 }
@@ -121,7 +121,7 @@ func newHealthCommand(f *configFlags) *cobra.Command {
 	var out outputFormat
 	cmd := &cobra.Command{
 		Use:   "health",
-		Short: "report what podman says about the applications this host runs",
+		Short: "report what the container runtime says about the applications this host runs",
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			results, err := env.engine.Health(ctx)
@@ -147,7 +147,7 @@ func newLogsCommand(f *configFlags) *cobra.Command {
 	app := "agent" // the agent's own unit is podcd-agent.service, the same shape as an application's
 	cmd := &cobra.Command{
 		Use:   "logs [application]",
-		Short: "recent log output for the agent, or for one application",
+		Short: "show recent log output from the agent or from one application",
 		Args:  cobra.MaximumNArgs(1),
 		PreRun: func(_ *cobra.Command, args []string) {
 			if len(args) == 1 {
@@ -171,7 +171,7 @@ func newValidateCommand(f *configFlags) *cobra.Command {
 	var out outputFormat
 	cmd := &cobra.Command{
 		Use:   "validate",
-		Short: "load Git and compile the configuration for a host",
+		Short: "fetch Git and compile the configuration for this host",
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
 			res, err := env.engine.Plan(ctx)

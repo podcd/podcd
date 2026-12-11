@@ -3,10 +3,10 @@ id: values
 title: Values templating
 ---
 
-You can utilize `Hosts`/`Groups`/`Environments` to do overrides, an alternative way to do overrides is by using templating and values.
-Each `Hosts`/`Groups`/`Environments` can specify values files it should include.
+`Host`, `Group` and `Environment` documents can override applications. Templates with values are the other way to vary them.
+Each `Host`, `Group` and `Environment` can list the values files it includes.
 
-`Host`, `Group` and `Environment` cannot be templated (they decide the values), nor can `SecretStore` be templated.
+`Host`, `Group` and `Environment` cannot be templates, since they decide the values. `SecretStore` cannot be a template either.
 
 ## Templates
 
@@ -36,7 +36,7 @@ spec:
 
 A template may render `Pod`, `ConfigMap`, `Secret`, `ExternalSecret` or `Network`.
 
-A YAML `#` comment in a `.tpl` is still template text, use `{{/* ... */}}` to prevent rendering.
+A YAML `#` comment in a `.tpl` is still template text. Use `{{/* ... */}}` for a comment the template does not render.
 
 ## Where values come from
 
@@ -65,7 +65,7 @@ resources:
   memory: 512M
 ```
 
-`agent.yaml` can also list values files as the lowest-precedence layer. This is not recommended, as this hides configurations from IaC/Git.
+`agent.yaml` can also list values files, as the lowest-precedence layer. We don't recommend it: it hides configuration from IaC/Git.
 
 ```yaml
 repository:
@@ -83,17 +83,17 @@ Go's own `text/template`, plus a small helper set:
 | Function | Use |
 |---|---|
 | `default DEF VAL` | `VAL` if set, else `DEF`. For anything genuinely optional. |
-| `required MSG VAL` | `VAL` if set, else fails the render with `MSG`. Every host renders every template it reads, whether it runs the application or not, so a failed render stops all of them. Scope a template to the hosts that set the value: give it its own folder read with agent.yaml's `repository.path`, or use `default` or `if` instead. |
+| `required MSG VAL` | `VAL` if set, else the render fails with `MSG`. Every host renders every template it reads, whether it runs the application or not, so a failed render stops all of them. Scope the template to the hosts that set the value: put it in its own folder and read that folder with `repository.path` in agent.yaml. Or use `default` or `if` instead. |
 | `upper`, `lower`, `trim` | String transforms. |
 | `trimPrefix P S`, `trimSuffix SUF S` | Strip a fixed prefix/suffix from `S`. |
 | `replace OLD NEW S` | `strings.ReplaceAll`. |
 | `quote V` | Go-quote a value, for embedding it as a JSON/YAML string literal. |
 
-A value is pasted into the template as text, so a value with a newline can add YAML fields: write `{{ .Values.x | quote }}` for any value that should stay one string. One template may render at most 4 MiB.
+podcd pastes a value into the template as text, so a value with a newline can add YAML fields. Write `{{ .Values.x | quote }}` for any value that should stay one string. One template may render at most 4 MiB.
 
 ## Secrets and values
 
-Values may carry secret *names*: a template can emit an `ExternalSecret` or reference one by name:
+Values may carry secret *names*. A template can emit an `ExternalSecret` or reference one by name:
 
 ```yaml
 # apps/api.yaml.tpl

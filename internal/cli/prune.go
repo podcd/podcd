@@ -18,9 +18,9 @@ func newRemoveCommand(f *configFlags) *cobra.Command {
 		Use:     "remove [name...]",
 		Aliases: []string{"rm"},
 		Short:   "stop and remove applications directly, without consulting Git",
-		Long: "Removes applications right now, by name or with --all, whether or not the repository is\n" +
-			"reachable. Git is not consulted: an application it still declares comes back on the next\n" +
-			"reconcile. To remove only what Git no longer declares, use prune.",
+		Long: "Stops and removes applications right now, by name or with --all, whether or not the\n" +
+			"repository is reachable. remove does not read Git, so an application Git still declares\n" +
+			"comes back on the next reconcile. To remove only what Git no longer declares, use prune.",
 		Args: cobra.ArbitraryArgs,
 		RunE: withEngineArgs(f, func(ctx context.Context, env *environment, cmd *cobra.Command, names []string) error {
 			if len(names) == 0 && !all {
@@ -59,10 +59,10 @@ func newPruneCommand(f *configFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "prune",
 		Short: "remove what podcd manages here but Git no longer declares",
-		Long: "Pulls the repository, compares it with the host, and removes the managed applications the\n" +
-			"repository no longer declares for this host - the same set a reconcile would delete, without\n" +
-			"applying anything else. Applications still in Git and units podcd does not manage are never\n" +
-			"touched. To remove an application regardless of Git, use remove.",
+		Long: "Fetches the repository, compares it with the host, and removes the managed applications\n" +
+			"Git no longer declares for this host. That is the same set a reconcile would delete, but\n" +
+			"prune changes nothing else. prune never touches applications still in Git or units podcd\n" +
+			"does not manage. To remove an application regardless of Git, use remove.",
 		Args: cobra.NoArgs,
 		RunE: withEngineArgs(f, func(ctx context.Context, env *environment, cmd *cobra.Command, _ []string) error {
 			candidates, networks, actual, err := env.engine.PruneCandidates(ctx)

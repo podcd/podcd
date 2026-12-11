@@ -162,7 +162,7 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Warn("local state could not be read", "error", err)
+		e.log.Warn("could not read local state", "error", err)
 	}
 
 	seen := map[string]bool{}
@@ -233,7 +233,7 @@ func (e *Engine) removeApps(ctx context.Context, targets, networks []string, act
 // Err turns a result into the error a command should exit with.
 func (r RemoveResult) Err() error {
 	if len(r.Failed) > 0 {
-		return fmt.Errorf("removal failed for %d item(s)", len(r.Failed))
+		return fmt.Errorf("could not remove %d item(s)", len(r.Failed))
 	}
 	return nil
 }

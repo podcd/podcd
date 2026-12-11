@@ -191,7 +191,7 @@ func TestComposeRefusesWhatDockerCannotDo(t *testing.T) {
 	for _, tc := range []struct{ name, spec, want string }{
 		{"unsupported volume", "  volumes:\n  - name: x\n    nfs:\n      server: h\n      path: /\n", "only hostPath, emptyDir"},
 		{"fieldRef env", "  containers:\n  - name: c\n    image: i\n    env:\n    - name: N\n      valueFrom:\n        fieldRef:\n          fieldPath: metadata.name\n", "only value, configMapKeyRef"},
-		{"infra name taken", "  containers:\n  - name: infra\n    image: i\n", "taken by the pod's infra container"},
+		{"infra name taken", "  containers:\n  - name: infra\n    image: i\n", "the pod's infra container already uses this name"},
 	} {
 		spec := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n" + tc.spec
 		if !strings.Contains(tc.spec, "containers:") {

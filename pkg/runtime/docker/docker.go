@@ -31,7 +31,7 @@ import (
 
 // notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
 // they are, so no removal is suggested.
-const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
+const notThisConfig = " (they may belong to another podcd configuration. Find the one that owns them before you remove anything)"
 
 // How long WaitHealthy keeps asking after a change is applied.
 var (
@@ -149,7 +149,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				name = m.App
 			}
 			if prev, ok := state.Apps[name]; ok { // the networks of both count
-				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				prev.Conflict = fmt.Sprintf("two unit files: %s and %s. Remove one", prev.UnitFile, path)
 				prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 				state.Apps[name] = prev
 				continue
@@ -185,7 +185,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				name = m.Network
 			}
 			if prev, ok := state.Networks[name]; ok {
-				prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+				prev.Conflict = fmt.Sprintf("two unit files: %s and %s. Remove one", prev.UnitFile, path)
 				state.Networks[name] = prev
 				continue
 			}
@@ -481,7 +481,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			}
 			// On a line of its own: the error may end with the logs' tail.
 			if restoreErr := r.restore(context.WithoutCancel(ctx), app.Name, unit, oldManifest, oldUnit); restoreErr != nil {
-				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+				err = fmt.Errorf("%w\nrestoring the previous version: %w", err, restoreErr)
 			} else {
 				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again", err)}
 			}
@@ -493,7 +493,7 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 	err = r.up(ctx, app.Name, data, files)
 	if err != nil && !runnable && (manifestErr == nil || unitErr == nil) {
 		// Half a previous version, or an empty one: up replaced whatever containers ran, and nothing on disk can run again.
-		err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", err, app.Name)
+		err = fmt.Errorf("%w\nrestoring the previous version: no runnable version on disk, so %s is down", err, app.Name)
 	}
 	return err
 }
@@ -813,7 +813,7 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	case len(starting) > 0:
 		h.Status, h.Message = model.HealthUnknown, "healthcheck not passed yet: "+strings.Join(starting, ", ")
 	default:
-		h.Status, h.Message = model.HealthHealthy, "all workload containers running"
+		h.Status, h.Message = model.HealthHealthy, "all application containers running"
 	}
 	return h
 }
@@ -1012,7 +1012,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 				err = fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
 				return
 			}
-			err = fmt.Errorf("%w; the previous network is back", err)
+			err = fmt.Errorf("%w. podcd restored the previous network", err)
 		}()
 	}
 	existing, err := r.listNetworks(ctx)
@@ -1040,7 +1040,7 @@ func (r *Runtime) ApplyNetwork(ctx context.Context, net model.Network) (err erro
 // record describes it. It is back only when docker lists it.
 func (r *Runtime) restoreNetwork(ctx context.Context, name, path string, old []byte) error {
 	if err := atomicfile.Write(path, old, 0o644); err != nil {
-		return fmt.Errorf("putting the old record back: %w", err)
+		return fmt.Errorf("restoring the old record: %w", err)
 	}
 	existing, err := r.listNetworks(ctx)
 	if err != nil {

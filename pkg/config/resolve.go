@@ -104,7 +104,7 @@ func (ix *Index) resolve(ctx context.Context, opts ResolveOptions, plan hostPlan
 		)
 		doc, ok := docs.pod(name)
 		if !ok {
-			p.add("application %q is referenced by host %q but no Pod defines it", name, opts.Host)
+			p.add("application %q: host %q should run it, but no Pod defines it", name, opts.Host)
 			continue
 		}
 		pod := doc.Spec
@@ -257,7 +257,7 @@ type hostPlan struct {
 // hostLayers looks up a host and plans its layers; base is agent.yaml's values.
 func (ix *Index) hostLayers(name string, base Values) (hostPlan, error) {
 	if name == "" {
-		return hostPlan{}, errors.New("no host identity: cannot decide what should run here")
+		return hostPlan{}, errors.New("no host identity, so podcd cannot decide what should run here")
 	}
 	host, ok := ix.Hosts[name]
 	if !ok {

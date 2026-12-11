@@ -3,7 +3,7 @@ id: docker
 title: Docker runtime
 ---
 
-A host without podman can run `podcd` using Docker. This has to be configured in `agent.yaml`:
+A host without podman can run `podcd` with Docker. Set it in `agent.yaml`:
 
 ```yaml
 runtime: docker
@@ -11,43 +11,44 @@ runtime: docker
 
 ## What the host needs
 
-- Docker, reachable by the agent's user through the `docker` CLI: add it to the `docker` group (`sudo usermod -aG docker $USER`, then log in again), or set `DOCKER_HOST` in `agent.env` for a rootless or remote daemon.
+- Docker, reachable by the agent's user through the `docker` CLI. Add the user to the `docker` group (`sudo usermod -aG docker $USER`, then log in again), or set `DOCKER_HOST` in `agent.env` for a rootless or remote daemon.
 - The Compose plugin, v2 or later (`docker compose version`).
-- Access to `registry.k8s.io/pause:3.10` (directly or via a registry mirror) for the infra container.
+- Access to `registry.k8s.io/pause:3.10` (directly or through a registry mirror) for the infra container.
 
 ## How a Pod runs
 
-Each `Pod` becomes a Compose project `podcd-<app>` emulating a podman pod:
+Each `Pod` becomes a Compose project `podcd-<app>` that emulates a podman pod:
 
 - An **infra** container (`<app>-infra`, the pause image) owns the network namespace, the published `hostPort`s and the pod's networks. It carries the pod's name as a network alias, so other pods reach it by name over a [managed network](networks.md).
-- Every container is joined to this network (`network_mode: service:infra`): containers of one pod talk over `localhost`, and the pod has one address per network.
-- Init containers run first, in order, as services the workload `depends_on` having completed successfully.
-- The pod's `restartPolicy` becomes Compose's `restart:`; Docker brings the containers back after a daemon restart or a reboot on its own.
-- `hostNetwork: true` puts the infra container, and so the pod, on the host's network; ports are then not published.
+- Every container shares the infra container's network namespace (`network_mode: service:infra`). Containers of one pod talk over `localhost`, and the pod has one address per network.
+- Init containers run first, in order, as services. The application's containers `depends_on` them completing successfully.
+- The pod's `restartPolicy` becomes Compose's `restart:`. Docker brings the containers back on its own after a daemon restart or a reboot.
+- `hostNetwork: true` puts the infra container, and so the pod, on the host's network. Ports are then not published.
 - `hostPID: true` and `hostIPC: true` share the host's process and IPC namespaces with every container of the pod (`pid: host`, `ipc: host`).
-- `livenessProbe` becomes the container's healthcheck (exec as is; httpGet needs `curl` in the image, tcpSocket needs `nc`). `resources.limits` become memory and CPU limits, `securityContext` the user, capabilities and read-only root, `terminationGracePeriodSeconds` the stop timeout.
+- `livenessProbe` becomes the container's healthcheck. An exec probe runs as is, an httpGet probe needs `curl` in the image, and a tcpSocket probe needs `nc`.
+- `resources.limits` become memory and CPU limits. `securityContext` sets the user, capabilities and read-only root. `terminationGracePeriodSeconds` becomes the stop timeout.
 
-Containers are named `<app>-<container>`; `docker logs`, `docker compose -p`
+Containers are named `<app>-<container>`. Use these names with `docker logs`, and the project name with `docker compose -p`.
 
 ## ConfigMaps and Secrets
 
-- Read as environment (`env`, `envFrom`): written into the project's `compose.yaml`, readable by the agent's user only.
-- Mounted as volumes: written as files under `<stateDir>/docker/<app>/{configmaps,secrets}/`, one file per key (`items`, `subPath` and `defaultMode` honoured), laid out on every apply.
+- Read as environment (`env`, `envFrom`): podcd writes them into the project's `compose.yaml`, which only the agent's user can read.
+- Mounted as volumes: podcd writes them as files under `<stateDir>/docker/<app>/{configmaps,secrets}/`, one file per key, on every apply. podcd honours `items`, `subPath` and `defaultMode`.
 
 Differences from podman:
 
-- **File permissions.** Docker runs containers as real host uids, so a mounted file must be readable by the container's own user. The default mode is `0644`, and `<stateDir>` and every directory above it must be traversable by that user, `~/.local/state/podcd` usually does not. To keep a secret to its container, set `defaultMode: 0400` on the volume and a matching `runAsUser` on the container.
-- **Secrets on disk.** A Secret mounted as a file lives on the host's disk, under the agent user's state directory, for as long as the pod is applied. podman keeps it in a tmpfs.
+- **File permissions.** Docker runs containers as real host uids, so the container's own user must be able to read a mounted file. The default mode is `0644`. That user must also be able to traverse `<stateDir>` and every directory above it, and `~/.local/state/podcd` usually is not traversable. To keep a secret to its container, set `defaultMode: 0400` on the volume and a matching `runAsUser` on the container.
+- **Secrets on disk.** A Secret mounted as a file lives on the host's disk, under the agent user's state directory, for as long as the application is on the host. podman keeps it in a tmpfs.
 
 ## Volumes
 
-- `hostPath` binds the path. 
-- `emptyDir` and `persistentVolumeClaim` become named volumes (`podcd-<app>_<volume>`, or the claim's own name)
-- `configMap` and `secret` are files.
+- `hostPath` binds the path.
+- `emptyDir` and `persistentVolumeClaim` become named volumes (`podcd-<app>_<volume>`, or the claim's own name).
+- `configMap` and `secret` become files.
 
 ## What is not supported
 
-These fail the apply:
+These make the apply fail:
 
 - Volume types other than `hostPath`, `emptyDir`, `persistentVolumeClaim`, `configMap` and `secret`
 - `env[].valueFrom.fieldRef` and `resourceFieldRef`
@@ -66,7 +67,7 @@ These are accepted and ignored:
 
 ## What podcd keeps on disk
 
-podcd records what it applied in the same unit format the podman runtime writes under `<stateDir>/docker/` so `podcd plan` reads the same on both runtimes.
+podcd keeps a record of each application and network under `<stateDir>/docker/`, in the same unit format the podman runtime writes. That way `podcd plan` reads the same on both runtimes.
 
 ```text
 <stateDir>/
@@ -80,4 +81,4 @@ podcd records what it applied in the same unit format the podman runtime writes 
   kube/<app>.yaml             the played manifest, 0600
 ```
 
-An application whose containers are gone but whose record remains (`docker compose down` by hand) is restarted from the manifest on the next reconcile.
+If an application's containers are gone but its record remains (say, after a `docker compose down` by hand), the next pass restarts it from the manifest.

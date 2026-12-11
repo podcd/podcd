@@ -26,11 +26,11 @@ import (
 )
 
 // nothingBack follows a marker podcd cannot use: deleting it is the operator's step, and loses what it holds.
-const nothingBack = " (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: "
+const nothingBack = " (podcd restores nothing from it. It may hold the only copy of the previous manifest and its secrets. "
 
 // notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
 // they are, so no removal is suggested.
-const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
+const notThisConfig = " (they may belong to another podcd configuration. Find the one that owns them before you remove anything)"
 
 // WaitHealthy polling, and restartWindow: a container restarted and started less than this ago is restarting,
 // not healthy (the restart count is cumulative). Variables so tests can shorten them.
@@ -113,7 +113,7 @@ func (r *Runtime) Available(ctx context.Context) (bool, string) {
 		}
 	}
 	if !r.quadletPresent(ctx) {
-		return false, "the Quadlet generator was not found; podman 4.4+ with quadlet is required"
+		return false, "the Quadlet generator is missing. podcd needs podman 4.4 or later with Quadlet"
 	}
 	return true, ""
 }
@@ -161,7 +161,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 		if prev, ok := state.Apps[name]; ok {
 			// One file's header names an app another file is named after; don't guess which systemd picked. The
 			// networks of both count.
-			prev.Conflict = fmt.Sprintf("two unit files: %s and %s; remove one", prev.UnitFile, path)
+			prev.Conflict = fmt.Sprintf("two unit files: %s and %s. Remove one", prev.UnitFile, path)
 			prev.UnitContent = slices.Concat(prev.UnitContent, []byte("\n"), content)
 			state.Apps[name] = prev
 			continue
@@ -194,8 +194,8 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				cur.PreviousUnit = old.Unit
 				// A unit neither the update replaced nor wrote: which version the marker stands for is unknown.
 				if !bytes.Equal(content, old.Unit) && (old.NewUnit == "" || model.HashBytes(content) != old.NewUnit) {
-					cur.Conflict = fmt.Sprintf("recovery conflict: update marker %s matches neither the unit it replaced nor the one it wrote; "+
-						"remove the marker or put the unit back by hand", r.markerPath(name))
+					cur.Conflict = fmt.Sprintf("recovery conflict: update marker %s matches neither the unit it replaced nor the one it wrote. "+
+						"Remove the marker, or restore the unit by hand", r.markerPath(name))
 				}
 			}
 		}
@@ -244,7 +244,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 			}
 			if strings.HasSuffix(path, ".bad") {
-				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("set-aside update marker %s"+nothingBack+"keep what is still needed, then delete it)", path))
+				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("update marker %s, which podcd moved aside"+nothingBack+"Keep what you still need, then delete it)", path))
 			} else {
 				// Inspect only reads: podcd plan and status run it too, without the reconcile lock. A marker that cannot
 				// be read stays where it is, and the message names it.
@@ -253,7 +253,7 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				if err == nil && old != nil {
 					cur.Managed, cur.PreviousUnit = true, old.Unit
 				} else {
-					cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("%v"+nothingBack+"fix what stops the read, or keep what is still needed and delete it)", cmp.Or(err, errors.New("update marker "+path))))
+					cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("%v"+nothingBack+"Fix what stops podcd from reading it, or keep what you still need and delete it)", cmp.Or(err, errors.New("update marker "+path))))
 				}
 			}
 			state.Apps[app] = cur
@@ -508,17 +508,17 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 		switch _, restoreErr := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); {
 		case restoreErr == nil: // back as it was
 			if err := atomicfile.Remove(marker); err != nil {
-				return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, err)}
+				return recovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w", app.Name, err)}
 			}
 		case !r.onDisk(unit, *old):
-			return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app.Name, restoreErr)}
+			return recovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w", app.Name, restoreErr)}
 		default:
 			// Its files are back but it did not run again: the marker stays until a version runs, and the update
 			// goes on, so a version that cannot start does not block the next.
 			wasRunning = old.WasRunning
 			defer func() {
 				if err != nil {
-					err = recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, restoreErr, err)}
+					err = recovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w\n%w", app.Name, restoreErr, err)}
 				}
 			}()
 		}
@@ -584,20 +584,20 @@ func (r *Runtime) Apply(ctx context.Context, app model.Application) (err error) 
 			restored = restoreErr == nil
 			switch {
 			case restoreErr != nil && runnable:
-				err = fmt.Errorf("%w\nputting the previous version back: %w", err, restoreErr)
+				err = fmt.Errorf("%w\nrestoring the previous version: %w", err, restoreErr)
 			case old.WasRunning:
 				err = rolledBack{fmt.Errorf("%w\nthe previous version runs again%s", err, note)}
 			case retired:
 				// shortcut: a unit under an older file name, retired below, is not put back; such an
 				// application stays stopped until an apply succeeds.
-				err = fmt.Errorf("%w\nthe previous version's unit under an older name is removed: the application stays stopped until an apply succeeds", err)
+				err = fmt.Errorf("%w\npodcd removed the previous version's unit, which had an older file name. The application stays stopped until an apply succeeds", err)
 			case retiring:
-				err = fmt.Errorf("%w\na unit of the previous version under an older name could not be stopped and removed: it may still run", err)
+				err = fmt.Errorf("%w\npodcd could not stop and remove the previous version's unit, which has an older file name. It may still run", err)
 			case !runnable:
 				// kube play --replace took down whatever ran. No rollback: nothing to protect.
-				err = fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", errors.Join(err, restoreErr), app.Name)
+				err = fmt.Errorf("%w\nrestoring the previous version: no runnable version on disk, so %s is down", errors.Join(err, restoreErr), app.Name)
 			default:
-				err = rolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", err)} // a note comes only with a restart
+				err = rolledBack{fmt.Errorf("%w\npodcd restored the previous version, which stays stopped as it was", err)} // a note comes only with a restart
 			}
 		}()
 		if _, err := r.systemctlRun(ctx, "stop", unit.ServiceName); err != nil && !unitUnknown(err) {
@@ -688,9 +688,9 @@ func readMarker(path string) (*previousVersion, error) {
 	switch {
 	case err != nil:
 	case old.Version != 1 && old.Version != markerVersion || old.Version == markerVersion && old.NewUnit == "" || old.HadUnit && len(old.Unit) == 0:
-		err = errors.New("not a marker this podcd wrote")
+		err = errors.New("this podcd version did not write it")
 	case !old.HadUnit || len(old.Manifest) == 0:
-		err = errors.New("no runnable version to put back")
+		err = errors.New("no runnable version to restore")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update marker %s: %w", path, err)
@@ -704,7 +704,7 @@ func setAside(marker string, readErr error) (note, err error) {
 	if err := os.Rename(marker, marker+".bad"); err != nil {
 		return nil, fmt.Errorf("%w; moving it aside: %w", readErr, err)
 	}
-	return fmt.Errorf("%w: moved to %s.bad, its version is not put back", readErr, marker), nil
+	return fmt.Errorf("%w. podcd moved it to %s.bad and does not restore its version", readErr, marker), nil
 }
 
 // onDisk reports whether the old version's files are in place.
@@ -958,7 +958,7 @@ func (r *Runtime) Restart(ctx context.Context, app string) error {
 		return warning{note}
 	case old != nil:
 		if _, err := r.restore(context.WithoutCancel(ctx), unit, *old, replacedFiles{manifest: true, unit: true}); err != nil {
-			return recovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", app, err)}
+			return recovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w", app, err)}
 		}
 		return atomicfile.Remove(marker) // back as it was
 	}
@@ -1187,7 +1187,7 @@ func healthForContainers(app string, containers []containerInfo, initNames []str
 	case len(starting) > 0:
 		h.Status, h.Message = model.HealthUnknown, "healthcheck not passed yet: "+strings.Join(starting, ", ")
 	default:
-		h.Status, h.Message = model.HealthHealthy, "all workload containers running"
+		h.Status, h.Message = model.HealthHealthy, "all application containers running"
 	}
 	if len(restarted) > 0 {
 		h.Message += " (" + strings.Join(restarted, ", ") + ")"

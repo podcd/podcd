@@ -291,14 +291,14 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 		if len(names) > 0 {
-			why = append(why, fmt.Sprintf("refused or foreign application %s uses it; waiting until it leaves", strings.Join(names, ", ")))
+			why = append(why, fmt.Sprintf("refused or foreign application %s uses it, so podcd waits until it leaves", strings.Join(names, ", ")))
 		}
 		if c := actual.Networks[network].Attached; len(c) > 0 {
 			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(c, `", "`)))
 		}
 		for _, name := range actual.Names() {
 			if unrunnable(name) && !slices.Contains(names, name) && planner.UsedBy(network, actual, map[string]bool{name: true}) {
-				why = append(why, fmt.Sprintf("%q runs with no runnable version on disk; its update goes first", name))
+				why = append(why, fmt.Sprintf("%q runs with no runnable version on disk, so podcd updates it first", name))
 			}
 		}
 		return strings.Join(why, "; ")
@@ -372,7 +372,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 			}
 		}
 		if len(apps) > 0 {
-			why = append(why, fmt.Sprintf("foreign application %s uses it; waiting until it leaves", strings.Join(apps, ", ")))
+			why = append(why, fmt.Sprintf("foreign application %s uses it, so podcd waits until it leaves", strings.Join(apps, ", ")))
 		}
 		if len(cur.Attached) > 0 {
 			why = append(why, fmt.Sprintf("container %q is attached and podcd does not manage it; remove it from the network to continue", strings.Join(cur.Attached, `", "`)))
@@ -387,9 +387,9 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 		switch a := actual.Apps[name]; {
 		case !strings.HasPrefix(a.UnitFileHash, model.InterruptedUpdate):
 		case len(a.PreviousUnit) > 0:
-			refused[name] = errors.Join(why, errors.New("recovery pending: the interrupted update's previous version goes back once this is cleared"))
+			refused[name] = errors.Join(why, errors.New("recovery pending: podcd restores the interrupted update's previous version once this is cleared"))
 		case a.Managed:
-			refused[name] = errors.Join(why, errors.New("its update marker cannot be read: it is set aside, and Git's version applied, once this is cleared"))
+			refused[name] = errors.Join(why, errors.New("its update marker cannot be read. Once this is cleared, podcd moves the marker aside as .bad and applies Git's version"))
 		}
 	}
 	for name, a := range actual.Apps {
@@ -433,7 +433,7 @@ func refuseConflicts(desired *model.DesiredState, actual model.ActualState, rend
 // adoptionConflict: Git names an application podcd's ownership of is not established.
 func adoptionConflict(a model.ActualApp) error {
 	if a.Unverified() {
-		return errors.New("adoption conflict: " + a.WhyNotVerified() + "; Git's version is not applied over it")
+		return errors.New("adoption conflict: " + a.WhyNotVerified() + "; podcd does not apply Git's version over it")
 	}
 	return fmt.Errorf("adoption conflict: %w", foreignUnit(a.UnitFile))
 }
@@ -477,7 +477,7 @@ func (e *Engine) Plan(ctx context.Context) (Result, error) {
 	// As Reconcile plans it, from state.json read without the lock; nothing is saved.
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Warn("local state could not be read", "error", err)
+		e.log.Warn("could not read local state", "error", err)
 	}
 	e.failedRecreates(&st, desired, actual, false)
 	protected, resolveErr = refuseConflicts(&desired, actual, e.rend, e.prune(nil), protected, resolveErr)
@@ -506,7 +506,7 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Warn("local state could not be read", "error", err)
+		e.log.Warn("could not read local state", "error", err)
 	}
 	st.Host = e.ident.Host
 	st.MachineID = e.ident.MachineID
@@ -610,7 +610,7 @@ func (e *Engine) registryLogins(ctx context.Context, index *config.Index, prov *
 			// Vault down: keep the login already made, as the repository keeps its commit.
 			if last, ok := e.logins[reg.Server]; ok && errors.Is(err, secrets.ErrUnreachable) {
 				// The error stays out of the log: it comes from resolving a password.
-				e.log.Warn("vault unreachable, keeping the registry login already made", "server", reg.Server, "field", field)
+				e.log.Warn("vault unreachable, keeping the existing registry login", "server", reg.Server, "field", field)
 				logins = append(logins, last)
 				continue
 			}
@@ -714,7 +714,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 		// Nothing is started on a network that is gone. The reason is the planner's, for a restart after a recreate.
 		if nets, ok := strings.CutPrefix(action.Reason, "network "); ok && action.Type == model.ActionRestart && action.Kind != model.KindNetwork {
 			if i := slices.IndexFunc(strings.Split(strings.TrimSuffix(nets, " is recreated"), ", "), func(n string) bool { return lostNets[n] }); i >= 0 {
-				pending = append(pending, fmt.Errorf("application %q is down: a network it runs on is gone; the next pass creates the network again", action.App))
+				pending = append(pending, fmt.Errorf("application %q is down: a network it runs on is gone. The next pass creates the network again", action.App))
 				continue
 			}
 		}
@@ -722,7 +722,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 			// A late delete waits on updates moving off the network; one that rolled back or was not put back is
 			// still on it.
 			if action.Type == model.ActionDelete && (len(retries) > 0 || len(recovering) > 0) {
-				e.log.Info("network kept: an update this pass rolled back or was not put back", "network", action.App)
+				e.log.Info("keeping the network: an update in this pass rolled back, or podcd could not restore an application's previous version", "network", action.App)
 				continue
 			}
 			if err := e.applyNetwork(ctx, action); err != nil {
@@ -772,7 +772,7 @@ func (e *Engine) apply(ctx context.Context, plan model.Plan, desired model.Desir
 				if (rolledBack || retry) && ctx.Err() == nil {
 					hash := action.Application.SpecHash()
 					n := st.RecordRolledBack(*action.Application, rev, err, time.Now())
-					msg := "update failed, previous version back"
+					msg := "update failed, the previous version runs again"
 					if !rolledBack {
 						msg = "update failed"
 					}
@@ -825,9 +825,9 @@ func (e *Engine) degraded(st state.State, actual model.ActualState, manual bool)
 		if o := rec.OutOfSync; Degraded(rec, e.cfg.RetryLimit) && !manual && !e.degradedRetryDue(o) && !interrupted {
 			next := "on a new commit"
 			if at, err := time.Parse(time.RFC3339, o.At); err == nil && e.cfg.DegradedRetryInterval > 0 {
-				next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or on a new commit"
+				next = "at " + at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or on a new commit"
 			}
-			out[name] = fmt.Sprintf("version %s failed %d times, previous version runs; next try %s; podcd reconcile tries it now",
+			out[name] = fmt.Sprintf("version %s failed %d times and the previous version runs. podcd tries it again %s. podcd reconcile tries it now",
 				model.ShortRev(o.SpecHash), o.Attempts, next)
 		}
 	}
@@ -853,12 +853,12 @@ func (e *Engine) failedRecreates(st *state.State, desired model.DesiredState, ac
 		if manual || e.cfg.DegradedRetryInterval > 0 && (err != nil || time.Since(at) >= e.cfg.DegradedRetryInterval) {
 			continue
 		}
-		next := "on a change of it in Git"
+		next := "when it changes in Git"
 		if e.cfg.DegradedRetryInterval > 0 {
-			next = at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or " + next
+			next = "at " + at.Add(e.cfg.DegradedRetryInterval).Local().Format("2006-01-02 15:04") + " or " + next
 		}
 		cur := actual.Networks[name]
-		cur.RecreateFailed = fmt.Sprintf("its recreate failed (%s); next try %s; podcd reconcile tries it now", strings.SplitN(rec.Error, "\n", 2)[0], next)
+		cur.RecreateFailed = fmt.Sprintf("its recreate failed (%s). podcd tries again %s. podcd reconcile tries it now", strings.SplitN(rec.Error, "\n", 2)[0], next)
 		actual.Networks[name] = cur
 	}
 }
@@ -886,7 +886,7 @@ func (e *Engine) logDegraded(app string, o state.OutOfSync) {
 
 // degradedMessage says why an application is skipped.
 func degradedMessage(app, hash string, attempts int) string {
-	return fmt.Sprintf("application %s degraded: version %s failed %d times, previous version runs; waiting for a new commit or `podcd reconcile`", app, model.ShortRev(hash), attempts)
+	return fmt.Sprintf("application %s is degraded: version %s failed %d times and the previous version runs. podcd waits for degradedRetryInterval, a new commit, or `podcd reconcile`", app, model.ShortRev(hash), attempts)
 }
 
 // clearOutOfSync drops records whose application Git no longer wants at that version, or whose version is on disk
@@ -1002,7 +1002,7 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 	}
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Warn("local state could not be read", "error", err)
+		e.log.Warn("could not read local state", "error", err)
 	}
 	var actual model.ActualState
 	if slices.ContainsFunc(desired.Applications, func(a model.Application) bool { return st.Applications[a.Name].OutOfSync != nil }) {
@@ -1045,7 +1045,7 @@ func Degraded(rec state.AppRecord, retryLimit int) bool {
 func (e *Engine) Status(ctx context.Context) (Status, error) {
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Warn("local state could not be read", "error", err)
+		e.log.Warn("could not read local state", "error", err)
 	}
 	available, why := e.rt.Available(ctx)
 	s := Status{

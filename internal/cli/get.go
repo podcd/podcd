@@ -50,13 +50,15 @@ func newGetCommand(f *configFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get [KIND] [NAME]",
 		Short: "list what a repository defines",
-		Long: "Lists the documents in every repository the agent config points at, fetched the same way\n" +
-			"the agent fetches them. --repo to filter against a Host\n" +
+		Long: "Lists the documents in the repository the agent config points at. get fetches it the same\n" +
+			"way the agent does. --repo reads another repository instead: a name from the agent config,\n" +
+			"a local directory, or a git URL.\n" +
 			"KIND is one of pods, hosts, groups, environments, networks, configmaps, secrets,\n" +
-			"secretstores, externalsecrets, or all\n" +
-			"(the default). Specifying a  NAME will only show that document; add -o yaml to print it as written\n" +
-			"On a configured podcd instance, it will lists only what the instance is reconciling.\n" +
-			"Use --all to list every host's manifests and",
+			"secretstores, externalsecrets, or all (the default). With NAME, get shows only that\n" +
+			"document. Add -o yaml to print it as written in Git, or as rendered for a template.\n" +
+			"With a host (the agent's own, or --host), get lists only what that host uses and renders\n" +
+			"*.tpl templates with its values. Without a host, it skips templates and counts them.\n" +
+			"--all lists every host's documents.",
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind, name := "", ""
@@ -78,7 +80,7 @@ func newGetCommand(f *configFlags) *cobra.Command {
 				return err
 			}
 			for _, r := range src.offline {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: repository %q could not be refreshed; showing the commit already on disk\n", r)
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: podcd could not refresh repository %q and shows the commit already on disk\n", r)
 			}
 			// With a host, templates render with its values and the listing narrows to
 			// what it uses. An explicit --host must exist; an identity without a Host
@@ -122,7 +124,7 @@ func newGetCommand(f *configFlags) *cobra.Command {
 				if why != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d template(s) not listed: %v; pass --host to render them with another host's values\n", unrendered, why)
 				} else {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d template(s) not listed: pass --host to render them with that host's values\n", unrendered)
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d template(s) not listed because no host is set; pass --host to render them with a host's values\n", unrendered)
 				}
 			}
 
@@ -155,7 +157,7 @@ func newGetCommand(f *configFlags) *cobra.Command {
 		},
 	}
 	out.addFlag(cmd)
-	cmd.Flags().StringVar(&repo, "repo", "", "only this repository: a name from the agent config, a local directory, or a git URL to clone")
+	cmd.Flags().StringVar(&repo, "repo", "", "repository to read: a name from the agent config, a local directory, or a git URL to clone")
 	cmd.Flags().StringVar(&revision, "revision", "main", "branch, tag or commit to read when --repo is a git URL")
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "every host's documents, not only what the host uses")
 	return cmd
@@ -229,7 +231,7 @@ func loadIndex(ctx context.Context, f *configFlags, repo, revision string) (sour
 // notARepo explains what --repo accepts.
 func notARepo(env *environment, setupErr error) string {
 	if setupErr != nil {
-		return fmt.Sprintf("not a directory or git URL, and the agent config could not be read to look it up by name (%v)", setupErr)
+		return fmt.Sprintf("not a directory or git URL, and podcd could not read the agent config to look it up by name (%v)", setupErr)
 	}
 	return fmt.Sprintf("not the configured repository (%s), a directory, or a git URL", env.cfg.Repository.Name)
 }

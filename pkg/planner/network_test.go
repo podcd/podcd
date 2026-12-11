@@ -96,7 +96,7 @@ func TestChangedNetworkIsRecreatedAndItsPodsRestarted(t *testing.T) {
 	if got != "network:update:backend :restart:api :restart:worker" {
 		t.Fatalf("want recreate then restarts of the pods on it only, got %q", got)
 	}
-	if !strings.Contains(p.Actions[0].Reason, "recreated") {
+	if !strings.Contains(p.Actions[0].Reason, "recreates") {
 		t.Fatalf("reason: %q", p.Actions[0].Reason)
 	}
 	var details string

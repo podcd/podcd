@@ -578,7 +578,7 @@ func (r *mxRun) checkRollbacks() {
 		if a != nil && a.ctr != nil && a.ctr.state != "exited" {
 			continue
 		}
-		if !strings.Contains(ap.err.Error(), "putting the previous version back") {
+		if !strings.Contains(ap.err.Error(), "restoring the previous version") {
 			r.violate("inv3: %s ran %s before its failed update and runs nothing after it; the error does not say so: %s",
 				ap.app, model.ShortRev(ap.ranBefore), firstLine(ap.err.Error()))
 		}
@@ -590,7 +590,7 @@ func (r *mxRun) checkRestarted(ranBefore map[string]string) {
 	for _, name := range slices.Sorted(maps.Keys(ranBefore)) {
 		a := r.h.apps[name]
 		if a == nil || a.ctr != nil && a.ctr.state != "exited" || slices.ContainsFunc(r.h.applies, func(ap mxApplyRec) bool {
-			return ap.app == name && ap.err != nil && (ap.ranBefore != "" || strings.Contains(ap.err.Error(), "putting the previous version back"))
+			return ap.app == name && ap.err != nil && (ap.ranBefore != "" || strings.Contains(ap.err.Error(), "restoring the previous version"))
 		}) {
 			continue // gone with Git, or its own failed update, which inv3 judges
 		}
@@ -676,12 +676,12 @@ func (r *mxRun) checkEnd() {
 		}
 	}
 	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ") &&
-		(!a.marker.corrupt || !strings.Contains(r.lastErr, "its update marker cannot be read: it is set aside")) &&
-		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
+		(!a.marker.corrupt || !strings.Contains(r.lastErr, "its update marker cannot be read. Once this is cleared, podcd moves the marker aside")) &&
+		!strings.Contains(r.lastErr, "restoring the version that an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
 	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net" || r.c.git == "delete-keep" // api dropped, unpruned: foreign
-	if strings.Contains(r.lastErr, "waiting until it leaves") && !untouchable {
+	if strings.Contains(r.lastErr, "podcd waits until it leaves") && !untouchable {
 		r.violate("inv1: a network waits for a refused or foreign app, but there is none: %s", firstLine(r.lastErr))
 	}
 	if strings.Contains(r.lastErr, "is attached and podcd does not manage it") && !untouchable && r.c.host != "invisible-on-net" {
@@ -766,7 +766,7 @@ func (r *mxRun) checkVisible() {
 // inv6: a failed recovery of an interrupted update stops only its own app.
 func (r *mxRun) stuck(name, what string) {
 	if name != "api" && r.settled && strings.Contains(r.lastErr, "applying api") && strings.Contains(r.lastErr, "injected") &&
-		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api") {
+		!strings.Contains(r.lastErr, "restoring the version that an interrupted update of api") {
 		r.design = append(r.design, fmt.Sprintf("inv6: %s %s: api's failure stops every pass first: %s", name, what, firstLine(r.lastErr)))
 		return
 	}

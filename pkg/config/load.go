@@ -216,7 +216,7 @@ func (d *Documents) addDocuments(repo, path string, data []byte, rendered bool) 
 			return fmt.Errorf("%s: kind %s has no metadata.name", src, env.Kind)
 		}
 		if rendered && !deployable(env.Kind) {
-			return fmt.Errorf("%s: a template may only render a Pod, ConfigMap, Secret, ExternalSecret or Network, not a %s: a Host, Group or Environment decides which values a host gets, so it cannot depend on them", src, env.Kind)
+			return fmt.Errorf("%s: a template may only render a Pod, ConfigMap, Secret, ExternalSecret or Network, not a %s. A Host, Group or Environment decides which values a host gets, so it cannot depend on them", src, env.Kind)
 		}
 		if err := d.add(env, src); err != nil {
 			return err
@@ -258,7 +258,7 @@ func (d *Documents) add(env document, src Source) error {
 		case KindSecret:
 			return addObject(d.Secrets, env.Kind, name, src, nil)
 		}
-		return fmt.Errorf("%s: kind %q is not supported from apiVersion v1 (Pod, ConfigMap, Secret are)", src, env.Kind)
+		return fmt.Errorf("%s: kind %q is not supported from apiVersion v1, only Pod, ConfigMap and Secret are", src, env.Kind)
 	case ExternalSecretsAPIVersion:
 		switch env.Kind {
 		case KindSecretStore:
@@ -266,7 +266,7 @@ func (d *Documents) add(env document, src Source) error {
 		case KindExternalSecret:
 			return addSpec(d.ExternalSecrets, env.Kind, name, src)
 		}
-		return fmt.Errorf("%s: kind %q is not supported from apiVersion %s (SecretStore, ExternalSecret are)", src, env.Kind, ExternalSecretsAPIVersion)
+		return fmt.Errorf("%s: kind %q is not supported from apiVersion %s, only SecretStore and ExternalSecret are", src, env.Kind, ExternalSecretsAPIVersion)
 	default:
 		return fmt.Errorf("%s: apiVersion %q is not supported (want %s, %s, or %s)", src, env.APIVersion, APIVersion, CoreAPIVersion, ExternalSecretsAPIVersion)
 	}
