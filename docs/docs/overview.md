@@ -30,7 +30,7 @@ Per application of the `Host`, desired against actual:
 
 The whole model in tables: [State and reconciliation model](reconciliation.md).
 
-podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header names the application (docker: a record), or a valid update marker in its `stateDir` whose unit is podcd's or absent. Container labels alone are not: they name no agent. A marker under a unit without podcd's header is reported (`recovery pending`), never adopted: the application stays foreign.
+podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header mentions the application (docker: a record), or a valid update marker in its `stateDir` whose unit is podcd's or absent. Container labels alone are not: they don't mention an agent. A marker under a unit without podcd's header is reported (`recovery pending`), never adopted: the application stays foreign.
 
 | Class | Evidence | Behaviour |
 |---|---|---|
@@ -41,8 +41,8 @@ podcd acts only on an application whose ownership is established: a unit file in
 
 - An extraneous application back in Git is managed again.
 - A foreign application keeps its `adoption conflict` until it is removed by hand, or its podcd header is restored.
-- Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message names what is left: the containers with their pod (docker: project), a marker by its path, with why podcd cannot use it. podcd puts nothing back from such a marker, and it may hold the only copy of the previous manifest: keep what is still needed before deleting it. It suggests no removal of the containers: another podcd configuration may own them, so identify the one that does first.
-- Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers name, or a unit file whose header names one application while its file name and the containers' labels name another.
+- Only container labels, a marker set aside as `.bad`, or a marker that cannot be read with no unit: `ownership not verified`. Never pruned or removed: in `podcd plan`, `podcd status`, `podcd prune` and `podcd remove`. The message mentions what is left: the containers with their pod (docker: project), a marker by its path, with why podcd cannot use it. podcd puts nothing back from such a marker, and it may hold the only copy of the previous manifest: keep what is still needed before deleting it. It suggests no removal of the containers: another podcd configuration may own them, so identify the one that does first.
+- Evidence that disagrees is an `ownership conflict`, refused and reported: a unit file without podcd's header whose application podcd-labelled containers mention, or a unit file whose header mentions one application while its file name and the containers' labels mention another.
 - An update marker whose unit on disk is neither the one it replaced nor the one it wrote is a `recovery conflict`: kept, the application refused. A marker of an earlier podcd (version 1) is recovered when the unit on disk is the one it replaced, or none.
 - A network is podcd's only by its `.network` unit in `unitDir` (docker: its record). One that only carries podcd's label is not: never removed or recreated.
 - A network is never removed or recreated while something podcd may not stop is on it: an application that is not managed (extraneous, foreign or in conflict), a container no application of this config owns, or an application that runs with no runnable version on disk. It is `held` in `podcd plan`, with why: nothing on it is stopped, and the pass fails. A new network that needs the subnet of a network in use is held the same way. See [Networks](configuration/networks.md#what-podcd-will-not-touch).
@@ -63,9 +63,9 @@ podcd acts only on an application whose ownership is established: a unit file in
 
 Every agent of a user labels its containers and networks the same way. Labels alone establish no ownership, of an application or of a network, but agents sharing a `unitDir` or `stateDir` treat each other's applications and networks as their own. To run more than one agent anyway:
 
-- Give each its own `unitDir` and `stateDir`. An agent then never prunes or removes on labels alone: another agent's applications and networks are `ownership not verified` or foreign, with `prune: true`, `remove --all` and `teardown` too.
-- Declare each application name in one agent only. A name another agent runs is an `adoption conflict`.
-- Keep `prune: false` on every agent but one: no test yet runs two agents with `prune: true` ([#78](https://github.com/podcd/podcd/issues/78)).
+- Give each its own `unitDir` and `stateDir`. An agent then never prunes or removes anything based on labels alone: it sees another agent's applications and networks as `ownership not verified` or foreign, even with `prune: true`, `remove --all` or `teardown`.
+- Declare each application name in one agent only. If Git mentions a name another agent runs, podcd reports an `adoption conflict`.
+- Keep `prune: false` on every agent but one: no test runs two agents with `prune: true` yet ([#78](https://github.com/podcd/podcd/issues/78)).
 
 ## State
 
@@ -102,7 +102,7 @@ Degraded: retried every `degradedRetryInterval` (default `1h`; `0s`: never, like
 The port is bound once, at start. If that fails, the agent logs it and reconciles without metrics; restart the agent after freeing the port.
 
 :::warning
-The endpoint has no authentication and names the host, the version and every application. Keep it on loopback; bind another address only on a network you trust.
+The endpoint has no authentication and mentions the host, the version and every application. Keep it on loopback; bind another address only on a network you trust.
 :::
 
 - Containerized agent (`examples/quadlet`): it has its own loopback. Set `metricsAddress: 0.0.0.0:9464` and publish it with `PublishPort=127.0.0.1:9464:9464`.
@@ -136,7 +136,7 @@ Per repository, in `state.json` and `podcd_repository_info`:
 | `last_attempt_revision` | commit the target resolved to on the last reconcile: what podcd tried to deploy (`lastAttempt.revisions`) |
 | `last_success_revision` | commit of the last successful reconcile, applied and healthy: what the host runs (`lastSuccess.revisions`) |
 
-`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then names a commit that application does not run.
+`podcd_repository_behind` is 1 while the last attempt and the last success differ: a newer commit has not reconciled successfully yet. Also 1 while an application is out of sync: a pass that skips a degraded application succeeds, so `last_success_revision` then mentions a commit that application does not run.
 
 - While the remote is unreachable, podcd compares against the commit on disk: check `podcd_repository_offline` too.
 - It reads 0 when the last reconcile failed before the commit was known, e.g. on an authentication error.
