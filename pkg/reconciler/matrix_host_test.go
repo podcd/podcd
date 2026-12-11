@@ -242,17 +242,17 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 				cur.ManifestContent = a.manifest
 			}
 			if a.unit2 != nil { // the first file's content is kept, the second's appended
-				cur.Conflict = fmt.Sprintf("two unit files: %s and /units/podcd-%s2.kube; remove one", cur.UnitFile, name)
+				cur.Conflict = fmt.Sprintf("two unit files: %s and /units/podcd-%s2.kube. Remove one", cur.UnitFile, name)
 				cur.UnitContent = slices.Concat(a.unit, []byte("\n"), a.unit2)
 			}
 		}
 		if a.bad {
-			cur.Leftovers = []string{"set-aside update marker /kube/." + name + ".update.bad (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: keep what is still needed, then delete it)"}
+			cur.Leftovers = []string{"update marker /kube/." + name + ".update.bad, which podcd moved aside (podcd restores nothing from it. It may hold the only copy of the previous manifest and its secrets. Keep what you still need, then delete it)"}
 		}
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit
 			if a.recoveryConflict() && cur.Conflict == "" {
-				cur.Conflict = "recovery conflict: update marker /kube/." + name + ".update matches neither the unit it replaced nor the one it wrote"
+				cur.Conflict = "recovery conflict: update marker /kube/." + name + ".update matches neither the unit it replaced nor the one it wrote. Remove the marker, or restore the unit by hand"
 			}
 		}
 		if c := a.ctr; c != nil && (!a.foreign || a.labelled) {
@@ -341,7 +341,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 		a.marker, a.bad = nil, true
 		defer func() {
 			if err == nil {
-				err = mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+				err = mxWarning{fmt.Errorf("update marker /kube/.%[1]s.update: not a marker this podcd wrote. podcd moved it to /kube/.%[1]s.update.bad and does not restore its version", app.Name)}
 			}
 		}()
 	}
@@ -357,7 +357,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 				a.marker, carried = m, true
 				defer func() {
 					if err != nil {
-						err = mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)}
+						err = mxRecovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w\n%w", app.Name, recoverErr, err)}
 					}
 					if err == nil || restored {
 						a.marker = nil
@@ -395,7 +395,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if out == "cancelled" {
 		startErr = errors.Join(startErr, ctx.Err())
 	}
-	down := fmt.Errorf("%w\nputting the previous version back: no runnable version on disk; %s is down", startErr, app.Name)
+	down := fmt.Errorf("%w\nrestoring the previous version: no runnable version on disk, so %s is down", startErr, app.Name)
 	if !hasOld {
 		a.ctr = nil
 		if h.docker && (oldManifest != nil || oldUnit != nil) {
@@ -406,11 +406,11 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	a.ctr = nil
 	a.unit, a.manifest = oldUnit, oldManifest
 	if out == "restore-failed" {
-		return fmt.Errorf("%w\nputting the previous version back: injected: restore failed", startErr)
+		return fmt.Errorf("%w\nrestoring the previous version: injected: restore failed", startErr)
 	}
 	if h.docker || wasRunning { // docker's restore always plays the old manifest
 		if err := h.start(app.Name, a.unit, a.manifest); err != nil {
-			return fmt.Errorf("%w\nputting the previous version back: %w", startErr, err)
+			return fmt.Errorf("%w\nrestoring the previous version: %w", startErr, err)
 		}
 		restored = true
 		return mxRolledBack{fmt.Errorf("%w\nthe previous version runs again", startErr)}
@@ -419,7 +419,7 @@ func (h *mxHost) Apply(ctx context.Context, app model.Application) (err error) {
 	if oldUnit == nil || len(oldManifest) == 0 { // podman: the files go back, but they cannot run
 		return down
 	}
-	return mxRolledBack{fmt.Errorf("%w\nthe previous version is back, stopped as it was", startErr)}
+	return mxRolledBack{fmt.Errorf("%w\npodcd restored the previous version, which stays stopped as it was", startErr)}
 }
 
 type mxRolledBack struct{ error }
@@ -453,7 +453,7 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 	a := h.apps[name]
 	if m := a.marker; m != nil && m.corrupt { // podman: moved aside; the unit on disk, if any, restarts
 		a.marker, a.bad = nil, true
-		warn := mxWarning{errors.New("update marker: not a marker this podcd wrote: moved aside")}
+		warn := mxWarning{fmt.Errorf("update marker /kube/.%[1]s.update: not a marker this podcd wrote. podcd moved it to /kube/.%[1]s.update.bad and does not restore its version", name)}
 		if a.unit == nil {
 			return warn
 		}
@@ -467,7 +467,7 @@ func (h *mxHost) Restart(_ context.Context, name string) error {
 		a.unit, a.manifest = m.unit, m.manifest
 		if m.wasRunning {
 			if err := h.start(name, a.unit, a.manifest); err != nil {
-				return mxRecovery{fmt.Errorf("putting back the version an interrupted update of %s replaced: %w", name, err)}
+				return mxRecovery{fmt.Errorf("restoring the version that an interrupted update of %s replaced: %w", name, err)}
 			}
 		}
 		a.marker = nil
@@ -563,7 +563,7 @@ func (h *mxHost) ApplyNetwork(_ context.Context, net model.Network) error {
 				return fmt.Errorf("%w; %w: %w", err, runtime.ErrNetworkLost, rerr)
 			}
 		}
-		return fmt.Errorf("%w; the previous network is back", err)
+		return fmt.Errorf("%w. podcd restored the previous network", err)
 	}
 	if h.docker {
 		if n.exists {

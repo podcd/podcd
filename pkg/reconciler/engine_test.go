@@ -412,8 +412,8 @@ func TestReconcileAppliesIndependentAppsWhenSecretProvisioningFails(t *testing.T
 // a conflicting application Git no longer declares is touched.
 func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b; remove one"}
-	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d; remove one"}
+	rt.apps["api"] = model.ActualApp{Name: "api", Managed: true, Conflict: "two unit files: a and b. Remove one"}
+	rt.apps["gone"] = model.ActualApp{Name: "gone", Managed: true, Conflict: "two unit files: c and d. Remove one"}
 	e, _ := newTestEngine(t, rt, twoApps)
 
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
@@ -429,7 +429,7 @@ func TestAConflictingUnitRefusesThatApplicationOnly(t *testing.T) {
 // An application refused already (its secret) that also has conflicting unit files keeps both reasons.
 func TestAConflictKeepsAnEarlierRefusal(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.apps["needs-secret"] = model.ActualApp{Name: "needs-secret", Managed: true, Conflict: "two unit files: a and b. Remove one"}
 	e, _ := newTestEngine(t, rt, appWithUnavailableExternalSecret)
 
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
@@ -595,7 +595,7 @@ func TestARefusedApplicationIsNoAttempt(t *testing.T) {
 	e.cfg.RetryLimit = 0
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
 	cur := rt.apps["api"]
-	cur.Conflict = "two unit files: a and b; remove one"
+	cur.Conflict = "two unit files: a and b. Remove one"
 	rt.apps["api"] = cur
 	for _, opts := range []Options{{}, {Manual: true}} {
 		_, err := e.Reconcile(context.Background(), opts)
@@ -688,7 +688,7 @@ func TestARestartOfADroppedApplicationBlocksNoOther(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		fail bool
-	}{{errors.New("putting back the version an interrupted update of old replaced: injected"), true}, {fmt.Errorf("moved aside: %w", runtime.ErrWarning), false}} {
+	}{{errors.New("restoring the version that an interrupted update of old replaced: injected"), true}, {fmt.Errorf("moved aside: %w", runtime.ErrWarning), false}} {
 		rt := newFakeRuntime()
 		rt.restartErr = c.err
 		e, _ := newTestEngine(t, rt, oneApp)

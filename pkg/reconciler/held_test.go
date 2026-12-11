@@ -167,7 +167,7 @@ func TestAFailedRecreatePutsThePreviousNetworkBackAndIsNotRepeated(t *testing.T)
 			h := r.h
 			h.failCreates = 1
 			r.pass("reconcile")
-			if !strings.Contains(r.lastErr, `network "front" stays pending`) || !strings.Contains(r.lastErr, "the previous network is back") ||
+			if !strings.Contains(r.lastErr, `network "front" stays pending`) || !strings.Contains(r.lastErr, "podcd restored the previous network") ||
 				!h.nets["front"].exists || h.nets["front"].subnet != "10.89.1.0/24" || len(h.netStops) != 2 ||
 				h.apps["api"].ctr == nil || h.apps["api"].ctr.state != "running" || h.apps["cache"].ctr == nil || h.apps["cache"].ctr.state != "running" {
 				t.Fatalf("want the old network back and both apps started on it: %s\n%s", r.lastErr, h.snapshot())
@@ -189,7 +189,7 @@ func TestAFailedRecreatePutsThePreviousNetworkBackAndIsNotRepeated(t *testing.T)
 			h.failCreates = 1
 			r.store.advance(mxRetry) // due again: one more try, one more outage, held again
 			r.pass("reconcile")
-			if len(h.netStops) != 2 || !strings.Contains(r.lastErr, "the previous network is back") {
+			if len(h.netStops) != 2 || !strings.Contains(r.lastErr, "podcd restored the previous network") {
 				t.Fatalf("want one more try after degradedRetryInterval: stops %v, error %q", h.netStops, r.lastErr)
 			}
 			r.pass("reconcile")
@@ -230,7 +230,7 @@ func TestAFailedRecreateThatLosesTheNetworkStartsNothingOnIt(t *testing.T) {
 			}
 
 			h.failCreates, h.calls, h.netStops = 1, nil, nil // the new network is refused again, the old one is created
-			if _, err = r.e.Reconcile(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "the previous network is back") ||
+			if _, err = r.e.Reconcile(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "podcd restored the previous network") ||
 				len(h.netStops) > 0 || !h.nets["front"].exists || h.nets["front"].subnet != "10.89.1.0/24" || down("api") || down("cache") {
 				t.Fatalf("want the old network created and both apps started, nothing stopped: %v, stops %v\n%s", err, h.netStops, h.snapshot())
 			}

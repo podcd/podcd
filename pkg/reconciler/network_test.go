@@ -245,7 +245,7 @@ func TestRemoveResultEmptyCountsNetworks(t *testing.T) {
 // Two unit files for one network refuse the applications on it only; the network is left alone.
 func TestAConflictingNetworkRefusesItsApplicationsOnly(t *testing.T) {
 	rt := newFakeRuntime()
-	rt.networks["backend"] = model.ActualNetwork{Name: "backend", Managed: true, Conflict: "two unit files: a and b; remove one"}
+	rt.networks["backend"] = model.ActualNetwork{Name: "backend", Managed: true, Conflict: "two unit files: a and b. Remove one"}
 	e, _ := newTestEngine(t, rt, strings.Replace(twoAppsOnANetwork, "  name: web\n  annotations: {io.podcd.networks: backend}\n", "  name: web\n", 1))
 
 	_, err := e.Reconcile(context.Background(), Options{SkipHealth: true})
@@ -285,7 +285,7 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 
 	// A marker that cannot be read, and no unit: nothing goes back, and the refusal does not promise it.
 	actual.Apps["api"] = model.ActualApp{Name: "api", UnitFileHash: model.InterruptedUpdate,
-		Leftovers: []string{"update marker /kube/.api.update: unexpected end of JSON input (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: fix what stops the read, or keep what is still needed and delete it)"}}
+		Leftovers: []string{"update marker /kube/.api.update: unexpected end of JSON input (podcd restores nothing from it. It may hold the only copy of the previous manifest and its secrets. Fix what stops podcd from reading it, or keep what you still need and delete it)"}}
 	desired.Applications = []model.Application{{Name: "api", Networks: []string{"front"}}}
 	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || strings.Contains(err.Error(), "recovery pending") ||
@@ -412,8 +412,8 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 // An application Git names that only containers name on the host: the refusal says what is left, and suggests no
 // removal.
 func TestAnAdoptionConflictNamesWhatIsLeft(t *testing.T) {
-	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}).Error()
-	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything); podcd does not apply Git's version over it"
+	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration. Find the one that owns them before you remove anything)"}}).Error()
+	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration. Find the one that owns them before you remove anything); podcd does not apply Git's version over it"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
 	}

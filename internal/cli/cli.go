@@ -160,7 +160,7 @@ func withEngineArgs(f *configFlags, body func(context.Context, *environment, *co
 }
 
 // interruptContext is canceled by the first SIGINT, SIGTERM or SIGHUP. A second one gets the default action and
-// ends the process, so a slow shutdown (an apply putting the previous version back, logins being revoked) can be
+// ends the process, so a slow shutdown (an apply restoring the previous version, logins being revoked) can be
 // cut short. SIGHUP: a closed terminal must also end git, which runs in its own process group.
 func interruptContext() (context.Context, context.CancelFunc) {
 	sigs := []os.Signal{syscall.SIGTERM}
