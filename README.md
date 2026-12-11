@@ -6,6 +6,13 @@
 
 <p align="center">A Git-driven reconciler for Linux workloads.</p>
 <p align="center"><a href="https://podcd.github.io/podcd/">Documentation</a></p>
+<p align="center">
+  <a href="https://github.com/podcd/podcd/actions/workflows/ci.yml"><img src="https://github.com/podcd/podcd/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/podcd/podcd/actions/workflows/release.yml"><img src="https://github.com/podcd/podcd/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+  <a href="https://github.com/podcd/podcd/releases/latest"><img src="https://img.shields.io/github/v/release/podcd/podcd" alt="Latest release"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/podcd/podcd" alt="Go version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+</p>
 
 An agent on each host compiles the Git repository for that host and runs its pods, networks and secrets with Quadlet and systemd, or [Docker](https://podcd.github.io/podcd/configuration/docker). No control plane.
 
