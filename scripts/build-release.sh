@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile podcd for release and package it for
-# GitHub Releases. Invoked by semantic-release (see .releaserc.json) with
+# Cross-compile podcd for release and package it, with bootstrap.sh, for
+# GitHub Releases. Run by the release workflow from the release tag, with
 # VERSION set to the version being released.
 #
 # usage: VERSION=1.2.3 scripts/build-release.sh
@@ -27,6 +27,8 @@ for platform in $PLATFORMS; do
   ( cd "$OUT" && sha256sum "$archive" > "$archive.sha256" )
   rm -rf "$workdir"
 done
+
+cp deploy/bootstrap.sh "$OUT/bootstrap.sh"
 
 echo "release artifacts:"
 ls -la "$OUT"

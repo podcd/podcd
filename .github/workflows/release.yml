@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# One release at a time, so :latest and the Latest release always end on the newest version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,21 +28,94 @@ jobs:
 
       - run: make test
 
+  # Tags the release and opens it as a draft. The only job that runs npm: it gets no package write,
+  # no OIDC token and no build, and installs the tooling from .github/release/package-lock.json.
   release:
     needs: test
     runs-on: ubuntu-latest
     permissions:
-      contents: write # tag and GitHub release
-      packages: write # push the image to ghcr.io
+      contents: write # release tag and draft release
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: true # zizmor: ignore[artipacked] semantic-release pushes the release tag
+          persist-credentials: false # semantic-release pushes the tag with GITHUB_TOKEN from its env
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/release
+
+      - id: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "$(git tag --points-at HEAD --list 'v*')" ]; then
+            echo "this commit is already released"
+            exit 0
+          fi
+          .github/release/node_modules/.bin/semantic-release
+          tag="$(git tag --points-at HEAD --list 'v*' | head -n1)"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  # Builds the archives and bootstrap.sh from the tag, attests them, attaches them to the draft and
+  # publishes it. Published releases are immutable. If this job fails, re-run it: it replaces the
+  # draft's assets.
+  binaries:
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload assets, publish the draft
+      id-token: write # sign the attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # a release is built from nothing that other jobs wrote
+
+      - run: scripts/build-release.sh
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/release/*.tar.gz
+            dist/release/bootstrap.sh
+
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v$VERSION" dist/release/* --clobber
+          gh release edit "v$VERSION" --draft=false --latest
+
+  image:
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
+      id-token: write # sign the attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -47,10 +125,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Release
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+      - id: push
+        run: scripts/publish-image.sh
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          extra_plugins: |
-            @semantic-release/exec@6
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          subject-name: ghcr.io/podcd/podcd
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
