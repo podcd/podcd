@@ -279,7 +279,7 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 	}
 	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "must be recreated, but refused or foreign application legacy uses it") ||
-		!strings.Contains(err.Error(), "recovery pending: the interrupted update's previous version goes back once this is cleared") {
+		!strings.Contains(err.Error(), "recovery pending: podcd restores the interrupted update's previous version once this is cleared") {
 		t.Errorf("want api refused for the held network, its recovery pending, got %v", err)
 	}
 
@@ -371,7 +371,7 @@ func TestADroppedNetworkThatStaysSaysWhy(t *testing.T) {
 	}
 	foreign := model.ActualState{Apps: map[string]model.ActualApp{"legacy": {Name: "legacy", UnitFile: "/units/podcd-legacy.kube", UnitContent: on}},
 		Networks: map[string]model.ActualNetwork{"front": network}}
-	held := `Git dropped it, but foreign application legacy uses it; waiting until it leaves`
+	held := `Git dropped it, but foreign application legacy uses it, so podcd waits until it leaves`
 	if got, err := reason(foreign, true); got != "held: "+held || err == nil || !strings.Contains(err.Error(), `network "front" is held: `+held) {
 		t.Errorf("pruning, a foreign application: want front held in the plan and the pass error, got %q, %v", got, err)
 	}
@@ -404,7 +404,7 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 	policy := &config.ProvisioningError{Applications: map[string]error{"api": errors.New("refused by the pod policy")}}
 	_, err = refuseConflicts(&desired, actual, rend, true, map[string]bool{"api": true}, policy)
 	if len(desired.Networks) != 0 || !errors.As(err, new(*config.ProvisioningError)) ||
-		!strings.Contains(fmt.Sprint(err), `network "front" is held: it must be recreated, but refused or foreign application legacy uses it; waiting until it leaves`) {
+		!strings.Contains(fmt.Sprint(err), `network "front" is held: it must be recreated, but refused or foreign application legacy uses it, so podcd waits until it leaves`) {
 		t.Errorf("want front held with its reason, api still refused; got networks %v, error %v", desired.Networks, err)
 	}
 }
@@ -413,7 +413,7 @@ func TestAHeldNetworkWithoutAppsOfGitStays(t *testing.T) {
 // removal.
 func TestAnAdoptionConflictNamesWhatIsLeft(t *testing.T) {
 	got := adoptionConflict(model.ActualApp{Name: "api", Leftovers: []string{"containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything)"}}).Error()
-	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration: identify the one that owns them before removing anything); Git's version is not applied over it"
+	want := "adoption conflict: ownership not verified: no podcd unit file of this configuration mentions it, only containers api-api of pod api (they may belong to another podcd configuration. Find the one that owns them before you remove anything); podcd does not apply Git's version over it"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
 	}

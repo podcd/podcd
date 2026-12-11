@@ -288,7 +288,7 @@ func TestANetworkNeverTakesTheSubnetOfANetworkInUse(t *testing.T) {
 // pass error names both.
 func TestANetworkUnderAnAppWithNoRunnableVersionIsHeld(t *testing.T) {
 	fx := newMxFixture(t)
-	why := `it must be recreated, but "api" runs with no runnable version on disk; its update goes first`
+	why := `it must be recreated, but "api" runs with no runnable version on disk, so podcd updates it first`
 	held := `network "front" is held: ` + why
 	for _, rt := range mxRuntimes {
 		t.Run(rt+"/the update clears it", func(t *testing.T) {

@@ -676,12 +676,12 @@ func (r *mxRun) checkEnd() {
 		}
 	}
 	if a := r.h.apps["api"]; a != nil && a.marker != nil && !strings.Contains(r.lastErr, "recovery pending: ") &&
-		(!a.marker.corrupt || !strings.Contains(r.lastErr, "its update marker cannot be read: it is set aside")) &&
+		(!a.marker.corrupt || !strings.Contains(r.lastErr, "its update marker cannot be read. Once this is cleared, podcd moves the marker aside")) &&
 		!strings.Contains(r.lastErr, "putting back the version an interrupted update of api replaced") {
 		r.violate("inv3: api's interrupted update never put its previous version back, and the error does not say why")
 	}
 	untouchable := slices.Contains(mxRefused, r.c.host) || r.c.host == "foreign-on-net" || r.c.git == "delete-keep" // api dropped, unpruned: foreign
-	if strings.Contains(r.lastErr, "waiting until it leaves") && !untouchable {
+	if strings.Contains(r.lastErr, "podcd waits until it leaves") && !untouchable {
 		r.violate("inv1: a network waits for a refused or foreign app, but there is none: %s", firstLine(r.lastErr))
 	}
 	if strings.Contains(r.lastErr, "is attached and podcd does not manage it") && !untouchable && r.c.host != "invisible-on-net" {

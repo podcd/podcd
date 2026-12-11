@@ -27,7 +27,7 @@ func Acquire(path string) (*Lock, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another reconcile is already running (lock %s held): %w", path, ErrLockHeld)
+			return nil, fmt.Errorf("another pass or podcd command is already running (lock %s): %w", path, ErrLockHeld)
 		}
 		return nil, fmt.Errorf("locking %s: %w", path, err)
 	}

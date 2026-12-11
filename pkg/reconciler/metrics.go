@@ -18,7 +18,7 @@ import (
 func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 	st, err := e.store.Load()
 	if err != nil {
-		e.log.Debug("local state could not be read", "error", err)
+		e.log.Debug("could not read local state", "error", err)
 	}
 	var b strings.Builder
 	gauge := func(name, help string) {
@@ -44,7 +44,7 @@ func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 	if a := st.LastSuccess; a != nil {
 		succeeded = a.Revisions[r.Name]
 	}
-	gauge("podcd_repository_info", "Always 1: the revision agent.yaml targets and the commits of the last reconcile and the last successful one.")
+	gauge("podcd_repository_info", "Always 1. The labels hold the revision agent.yaml targets and the commits of the last reconcile and of the last successful one.")
 	fmt.Fprintf(&b, "podcd_repository_info{repository=%s,target_revision=%s,last_attempt_revision=%s,last_success_revision=%s} 1\n",
 		label(r.Name), label(r.Revision), label(attempted), label(succeeded))
 	// A degraded application is skipped by a successful pass: the success alone does not mean the commit runs.
@@ -69,14 +69,14 @@ func (e *Engine) WriteMetrics(w io.Writer, version string) error {
 		}
 	}
 
-	gauge("podcd_application_out_of_sync", "1 while the application does not run Git's version, for that reason: rolled_back (its update failed, the previous version runs again).")
+	gauge("podcd_application_out_of_sync", "1 while the application does not run Git's version, for the given reason. rolled_back means its update failed and the previous version runs again.")
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
 		o := st.Applications[name].OutOfSync
 		for _, reason := range state.OutOfSyncReasons {
 			fmt.Fprintf(&b, "podcd_application_out_of_sync{application=%s,reason=%s} %d\n", label(name), label(reason), bit(o != nil && o.Reason == reason))
 		}
 	}
-	gauge("podcd_application_degraded", "1 if the out-of-sync version used up retryLimit; tried only every degradedRetryInterval.")
+	gauge("podcd_application_degraded", "1 if the out-of-sync version used up retryLimit. podcd then tries it again only every degradedRetryInterval.")
 	for _, name := range slices.Sorted(maps.Keys(st.Applications)) {
 		fmt.Fprintf(&b, "podcd_application_degraded{application=%s} %d\n", label(name), bit(Degraded(st.Applications[name], e.cfg.RetryLimit)))
 	}

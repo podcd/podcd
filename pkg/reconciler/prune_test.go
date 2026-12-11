@@ -221,7 +221,7 @@ func TestRemoveHoldsTheReconcileLock(t *testing.T) {
 	defer lock.Release()
 
 	if _, err := e.Remove(context.Background(), []string{"api"}, false); err == nil ||
-		!strings.Contains(err.Error(), "another reconcile") {
+		!strings.Contains(err.Error(), "another pass or podcd command") {
 		t.Fatalf("remove must not run alongside a reconcile, got: %v", err)
 	}
 }

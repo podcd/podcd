@@ -792,14 +792,14 @@ func TestTheSwitchToDegradedIsWarnedOnce(t *testing.T) {
 	warned := func(pass string, want int) {
 		t.Helper()
 		_, _ = e.Reconcile(context.Background(), Options{})
-		if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != want {
+		if got := strings.Count(logs.String(), "level=WARN msg=\"application api is degraded"); got != want {
 			t.Errorf("%s: %d degraded WARNs, want %d\n%s", pass, got, want, logs.String())
 		}
 	}
 	warned("first rollback", 0)
 	warned("second rollback", 1)
 	warned("skipped", 1)
-	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api degraded") {
+	if !strings.Contains(logs.String(), "level=DEBUG msg=\"application api is degraded") {
 		t.Errorf("a skip after the WARN is not at DEBUG:\n%s", logs.String())
 	}
 
@@ -835,7 +835,7 @@ func TestPlanShowsADegradedApplication(t *testing.T) {
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded at once
 	st, _ := e.store.Load()
 	at, _ := time.Parse(time.RFC3339, st.Applications["api"].OutOfSync.At)
-	next := "next try " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
+	next := "tries it again at " + at.Add(time.Hour).Local().Format("2006-01-02 15:04")
 	for _, want := range []model.ActionType{model.ActionNoOp, model.ActionRestart} {
 		res, err := e.Plan(context.Background())
 		if err != nil {
@@ -881,7 +881,7 @@ func TestReconcileRefusesToRunTwiceAtOnce(t *testing.T) {
 	defer lock.Release()
 
 	if _, err := e.Reconcile(context.Background(), Options{}); err == nil ||
-		!strings.Contains(err.Error(), "another reconcile") {
+		!strings.Contains(err.Error(), "another pass or podcd command") {
 		t.Fatalf("a second reconcile must refuse to start, got: %v", err)
 	}
 }
@@ -1095,7 +1095,7 @@ func TestASecondDegradationIsWarnedAgain(t *testing.T) {
 	writeRepo(t, repo, oneApp)
 	rt.applyErr = fmt.Errorf("failed: %w", runtime.ErrRolledBack)
 	_, _ = e.Reconcile(context.Background(), Options{}) // degraded again
-	if got := strings.Count(logs.String(), "level=WARN msg=\"application api degraded"); got != 2 {
+	if got := strings.Count(logs.String(), "level=WARN msg=\"application api is degraded"); got != 2 {
 		t.Fatalf("%d degraded WARNs, want 2\n%s", got, logs.String())
 	}
 }
@@ -1128,7 +1128,7 @@ func TestPlanWarnsWhenStateCannotBeRead(t *testing.T) {
 	if _, err := e.Plan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"local state could not be read\"") {
+	if !strings.Contains(logs.String(), "level=WARN msg=\"could not read local state\"") {
 		t.Fatalf("no WARN:\n%s", logs.String())
 	}
 }

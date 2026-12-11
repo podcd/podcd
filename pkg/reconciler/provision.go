@@ -243,7 +243,7 @@ func newVaultSecretFetcher(spec *config.VaultStoreProvider, resolver *secrets.Re
 		t := spec.Auth.TokenSecretRef
 		opts.Token = func(ctx context.Context) (string, error) { return resolver.Resolve(ctx, t.Name) }
 	default:
-		return nil, fmt.Errorf("vault: no auth method configured (want appRole or tokenSecretRef)")
+		return nil, fmt.Errorf("vault: no auth method is set; set appRole or tokenSecretRef")
 	}
 	vp, err := secrets.NewVaultProvider(opts)
 	if err != nil {

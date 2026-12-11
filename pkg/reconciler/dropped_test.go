@@ -18,7 +18,7 @@ func TestADroppedAppIsLeftAlone(t *testing.T) {
 	fx := newMxFixture(t)
 	for _, variant := range []string{"as-is", "state-gone", "labels-gone", "unit-gone", "unit-and-labels-gone"} {
 		t.Run(variant, func(t *testing.T) {
-			held := `network "front" is held: it must be recreated, but refused or foreign application api uses it; waiting until it leaves`
+			held := `network "front" is held: it must be recreated, but refused or foreign application api uses it, so podcd waits until it leaves`
 			c := mxCell{rt: "podman", op: "reconcile", net: "none", host: "interrupted", git: "delete-keep", out: "ok", limit: 1}
 			h := newMxHost(false)
 			r := &mxRun{c: c, h: h, retriedAt: map[string]time.Duration{}}
