@@ -51,7 +51,7 @@ func run() error {
 
 	var b strings.Builder
 	b.WriteString(before + begin + "\n")
-	b.WriteString(config.ReferenceTable())
+	b.WriteString("<div className=\"config-reference\">\n\n" + config.ReferenceTable() + "\n</div>\n")
 	b.WriteString("\nThe same fields as `podcd config create` writes them, defaults commented out:\n\n```yaml\n")
 	b.WriteString(config.RenderAgentConfig(example))
 	b.WriteString("```\n\n" + end + after)
