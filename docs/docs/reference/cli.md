@@ -13,7 +13,7 @@ Run `podcd <command> --help` to see the full flag list.
 podcd status      # what is running here and when it last reconciled
 podcd plan        # show changes without making them
 podcd reconcile   # apply the current Git desired state
-podcd health      # report application health; non-zero exit if anything is unhealthy (-o json only reports)
+podcd health      # report application health; non-zero exit if an application is unhealthy (-o json only reports) or refused
 podcd logs api    # recent output for one application (--tail N)
 ```
 

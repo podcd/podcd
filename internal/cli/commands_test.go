@@ -304,6 +304,28 @@ func TestHealthListsEveryApplicationAndFailsWhenOneIsBad(t *testing.T) {
 	}
 }
 
+// An application the host refuses is named in the error; the others are still reported.
+func TestHealthReportsTheOthersWhenOneApplicationIsRefused(t *testing.T) {
+	docs := strings.Replace(hostWith("api", "web"), "  name: web\nspec:\n", "  name: web\nspec:\n  hostNetwork: true\n", 1)
+	if !strings.Contains(docs, "hostNetwork") {
+		t.Fatal("fixture: web did not get hostNetwork")
+	}
+	h := newFakeHost(t, docs)
+	h.reply("podman.ps", psRunning("api"))
+	out, code := run(t, "health")
+	if code == 0 || !strings.Contains(out, "api  healthy") || !strings.Contains(out, `application "web"`) || !strings.Contains(out, "hostNetwork") {
+		t.Fatalf("%d\n%s", code, out)
+	}
+	if strings.Contains(out, "not healthy") {
+		t.Fatalf("api is healthy and web was not probed:\n%s", out)
+	}
+
+	out, code = run(t, "health", "-o", "json")
+	if code == 0 || !strings.Contains(out, `"app": "api"`) || !strings.Contains(out, `application "web"`) {
+		t.Fatalf("json output must not hide a refused application: %d\n%s", code, out)
+	}
+}
+
 func TestLogsDefaultToTheAgentAndTakeAnApplication(t *testing.T) {
 	h := newFakeHost(t, hostWith("api"))
 	h.reply("journalctl", "some line\n")
