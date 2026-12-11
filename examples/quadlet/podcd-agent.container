@@ -11,6 +11,12 @@
 #   - an agent config already at ~/.config/podcd/agent.yaml
 #     (podcd config create --repo-url ... --revision ...), and
 #     ~/.config/podcd/agent.env if the repository needs secrets
+#   - every file agent.yaml points at (SSH key, known_hosts, Vault caCert,
+#     secretsDir) inside a folder mounted below: the container sees no other
+#   - runtime: podman. The image has no docker CLI
+#
+# Keep this container off the networks podcd manages: podcd holds a network
+# while a container it does not manage is attached to it.
 #
 # Install:
 #   mkdir -p ~/.config/containers/systemd
@@ -29,8 +35,8 @@
 #   systemctl --user daemon-reload
 #
 # On SELinux-enforcing hosts (RHEL, Fedora), add ,z or ,Z to every Volume=
-# line below, the same as any other bind mount - see the main README's
-# "Container image" section.
+# line below, the same as any other bind mount - see
+# https://podcd.github.io/podcd/installation#container-image.
 
 [Unit]
 Description=podcd agent (containerized)
@@ -64,6 +70,9 @@ Environment=CONTAINER_HOST=unix://%t/podman/podman.sock
 Environment=HOME=%h
 
 PodmanArgs=--cgroupns=host --pid=host
+# The host's own host name, not the container ID: podcd picks its Host
+# document by it when agent.yaml sets no host.
+PodmanArgs=--uts=host
 # Time for a stop during an update to put the previous version back (see
 # deploy/podcd-agent.service); podman's own default kills after 10 s.
 PodmanArgs=--stop-timeout=300
