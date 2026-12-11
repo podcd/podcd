@@ -21,3 +21,12 @@ func TestStatusListsTheContainersOnANetworkThatAreNotPodcds(t *testing.T) {
 		t.Errorf("want the container beside front, got:\n%s", out)
 	}
 }
+
+// status prints each network the last pass left as it is, with why, as podcd plan does.
+func TestStatusPrintsTheNetworksAPassLeft(t *testing.T) {
+	var b strings.Builder
+	printRetained(&b, map[string]string{"front": "kept: no longer needed by anything in Git, but application api on this host still uses it", "back": "held: why"})
+	if want := "  = network back - held: why\n  = network front - kept: no longer needed by anything in Git, but application api on this host still uses it\n"; b.String() != want {
+		t.Errorf("want\n%s\ngot\n%s", want, b.String())
+	}
+}

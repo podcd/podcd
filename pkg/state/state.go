@@ -107,6 +107,8 @@ type State struct {
 	FailureCount int      `json:"consecutiveFailures"`
 
 	Applications map[string]AppRecord `json:"applications,omitempty"`
+	// Retained maps each network the last pass left as it is, held or kept, to why.
+	Retained map[string]string `json:"retainedNetworks,omitempty"`
 	// Networks holds the recreates that failed, so that none is tried on every pass.
 	Networks map[string]NetworkRecord `json:"networks,omitempty"`
 }

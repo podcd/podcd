@@ -551,6 +551,14 @@ func (e *Engine) Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, nil
 	}
 
+	// For podcd status: a network a pass keeps is listed there with why, whether or not the pass fails.
+	st.Retained = map[string]string{}
+	for _, a := range plan.Actions {
+		if a.Kind == model.KindNetwork && a.Type == model.ActionNoOp && a.Reason != "up to date" {
+			st.Retained[a.App] = a.Reason
+		}
+	}
+
 	if err := e.login(ctx, desired); err != nil {
 		e.recordFailure(&st, started, offline, desired.Revisions, err)
 		return res, err

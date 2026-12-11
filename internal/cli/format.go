@@ -106,6 +106,14 @@ func printStatus(env *environment, st reconciler.Status) {
 		fmt.Fprintf(w, "  %s\t%s%s\t%s\n", name, string(n.UnitState), owner, exists)
 	}
 	w.Flush()
+	printRetained(env.out, st.State.Retained)
+}
+
+// printRetained lists the networks the last pass left as they are, held or kept, with why, as podcd plan does.
+func printRetained(w io.Writer, retained map[string]string) {
+	for _, name := range slices.Sorted(maps.Keys(retained)) {
+		fmt.Fprintf(w, "  = network %s - %s\n", name, retained[name])
+	}
 }
 
 // printOutOfSync lists applications whose update to the version in Git failed and was rolled back.

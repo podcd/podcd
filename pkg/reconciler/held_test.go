@@ -338,3 +338,33 @@ func TestANetworkUnderAnAppWithNoRunnableVersionIsHeld(t *testing.T) {
 		})
 	}
 }
+
+// podcd status lists a network the last pass left as it is, with why: kept by a pass that succeeded, held by one
+// that failed, and no longer once it is gone.
+func TestStatusListsTheNetworksAPassLeft(t *testing.T) {
+	fx := newMxFixture(t)
+	r := newMxRun(t, fx, mxCell{rt: "podman", op: "reconcile", net: "delete", host: "running", git: "none", out: "ok", limit: 1})
+	h := r.h
+	retained := func() map[string]string {
+		s, _ := r.e.Status(context.Background())
+		return s.State.Retained
+	}
+	off, on := false, true
+	r.e.cfg.Prune = &off
+	r.pass("reconcile")
+	r.pass("reconcile")
+	if got := retained(); r.lastErr != "" || len(got) != 1 || got["front"] != "no longer needed by anything in Git, but pruning is disabled" {
+		t.Fatalf("pruning off: want the pass to succeed and front listed as kept, got %q, %v", r.lastErr, got)
+	}
+	r.e.cfg.Prune = &on
+	h.apps["stray"] = &mxApp{foreign: true, ctr: &mxCtr{spec: "stray", state: "running", nets: map[string]int{"front": h.nets["front"].gen}, orphan: true}}
+	r.pass("reconcile")
+	if got := retained(); r.lastErr == "" || !strings.HasPrefix(got["front"], `held: Git dropped it, but container "stray" is attached`) {
+		t.Fatalf("a container on it: want the pass to fail and front listed as held, got %q, %v", r.lastErr, got)
+	}
+	delete(h.apps, "stray")
+	r.pass("reconcile")
+	if got := retained(); r.lastErr != "" || h.nets["front"] != nil || len(got) != 0 {
+		t.Fatalf("want front removed and no longer listed, got %q, %v", r.lastErr, got)
+	}
+}
