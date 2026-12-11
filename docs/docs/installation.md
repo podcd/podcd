@@ -138,5 +138,11 @@ make image                                              # builds podcd:$(VERSION
 podman run --rm -v /repo:/repo:ro,Z ghcr.io/podcd/podcd:latest lint /repo
 ```
 
-The image runs as non-root UID 1000 and carries `git`, `podman` and `systemctl`.
-To reconcile from inside a container, it needs the host's Podman socket and systemd user bus bind-mounted in.
+The image runs as non-root UID 1000 and carries `git`, `ssh`, `podman` and `systemctl`. It has no `docker` CLI: a containerized agent uses the podman runtime.
+To reconcile from inside a container, it needs the host's Podman socket and systemd user bus bind-mounted in. [`examples/quadlet`](https://github.com/podcd/podcd/tree/main/examples/quadlet) has the unit.
+
+| The containerized agent needs | Why |
+|---|---|
+| The host's UTS namespace (`--uts=host`), or `host` in `agent.yaml` | Its own host name is the container ID, which matches no Host document |
+| Every file `agent.yaml` points at (SSH key, `known_hosts`, Vault `caCert`, `secretsDir`) inside a mounted folder, at the host's path | It sees no other file of the host |
+| No network that podcd manages | podcd holds a network while a container it does not manage is attached |
