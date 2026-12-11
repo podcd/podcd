@@ -97,13 +97,13 @@ Retries:
 
 ## Agents per host
 
-podcd runs one agent per user. Rootless podman keeps each user's containers, networks, Quadlet units and systemd user services apart, so agents of different users never see each other.
+Run one agent per user; separating agents by user is strongly encouraged. Rootless podman keeps each user's containers, networks, Quadlet units and systemd user services apart, so agents of different users never see each other.
 
 | Setup | Support |
 |---|---|
 | One agent per host | Supported |
 | Several agents on one host, each under its own user | Supported |
-| Several agents under one user | Not supported |
+| Several agents under one user | Not officially supported |
 
 To add an agent to a host, give it its own user:
 
@@ -119,7 +119,7 @@ curl -fsSL https://raw.githubusercontent.com/podcd/podcd/main/deploy/bootstrap.s
 - With metrics on, give each agent its own `metricsAddress`.
 - Docker: a rootful daemon serves every user, so run one agent per daemon. For more agents, run a rootless daemon per user and set `DOCKER_HOST` in each agent's `agent.env`.
 
-Agents under one user share one systemd user manager and one Quadlet folder, so their units can collide, and each sees the other's containers. Labels alone never establish ownership, so an agent with its own `unitDir` and `stateDir` doesn't prune or remove the other's applications, but it reports them as `ownership not verified` on every pass.
+Several agents under one user share one systemd user manager and one Quadlet folder, so their units can collide, and each sees the other's containers. Labels alone never establish ownership, so an agent with its own `unitDir` and `stateDir` doesn't prune or remove the other's applications, but it reports them as `ownership not verified` on every pass.
 
 ## State
 
