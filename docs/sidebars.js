@@ -7,7 +7,7 @@ const doc = (id, label) => ({ type: 'doc', id, label });
 /** @type {import('@docusaurus/plugin-content-docs').SidebarsConfig} */
 const sidebars = {
   docs: [
-    section('Getting started', [doc('welcome', 'Welcome'), doc('overview', 'Overview'), doc('installation', 'Installation')]),
+    section('Getting started', [doc('welcome', 'Welcome'), doc('overview', 'Overview'), doc('reconciliation', 'Reconciliation'), doc('installation', 'Installation')]),
     section('Configuration', [
       doc('configuration/agent', 'Agent'),
       doc('configuration/model', 'Configuration model'),

@@ -28,6 +28,8 @@ Per application of the `Host`, desired against actual:
 
 ## Ownership
 
+The whole model in tables: [State and reconciliation model](reconciliation.md).
+
 podcd acts only on an application whose ownership is established: a unit file in its `unitDir` whose podcd header names the application (docker: a record), or a valid update marker in its `stateDir` whose unit is podcd's or absent. Container labels alone are not: they name no agent. A marker under a unit without podcd's header is reported (`recovery pending`), never adopted: the application stays foreign.
 
 | Class | Evidence | Behaviour |
@@ -61,9 +63,9 @@ podcd acts only on an application whose ownership is established: a unit file in
 
 Every agent of a user labels its containers and networks the same way. Labels alone establish no ownership, of an application or of a network, but agents sharing a `unitDir` or `stateDir` treat each other's applications and networks as their own. To run more than one agent anyway:
 
-- Give each its own `unitDir` and `stateDir`.
-- Declare each application name in one agent only.
-- Set `prune: false` on every agent but one.
+- Give each its own `unitDir` and `stateDir`. An agent then never prunes or removes on labels alone: another agent's applications and networks are `ownership not verified` or foreign, with `prune: true`, `remove --all` and `teardown` too.
+- Declare each application name in one agent only. A name another agent runs is an `adoption conflict`.
+- Keep `prune: false` on every agent but one: no test yet runs two agents with `prune: true` ([#78](https://github.com/podcd/podcd/issues/78)).
 
 ## State
 
