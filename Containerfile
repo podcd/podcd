@@ -17,6 +17,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
       -ldflags "-s -w -X github.com/podcd/podcd/internal/cli.Version=${VERSION}" \
       -o /out/podcd ./cmd/podcd
+# Generated here, on the build platform: the script is the same for every architecture.
+RUN go run ./cmd/podcd completion bash > /out/podcd.bash
 
 FROM docker.io/library/debian:trixie-slim
 LABEL org.opencontainers.image.source="https://github.com/podcd/podcd" \
@@ -27,10 +29,13 @@ LABEL org.opencontainers.image.source="https://github.com/podcd/podcd" \
 # see examples/quadlet for running podcd itself this way.
 # openssh-client: git fetches SSH repositories through ssh.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends git ca-certificates openssh-client systemd podman && \
+    apt-get install -y --no-install-recommends git ca-certificates openssh-client systemd podman bash-completion && \
     rm -rf /var/lib/apt/lists/* && \
     useradd --create-home --uid 1000 podcd
 COPY --from=build /out/podcd /usr/local/bin/podcd
+# Tab completion in an interactive shell (podman exec -it podcd-agent bash), whatever the user's home.
+COPY --from=build /out/podcd.bash /etc/bash_completion.d/podcd
+RUN echo '. /usr/share/bash-completion/bash_completion' >> /etc/bash.bashrc
 USER podcd
 WORKDIR /home/podcd
 ENTRYPOINT ["podcd"]
