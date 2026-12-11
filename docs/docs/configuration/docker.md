@@ -12,6 +12,7 @@ runtime: docker
 ## What the host needs
 
 - Docker, reachable by the agent's user through the `docker` CLI. Add the user to the `docker` group (`sudo usermod -aG docker $USER`, then log in again), or set `DOCKER_HOST` in `agent.env` for a rootless or remote daemon.
+- One agent per daemon. A rootful daemon serves every user; for several agents on one host, see [Agents per host](../overview.md#agents-per-host).
 - The Compose plugin, v2 or later (`docker compose version`).
 - Access to `registry.k8s.io/pause:3.10` (directly or through a registry mirror) for the infra container.
 

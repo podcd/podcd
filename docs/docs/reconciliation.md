@@ -130,4 +130,3 @@ If a recreate fails, podcd restores the previous network and restarts what ran o
 | podcd doesn't see a container that shares another container's network namespace (`network_mode: container:X`) | [#85](https://github.com/podcd/podcd/issues/85) |
 | podcd doesn't see a container attached after the pass inspected the host | [#86](https://github.com/podcd/podcd/issues/86) |
 | No end-to-end test fails a network recreate on real podman and docker | [#84](https://github.com/podcd/podcd/issues/84) |
-| Several configs on one host: no test runs two with `prune: true` | [#78](https://github.com/podcd/podcd/issues/78) |
