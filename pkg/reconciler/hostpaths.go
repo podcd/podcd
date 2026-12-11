@@ -139,7 +139,8 @@ var agentHome = func() (string, error) {
 //     point at a file that does not exist yet for the runtime to create.
 //   - A path inside a folder any pod on the host mounts read-write is refused, and so is one that passes
 //     through a link inside such a folder: that pod can replace it with a link to anywhere, and the runtime
-//     follows the link at the next start.
+//     follows the link at the next start. allowNestedPaths opens it when it names the path exactly as the pod
+//     writes it; the other rules still hold for it.
 //
 // shortcut: checked at reconcile time only. A pod that makes a link after the check is caught at the next
 // reconcile, which refuses the pod's next version but leaves it running; upgrade to a check at container start.
@@ -148,10 +149,13 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 	// Fail closed: without the home folder the agent's own files cannot be told apart, so every host path is
 	// refused; the checks that need no path still run.
 	home, homeErr := agentHome()
-	granted, folders := map[string]bool{}, []string{"/"}
+	granted, nested, folders := map[string]bool{}, map[string]bool{}, []string{"/"}
 	if p := cfg.PodPolicy; p != nil {
 		for _, path := range p.AllowAgentPaths {
 			granted[filepath.Clean(path)] = true
+		}
+		for _, path := range p.AllowNestedPaths {
+			nested[filepath.Clean(path)] = true
 		}
 		if len(p.AllowHostPaths) > 0 {
 			folders = nil
@@ -204,8 +208,8 @@ func checkPodPolicy(cfg config.AgentConfig, apps []model.Application) map[string
 				continue
 			}
 			// The path itself, and every link on the way to it, must lie outside what pods can rewrite.
-			if i := swappable(writable, append(links, real)); i >= 0 {
-				errs = append(errs, fmt.Errorf("host path %s lies inside %s, which a pod on this host mounts read-write and could replace with a link; mount that folder read-only or move this path out of it", hp.Path, writable[i]))
+			if i := swappable(writable, append(links, real)); i >= 0 && !nested[filepath.Clean(hp.Path)] {
+				errs = append(errs, fmt.Errorf("host path %s lies inside %s, which a pod on this host mounts read-write and could replace with a link; mount that folder read-only or move this path out of it. To allow it for every pod on this host, add exactly %s to podPolicy.allowNestedPaths in agent.yaml", hp.Path, writable[i], filepath.Clean(hp.Path)))
 				continue
 			}
 			if granted[filepath.Clean(hp.Path)] {

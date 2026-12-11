@@ -132,11 +132,11 @@ func TestVaultBlockAndSSHKey(t *testing.T) {
 func TestPodPolicyPaths(t *testing.T) {
 	t.Setenv("HOME", "/home/podcd")
 	head := "host: h\nenvFile: /etc/podcd/agent.env\nrepository: {url: https://git.example.com/infra.git}\n"
-	cfg, err := loadAgent(t, head+"podPolicy:\n  allowHostPaths: [~/data]\n  allowAgentPaths: [~/.ssh]\n")
-	if err != nil || cfg.PodPolicy.AllowHostPaths[0] != "/home/podcd/data" || cfg.PodPolicy.AllowAgentPaths[0] != "/home/podcd/.ssh" {
+	cfg, err := loadAgent(t, head+"podPolicy:\n  allowHostPaths: [~/data]\n  allowAgentPaths: [~/.ssh]\n  allowNestedPaths: [~/data/sub]\n")
+	if err != nil || cfg.PodPolicy.AllowHostPaths[0] != "/home/podcd/data" || cfg.PodPolicy.AllowAgentPaths[0] != "/home/podcd/.ssh" || cfg.PodPolicy.AllowNestedPaths[0] != "/home/podcd/data/sub" {
 		t.Errorf("~ in podPolicy: %+v, %v", cfg.PodPolicy, err)
 	}
-	for key := range map[string]bool{"allowHostPaths": true, "allowAgentPaths": true} {
+	for key := range map[string]bool{"allowHostPaths": true, "allowAgentPaths": true, "allowNestedPaths": true} {
 		if _, err := loadAgent(t, head+"podPolicy:\n  "+key+": [data]\n"); err == nil || !strings.Contains(err.Error(), "podPolicy."+key+": \"data\" must be an absolute path") {
 			t.Errorf("relative %s: %v", key, err)
 		}
