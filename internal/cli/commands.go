@@ -124,18 +124,19 @@ func newHealthCommand(f *configFlags) *cobra.Command {
 		Short: "report what the container runtime says about the applications this host runs",
 		Args:  cobra.NoArgs,
 		RunE: withEngine(f, func(ctx context.Context, env *environment) error {
+			// With results, err names the applications left out; the others are still reported.
 			results, err := env.engine.Health(ctx)
-			if err != nil {
+			if err != nil && results == nil {
 				return err
 			}
 			if out != "" {
-				return out.write(env.out, results)
+				return errors.Join(out.write(env.out, results), err)
 			}
 			printHealth(env.out, results)
 			if n := countUnhealthy(results); n > 0 {
-				return fmt.Errorf("%d application(s) are not healthy", n)
+				err = errors.Join(err, fmt.Errorf("%d application(s) are not healthy", n))
 			}
-			return nil
+			return err
 		}),
 	}
 	out.addFlag(cmd)

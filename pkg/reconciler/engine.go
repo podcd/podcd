@@ -994,11 +994,12 @@ func (e *Engine) Index(ctx context.Context, only ...string) (*config.Index, conf
 	return e.source.LoadIndex(ctx, only...)
 }
 
-// Health probes the desired applications without changing anything.
+// Health probes the desired applications without changing anything. As in Reconcile, applications that failed
+// on their own are left out: the others are returned with the error.
 func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
-	desired, _, _, _, err := e.desiredState(ctx)
-	if err != nil {
-		return nil, err
+	desired, _, _, protected, resolveErr := e.desiredState(ctx)
+	if resolveErr != nil && len(protected) == 0 {
+		return nil, resolveErr
 	}
 	st, err := e.store.Load()
 	if err != nil {
@@ -1018,7 +1019,7 @@ func (e *Engine) Health(ctx context.Context) ([]model.Health, error) {
 		}
 		out = append(out, h)
 	}
-	return out, nil
+	return out, resolveErr
 }
 
 // Status is what `podcd status` reports: local, fast, and it works offline.
