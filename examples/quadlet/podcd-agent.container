@@ -14,6 +14,12 @@
 #   - every file agent.yaml points at (SSH key, known_hosts, Vault caCert,
 #     secretsDir) inside a folder mounted below: the container sees no other
 #   - runtime: podman. The image has no docker CLI
+#   - a repository the container can reach: a URL, not a path on this host,
+#     and not this host's loopback
+#
+# No HealthCmd: podcd has no health endpoint, and `podcd health` reports the
+# applications, not the agent. Restart=always restarts an agent that exits;
+# alert on podcd_last_success_timestamp_seconds for one that stops reconciling.
 #
 # Keep this container off the networks podcd manages: podcd holds a network
 # while a container it does not manage is attached to it.
@@ -80,6 +86,13 @@ PodmanArgs=--stop-timeout=300
 Volume=%h/.config/podcd:%h/.config/podcd:ro
 Volume=%h/.local/state/podcd:%h/.local/state/podcd
 Volume=%h/.config/containers/systemd:%h/.config/containers/systemd
+# The two mounts above leave ~/.config owned by root in the container, and the
+# podman client refuses to run under a config folder that is not the user's.
+PodmanArgs=--mount type=tmpfs,destination=%h/.config,chown=true,tmpfs-mode=0700
+
+# Metrics: the container has its own loopback. Set metricsEnabled: true and
+# metricsAddress: 0.0.0.0:9464 in agent.yaml, then uncomment:
+#PublishPort=127.0.0.1:9464:9464
 
 [Service]
 Restart=always
