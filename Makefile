@@ -19,7 +19,7 @@ TESTCOVER ?= $(RACE) -covermode=atomic -coverprofile=coverage.out -coverpkg=./..
 GOJUNITREPORT_VERSION ?= v2.1.0
 VAULT_IMAGE ?= docker.io/hashicorp/vault:1.17
 
-.PHONY: all build image test test-report cover test-e2e test-e2e-docker vet fmt lint clean install docs docs-serve
+.PHONY: all build image test test-report cover test-e2e test-e2e-docker vet fmt lint clean install docs docs-serve config-docs
 
 all: build
 
@@ -71,6 +71,10 @@ fmt:
 ## shortcut: older findings are not shown; drop --new-from-merge-base once they are fixed.
 lint:
 	GO111MODULE=on $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCILINT_VERSION) run --timeout 10m --new-from-merge-base=origin/main
+
+## config-docs: regenerate the agent.yaml reference in docs/docs/configuration/agent.md from pkg/config's struct tags.
+config-docs:
+	$(GO) run ./internal/configdoc
 
 ## docs: build the documentation site (docs/, Docusaurus) into docs/build.
 docs:
