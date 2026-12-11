@@ -276,7 +276,7 @@ func TestInspectSeesAContainerWithNoUnitAsUnverified(t *testing.T) {
 		}
 		// Whose they are is unknown: the containers and their pod are named, no removal is suggested.
 		why := a.WhyNotVerified()
-		if !strings.Contains(why, " of pod "+name+" (they may belong to another podcd configuration: identify the one that owns them before removing anything)") ||
+		if !strings.Contains(why, " of pod "+name+" (they may belong to another podcd configuration. Find the one that owns them before you remove anything)") ||
 			strings.Contains(why, " rm ") || strings.Contains(why, "remove them") {
 			t.Fatalf("%s: want the containers named and no removal suggested, got %s", name, why)
 		}

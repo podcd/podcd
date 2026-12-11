@@ -317,7 +317,7 @@ func TestAFailedRecreatePutsThePreviousNetworkBack(t *testing.T) {
 			})
 			old := writeNetworkUnit(t, r, model.Network{Name: "backend"})
 			err := r.ApplyNetwork(context.Background(), model.Network{Name: "backend", Internal: true})
-			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "the previous network is back") == tc.lost {
+			if err == nil || errors.Is(err, runtime.ErrNetworkLost) != tc.lost || strings.Contains(err.Error(), "podcd restored the previous network") == tc.lost {
 				t.Fatalf("want the recreate to fail, lost %v, got %v", tc.lost, err)
 			}
 			if content, _ := os.ReadFile(old.Path); string(content) != string(old.Content) {

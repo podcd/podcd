@@ -77,7 +77,7 @@ type Runtime interface {
 
 // ErrNetworkLost is in the error of a network recreate that failed and could not put the previous network back:
 // the network does not exist, and what ran on it cannot start.
-var ErrNetworkLost = errors.New("the previous network could not be put back")
+var ErrNetworkLost = errors.New("podcd could not restore the previous network")
 
 // CheckOwnership marks, after Inspect, an application whose evidence disagrees as an ownership conflict: a unit file
 // without podcd's header whose application podcd-labelled containers name, or a unit file named after one application
@@ -102,7 +102,7 @@ func CheckOwnership(state model.ActualState) {
 		}
 		file, ok := renderer.AppFromFileName(filepath.Base(a.UnitFile))
 		if other, found := state.Apps[file]; ok && file != name && found && other.UnitFile == "" && len(other.Containers) > 0 {
-			why := fmt.Sprintf("ownership conflict: unit %s: its header names %s, its file name and the containers' labels %s", a.UnitFile, name, file)
+			why := fmt.Sprintf("ownership conflict: the header of unit %s mentions %s, but its file name and the containers' labels say %s", a.UnitFile, name, file)
 			conflict(name, why)
 			conflict(file, why)
 		}

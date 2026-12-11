@@ -194,7 +194,7 @@ func compose(app string, m manifest, dir, pauseImage string) (composeFile, []fil
 	pod := m.pod
 	// Docker has one user namespace setting per daemon, not per container.
 	if ns := strings.TrimSpace(pod.Annotations[config.AnnotationUserNS]); ns != "" && ns != "host" {
-		return composeFile{}, nil, fmt.Errorf("annotation %s: %q needs podman; docker only runs pods in the host user namespace", config.AnnotationUserNS, ns)
+		return composeFile{}, nil, fmt.Errorf("annotation %s: %q needs podman, because docker runs pods only in the host user namespace", config.AnnotationUserNS, ns)
 	}
 	cf := composeFile{Name: projectName(app), Services: map[string]*service{}}
 	labels := maps.Clone(pod.Labels)
@@ -237,7 +237,7 @@ func compose(app string, m manifest, dir, pauseImage string) (composeFile, []fil
 	for i, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 		init := i < len(pod.Spec.InitContainers)
 		if c.Name == infraService {
-			return cf, nil, fmt.Errorf("container %q: the name is taken by the pod's infra container", c.Name)
+			return cf, nil, fmt.Errorf("container %q: the pod's infra container already uses this name", c.Name)
 		}
 		s := &service{
 			Image:         c.Image,
@@ -432,7 +432,7 @@ func (s source) mount(vm corev1.VolumeMount) (string, mountpoint, error) {
 			src = filepath.Join(src, vm.SubPath)
 		}
 	} else if vm.SubPath != "" {
-		return "", mountpoint{}, fmt.Errorf("volume %q: subPath on a named volume is not supported by docker", vm.Name)
+		return "", mountpoint{}, fmt.Errorf("volume %q: docker does not support subPath on a named volume", vm.Name)
 	}
 	spec := src + ":" + vm.MountPath
 	if vm.ReadOnly {
@@ -491,7 +491,7 @@ func volumeSources(m manifest, dir string, cf *composeFile) (map[string]source, 
 			files = append(files, keyFiles(base, secretData(sec), v.Secret.Items, v.Secret.DefaultMode)...)
 			sources[v.Name] = source{path: base, written: true}
 		default:
-			return nil, nil, fmt.Errorf("volume %q: only hostPath, emptyDir, persistentVolumeClaim, configMap and secret volumes are supported by docker", v.Name)
+			return nil, nil, fmt.Errorf("volume %q: docker supports only hostPath, emptyDir, persistentVolumeClaim, configMap and secret volumes", v.Name)
 		}
 	}
 	return sources, files, nil
@@ -584,7 +584,7 @@ func environment(c corev1.Container, m manifest) (map[string]string, error) {
 			}
 			env[e.Name] = string(v)
 		default:
-			return nil, fmt.Errorf("env %s: only value, configMapKeyRef and secretKeyRef are supported by docker", e.Name)
+			return nil, fmt.Errorf("env %s: docker supports only value, configMapKeyRef and secretKeyRef", e.Name)
 		}
 	}
 	if len(env) == 0 {
@@ -618,7 +618,7 @@ func probe(c corev1.Container) (*healthcheck, error) {
 		}
 		h.Test = []string{"CMD-SHELL", fmt.Sprintf("nc -z %s %d || exit 1", cmp.Or(p.TCPSocket.Host, "localhost"), port)}
 	default:
-		return nil, fmt.Errorf("livenessProbe: only exec, httpGet and tcpSocket are supported by docker")
+		return nil, fmt.Errorf("livenessProbe: docker supports only exec, httpGet and tcpSocket")
 	}
 	if p.PeriodSeconds > 0 {
 		h.Interval = strconv.Itoa(int(p.PeriodSeconds)) + "s"

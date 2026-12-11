@@ -35,7 +35,7 @@ func TestCheckOwnership(t *testing.T) {
 	if c := state.Apps["headerless"].Conflict; c != "ownership conflict: unit /units/podcd-headerless.kube has no podcd header, but containers labelled headerless are podcd's" {
 		t.Errorf("headerless: got %q", c)
 	}
-	why := "ownership conflict: unit /units/podcd-file.kube: its header names header, its file name and the containers' labels file"
+	why := "ownership conflict: the header of unit /units/podcd-file.kube mentions header, but its file name and the containers' labels say file"
 	if c := state.Apps["file"].Conflict; c != why {
 		t.Errorf("file: got %q", c)
 	}

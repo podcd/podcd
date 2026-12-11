@@ -218,7 +218,7 @@ func TestAFailedRecreateThatLosesTheNetworkStartsNothingOnIt(t *testing.T) {
 			down := func(name string) bool { return h.apps[name].ctr == nil || h.apps[name].ctr.state != "running" }
 			h.failCreates = 2
 			res, err := r.e.Reconcile(context.Background(), Options{})
-			if err == nil || !strings.Contains(err.Error(), "the previous network could not be put back") ||
+			if err == nil || !strings.Contains(err.Error(), "podcd could not restore the previous network") ||
 				!strings.Contains(err.Error(), `application "api" is down: a network it runs on is gone`) || !strings.Contains(err.Error(), `application "cache" is down`) {
 				t.Fatalf("want the pass to say the network is lost and its applications down, got %v", err)
 			}
