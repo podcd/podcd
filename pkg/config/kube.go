@@ -343,8 +343,10 @@ func checkFiles(p *problems, pod corev1.Pod, configMaps []corev1.ConfigMap, secr
 	}
 	for _, c := range allContainers(pod) {
 		for _, m := range c.VolumeMounts {
-			if m.SubPath != "" && !filepath.IsLocal(m.SubPath) {
-				p.add("container %q: subPath %q must be relative and stay inside the volume", c.Name, m.SubPath)
+			// No .. element, as Kubernetes has it: the pod policy judges the cleaned path, and the runtime may follow a
+			// link at the folder a .. steps back out of.
+			if m.SubPath != "" && (!filepath.IsLocal(m.SubPath) || slices.Contains(strings.Split(m.SubPath, "/"), "..")) {
+				p.add("container %q: subPath %q must be relative and hold no .. element", c.Name, m.SubPath)
 			}
 			// A mount point is also a path podcd creates on the host, below a ConfigMap it writes for docker.
 			if !strings.HasPrefix(m.MountPath, "/") || slices.Contains(strings.Split(m.MountPath, "/"), "..") {

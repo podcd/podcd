@@ -202,7 +202,7 @@ func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
 		t.Errorf("allowAgentPaths lifted the writable-mount rule")
 	}
 	// allowNestedPaths does, for the path exactly as the pod writes it and no other. The refusal names the setting.
-	if got := check(rw, []model.HostPath{{Path: sub}}); !strings.Contains(got["reader"].Error(), "add exactly "+sub+" to podPolicy.allowNestedPaths") {
+	if got := check(rw, []model.HostPath{{Path: sub}}); got["reader"] == nil || !strings.Contains(got["reader"].Error(), "add exactly "+sub+" to podPolicy.allowNestedPaths") {
 		t.Errorf("the refusal does not name allowNestedPaths: %v", got)
 	}
 	cfg.PodPolicy = &config.PodPolicy{AllowNestedPaths: []string{sub + "/"}}
@@ -218,6 +218,17 @@ func TestNoPodMountsBeneathAWritableMount(t *testing.T) {
 	got := check(rw, []model.HostPath{{Path: conf}, {Path: sub}})
 	if got["reader"] == nil || !strings.Contains(got["reader"].Error(), "podPolicy.allowAgentPaths") || !strings.Contains(got["reader"].Error(), sub+" is not inside a folder listed") {
 		t.Errorf("allowNestedPaths opened an agent path or a folder outside allowHostPaths: %v", got)
+	}
+	// The same for a path the entry does exempt: beneath a writable mount, listed, and still one of the agent's files
+	// or reached through a link a pod could have made.
+	whole := []model.HostPath{{Path: root, Writable: true}}
+	through := filepath.Join(data, "elsewhere", "x")
+	cfg.PodPolicy = &config.PodPolicy{AllowNestedPaths: []string{conf, through}}
+	if got := check(whole, []model.HostPath{{Path: conf}}); got["reader"] == nil || !strings.Contains(got["reader"].Error(), "podPolicy.allowAgentPaths") || strings.Contains(got["reader"].Error(), "mounts read-write") {
+		t.Errorf("a listed path beneath a writable mount that is the agent's own: %v", got)
+	}
+	if got := check(rw, []model.HostPath{{Path: through}}); got["reader"] == nil || !strings.Contains(got["reader"].Error(), "passes through the symlink") {
+		t.Errorf("a listed path through a link a pod could have made: %v", got)
 	}
 }
 
