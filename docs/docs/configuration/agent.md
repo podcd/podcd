@@ -3,20 +3,20 @@ id: agent
 title: The agent configuration
 ---
 
-`podcd` requires a config file to run (default: `~/.config/podcd/agent.yaml`).
-The config tells `podcd` which Git repository to reconcile and which `Host` document this machine is. 
+`podcd` needs a config file to run (default: `~/.config/podcd/agent.yaml`).
+The config tells `podcd` which Git repository to reconcile and which `Host` document this machine is.
 
-Lookup order: `~/.config/podcd/agent.yaml`, `/etc/podcd/agent.yaml`. A set `$PODCD_CONFIG` replaces both: a missing file there is an error, no fallback.
+podcd looks for `~/.config/podcd/agent.yaml`, then `/etc/podcd/agent.yaml`. If `$PODCD_CONFIG` is set, podcd reads only that file. A missing file there is an error; podcd does not fall back.
 
-To create a config elsewhere: 
+Create a config elsewhere:
 ```sh
 podcd config create --path <file>
 ```
-To setup the service
+Set up the service:
 ```sh
 podcd install --config <file>
 ```
-To run the loop manually (e.g. for testing purposes):
+Run the loop by hand (e.g. for testing):
 ```sh
 podcd run --config <file>
 ```
@@ -233,7 +233,7 @@ envFile: /home/podcd/.config/podcd/agent.env
 
 ## Editing it
 
-`podcd config set` edits the file in place, by yaml path:
+`podcd config set` edits the file in place, by YAML path:
 
 ```bash
 podcd config set revision v1.4.0                 # alias for repository.revision

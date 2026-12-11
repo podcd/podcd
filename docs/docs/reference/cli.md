@@ -3,7 +3,7 @@ id: cli
 title: CLI reference
 ---
 
-Every command takes `-c`/`--config` to point at a config `agent.yaml`. 
+Every command takes `-c`/`--config` to point at an `agent.yaml`.
 
 Run `podcd <command> --help` to see the full flag list.
 
@@ -17,7 +17,7 @@ podcd health      # report application health; non-zero exit if anything is unhe
 podcd logs api    # recent output for one application (--tail N)
 ```
 
-`status` works offline (`state.json` and the runtime). `plan`, `reconcile` and `health` fetch Git first.
+`status` works offline: it reads `state.json` and the runtime. `plan`, `reconcile` and `health` fetch Git first.
 
 ## The repository
 
@@ -47,10 +47,10 @@ podcd get pods --repo ./gitops --host vm-1  # *.tpl Pods too, rendered with vm-1
 podcd get pods -a                           # every host's Pods, not only this one's
 ```
 
-`get` narrows to one host:
+`get` narrows the listing to one host:
 
-- agent.yaml's repository: the agent's host, or `--host`
-- `--repo`: the `--host` host; without `--host`, no host and every plain document is listed
+- with agent.yaml's repository: the agent's host, or `--host`
+- with `--repo`: the `--host` host. Without `--host` there is no host, and `get` lists every plain document.
 
 That host's listing holds only:
 
@@ -65,7 +65,7 @@ That host's listing holds only:
 | `--repo DIR\|URL` | rendered without agent.yaml's values |
 | `-o yaml` | templates as rendered, not as written |
 
-Templates (`*.tpl`) render with the host's values. With no host they are skipped and counted.
+Templates (`*.tpl`) render with the host's values. With no host, `get` skips them and counts them.
 
 ## The agent
 
@@ -93,7 +93,7 @@ podcd remove      # stop and remove applications directly, without consulting Gi
 podcd teardown    # remove --all, then uninstall; --purge-state and --purge-config to also delete local state/config
 ```
 
-None of them touches an application whose [ownership](../overview.md#ownership) is not established: one only container labels name is listed as `ownership not verified, left alone`. A network they leave is listed with why (`networks in use, left alone: ...`). `podcd plan` lists what it leaves alone with `=`: extraneous and unverified applications, held and kept networks.
+None of them touches an application whose [ownership](../overview.md#ownership) is not established. An application that only container labels mention is listed as `ownership not verified, left alone`. A network they leave is listed with the reason (`networks in use, left alone: ...`). `podcd plan` marks what it leaves alone with `=`: extraneous and unverified applications, and held and kept networks.
 
 ## Shell completion
 

@@ -16,7 +16,7 @@ What podcd does in one pass with everything it finds on a host. More detail: [Ov
 
 Only one pass runs at a time. A file lock keeps the agent loop and `podcd reconcile` from overlapping.
 
-A failed pass makes `podcd reconcile` exit non-zero, shows as the last attempt in `podcd status`, and is retried after `retryInterval`, doubling each time up to `maxRetryInterval`.
+A failed pass makes `podcd reconcile` exit non-zero and shows as the last attempt in `podcd status`. podcd retries after `retryInterval`. The wait doubles after each further failure, up to `maxRetryInterval`.
 
 ## Ownership
 
@@ -70,7 +70,7 @@ podcd checks health only when the pass reaches every application and no network 
 
 ## Retry and degraded
 
-1. A failed update is rolled back and tried again on the retry backoff. Each try costs a short downtime.
+1. podcd rolls back a failed update and tries it again on the retry backoff. Each try costs a short downtime.
 2. A try counts when the update failed and the previous version was restored. Once an application is degraded, every failed retry counts.
 3. After the first failure plus `retryLimit` more tries (default 5), the application is **degraded**: podcd skips Git's version and keeps the previous one. Skipping it doesn't fail the pass.
 4. podcd tries a degraded application again:
@@ -78,7 +78,7 @@ podcd checks health only when the pass reaches every application and no network 
    - when Git changes that application's version
    - when you run `podcd reconcile` (the manual retry)
 
-Not counted: a failure before the stop (image pull, staging), a first create, a failed restore from a marker, an update with no runnable version on disk, a rollback that itself fails, and a cancelled apply. These fail the pass and are retried on the backoff.
+Not counted: a failure before the stop (image pull, staging), a first create, a failed restore from a marker, an update with no runnable version on disk, a rollback that itself fails, and a cancelled apply. These fail the pass, and podcd retries them on the backoff.
 
 `podcd plan` (`! degraded`), `podcd status` and the metrics show degraded applications.
 
