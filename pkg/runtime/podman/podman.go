@@ -25,6 +25,9 @@ import (
 	"github.com/podcd/podcd/pkg/runtime"
 )
 
+// nothingBack follows a marker podcd cannot use: deleting it is the operator's step, and loses what it holds.
+const nothingBack = " (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: "
+
 // notThisConfig ends what Inspect says of containers no unit of this configuration names: nothing here tells whose
 // they are, so no removal is suggested.
 const notThisConfig = " (they may belong to another podcd configuration: identify the one that owns them before removing anything)"
@@ -241,15 +244,16 @@ func (r *Runtime) Inspect(ctx context.Context) (model.ActualState, error) {
 				cur = model.ActualApp{Name: app, UnitName: renderer.ServiceName(app), UnitState: model.UnitMissing}
 			}
 			if strings.HasSuffix(path, ".bad") {
-				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("set-aside update marker %s, which holds the manifest's secrets (delete it)", path))
+				cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("set-aside update marker %s"+nothingBack+"keep what is still needed, then delete it)", path))
 			} else {
 				// Inspect only reads: podcd plan and status run it too, without the reconcile lock. A marker that cannot
 				// be read stays where it is, and the message names it.
 				cur.UnitFileHash = model.InterruptedUpdate
-				if old, err := readMarker(path); err == nil && old != nil {
+				old, err := readMarker(path)
+				if err == nil && old != nil {
 					cur.Managed, cur.PreviousUnit = true, old.Unit
 				} else {
-					cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("update marker %s, which cannot be read and may hold the manifest's secrets (delete it)", path))
+					cur.Leftovers = append(cur.Leftovers, fmt.Sprintf("%v"+nothingBack+"fix what stops the read, or keep what is still needed and delete it)", cmp.Or(err, errors.New("update marker "+path))))
 				}
 			}
 			state.Apps[app] = cur

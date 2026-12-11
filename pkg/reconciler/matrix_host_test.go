@@ -247,7 +247,7 @@ func (h *mxHost) Inspect(context.Context) (model.ActualState, error) {
 			}
 		}
 		if a.bad {
-			cur.Leftovers = []string{"set-aside update marker /kube/." + name + ".update.bad, which holds the manifest's secrets (delete it)"}
+			cur.Leftovers = []string{"set-aside update marker /kube/." + name + ".update.bad (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: keep what is still needed, then delete it)"}
 		}
 		if a.marker != nil && !h.docker {
 			cur.UnitFileHash, cur.PreviousUnit = model.InterruptedUpdate+cur.UnitFileHash, a.marker.unit

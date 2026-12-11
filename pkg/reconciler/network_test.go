@@ -285,11 +285,11 @@ func TestAHeldNetworkSaysTheRecoveryIsPending(t *testing.T) {
 
 	// A marker that cannot be read, and no unit: nothing goes back, and the refusal does not promise it.
 	actual.Apps["api"] = model.ActualApp{Name: "api", UnitFileHash: model.InterruptedUpdate,
-		Leftovers: []string{"update marker /kube/.api.update, which cannot be read and may hold the manifest's secrets (delete it)"}}
+		Leftovers: []string{"update marker /kube/.api.update: unexpected end of JSON input (podcd puts nothing back from it; it may hold the only copy of the previous manifest, with its secrets: fix what stops the read, or keep what is still needed and delete it)"}}
 	desired.Applications = []model.Application{{Name: "api", Networks: []string{"front"}}}
 	_, err = refuseConflicts(&desired, actual, rend, true, nil, nil)
 	if err == nil || strings.Contains(err.Error(), "recovery pending") ||
-		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only update marker /kube/.api.update, which cannot be read`) {
+		!strings.Contains(err.Error(), `application "api": adoption conflict: ownership not verified: no podcd unit file of this configuration names it, only update marker /kube/.api.update: unexpected end of JSON input`) {
 		t.Errorf("want api refused with the marker to delete and no recovery promised, got %v", err)
 	}
 }
