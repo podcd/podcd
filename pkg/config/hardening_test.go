@@ -210,7 +210,7 @@ func TestAScopedSecretNameMustFitPodman(t *testing.T) {
 		"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: " + long + "}\nstringData: {k: x}\n",
 		"api.yaml":    "apiVersion: v1\nkind: Pod\nmetadata: {name: api}\nspec:\n  containers: [{name: c, image: nginx, envFrom: [{secretRef: {name: " + long + "}}]}]\n",
 	})
-	if _, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"}); err == nil || !strings.Contains(err.Error(), "over the 253 podman takes") {
+	if _, err := ix.Resolve(context.Background(), ResolveOptions{Host: "vm-1"}); err == nil || !strings.Contains(err.Error(), "more than the 253 that podman accepts") {
 		t.Fatalf("want the long name refused, got %v", err)
 	}
 }

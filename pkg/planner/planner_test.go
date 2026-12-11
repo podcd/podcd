@@ -229,7 +229,7 @@ func TestALabelledAppWithoutAUnitIsReportedNotPruned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "ownership not verified: no podcd unit file of this configuration names it, only containers old of pod old (they may belong to another podcd configuration: identify the one that owns them before removing anything); never pruned"
+	want := "ownership not verified: no podcd unit file of this configuration mentions it, only containers old of pod old (they may belong to another podcd configuration: identify the one that owns them before removing anything); podcd never prunes it"
 	if len(p.Actions) != 1 || p.Actions[0].Type != model.ActionNoOp || p.Actions[0].Reason != want {
 		t.Fatalf("want old reported as not verified, with how to remove it, never deleted, got %+v", p.Actions)
 	}
@@ -329,7 +329,7 @@ func TestPlanNeverPrintsManifestSecretValues(t *testing.T) {
 func TestAnInterruptedUpdateSaysSo(t *testing.T) {
 	unit := renderer.Unit{SpecHash: "h"}
 	got := updateReason(model.ActualApp{SpecHash: "h", UnitFileHash: model.InterruptedUpdate + "x"}, unit)
-	if got != "an update was cut short; the previous version goes back first" {
+	if got != "an update was cut short; podcd restores the previous version first" {
 		t.Errorf("reason %q", got)
 	}
 }

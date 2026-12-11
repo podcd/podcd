@@ -174,7 +174,7 @@ func (f FileProvider) Resolve(_ context.Context, locator string) (string, error)
 	path := locator
 	if !strings.HasPrefix(path, "/") {
 		if f.Root == "" {
-			return "", fmt.Errorf("relative secret path %q but no secrets directory configured", locator)
+			return "", fmt.Errorf("relative secret path %q, but secretsDir is not set in agent.yaml", locator)
 		}
 		path = f.Root + "/" + locator
 	}

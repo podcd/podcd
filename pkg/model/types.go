@@ -351,7 +351,7 @@ const NotVerified = "ownership not verified"
 
 // WhyNotVerified says why podcd leaves an Unverified application alone, and how to remove what is left of it.
 func (a ActualApp) WhyNotVerified() string {
-	return NotVerified + ": no podcd unit file of this configuration names it, only " + cmp.Or(strings.Join(a.Leftovers, ", and "), "container labels")
+	return NotVerified + ": no podcd unit file of this configuration mentions it, only " + cmp.Or(strings.Join(a.Leftovers, ", and "), "container labels")
 }
 
 // ContainerStatus is what the runtime reports about one container.

@@ -29,42 +29,42 @@ import (
 
 // RepositorySpec is one Git repository the agent pulls.
 type RepositorySpec struct {
-	Name     string    `yaml:"name,omitempty" default:"infrastructure" doc:"A short name for this repository; it appears in logs and status."`
-	URL      string    `yaml:"url" doc:"Where to fetch from: https://, ssh (git@host:path) or a local path."`
-	Revision string    `yaml:"revision" doc:"A branch, a tag or a commit. A tag or commit pins the host."`
+	Name     string    `yaml:"name,omitempty" default:"infrastructure" doc:"A short name for this repository. It appears in logs and status."`
+	URL      string    `yaml:"url" doc:"Where podcd fetches the repository from: an https:// URL, an SSH address such as git@host:path, or a local path."`
+	Revision string    `yaml:"revision" doc:"The branch, tag or commit to check out. A tag or a commit pins the host to that version."`
 	Path     string    `yaml:"path,omitempty" doc:"Read only this subdirectory of the repository."`
-	Values   []string  `yaml:"values,omitempty" doc:"Values file(s), relative to this repository's tree (path, if set), for {{ .Values }} templating of *.tpl files - a host-local fallback beneath what Host, Group and Environment documents declare. Repeated files merge, later ones winning per key."`
-	Insecure bool      `yaml:"insecure,omitempty" doc:"Disable host key / TLS verification. Visible here on purpose, rather than an environment variable nobody sees."`
-	Auth     *RepoAuth `yaml:"auth,omitempty" doc:"A private repository needs a read credential. The token or sshKey is a secret reference (env:, file:, or vault: with a vault block), never a literal in this file; it is resolved on every fetch. GitLab deploy tokens have their own username."`
+	Values   []string  `yaml:"values,omitempty" doc:"Values files for {{ .Values }} templating of *.tpl files, relative to this repository's tree (or to path, if set). They are a host-local fallback: values that Host, Group and Environment documents declare take precedence. When several files set the same key, the later file wins."`
+	Insecure bool      `yaml:"insecure,omitempty" doc:"Turns off SSH host key checking and TLS certificate verification for this repository. This setting lives here on purpose, where everyone sees it, rather than in an environment variable nobody sees."`
+	Auth     *RepoAuth `yaml:"auth,omitempty" doc:"The read credential for a private repository. token and sshKey are secret references (env:, file:, or vault: with a vault block), never literals in this file. podcd resolves them on every fetch. GitLab deploy tokens need their own username."`
 }
 
 // RepoAuth is a repository's read credential. The token must be a secret
 // reference (env:NAME, file:path), resolved on every fetch.
 type RepoAuth struct {
-	Username          string `yaml:"username,omitempty" example:"gitlab+deploy-token-42" doc:"Username for HTTPS. Needed for GitLab deploy tokens; access tokens work with the default (x-access-token on github.com, oauth2 elsewhere)."`
-	Token             string `yaml:"token,omitempty" example:"env:GITOPS_TOKEN" doc:"A secret reference to the token, resolved at fetch time."`
-	SSHKeyPath        string `yaml:"sshKeyPath,omitempty" example:"~/.ssh/deploy_key" doc:"Instead of a token: a private key on this host, used with IdentitiesOnly."`
-	SSHKey            string `yaml:"sshKey,omitempty" example:"vault:secret/nodes/host-a/git/private_key" doc:"Instead of sshKeyPath: a secret reference to the private key, resolved at fetch time and written to a private temporary file for that fetch only."`
-	SSHKnownHostsPath string `yaml:"sshKnownHostsPath,omitempty" example:"~/.ssh/known_hosts" doc:"Overrides ~/.ssh/known_hosts for host key checks."`
+	Username          string `yaml:"username,omitempty" example:"gitlab+deploy-token-42" doc:"The username for HTTPS. GitLab deploy tokens need it. Access tokens work with the default: x-access-token on github.com, oauth2 elsewhere."`
+	Token             string `yaml:"token,omitempty" example:"env:GITOPS_TOKEN" doc:"A secret reference to the token. podcd resolves it at fetch time."`
+	SSHKeyPath        string `yaml:"sshKeyPath,omitempty" example:"~/.ssh/deploy_key" doc:"A private key on this host, used instead of a token. podcd passes it to ssh with IdentitiesOnly, so ssh offers no other key."`
+	SSHKey            string `yaml:"sshKey,omitempty" example:"vault:secret/nodes/host-a/git/private_key" doc:"A secret reference to the private key, used instead of sshKeyPath. podcd resolves it at fetch time and writes it to a private temporary file for that fetch only."`
+	SSHKnownHostsPath string `yaml:"sshKnownHostsPath,omitempty" example:"~/.ssh/known_hosts" doc:"A known_hosts file that podcd uses instead of ~/.ssh/known_hosts for host key checks."`
 }
 
 // PodPolicy is the host's own say over pods from Git; nothing in Git changes it.
 type PodPolicy struct {
-	AllowHostPaths    []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders pods may mount from: a hostPath volume must lie inside one of them. Unset allows every path. It never opens a path that reaches the agent's own files."`
-	AllowAgentPaths   []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files and may be mounted all the same, each named exactly as the pod writes it. An entry holds for every pod on this host, so for anyone who can push to Git, and a pod with such a mount can take the agent's access."`
-	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Let pods set hostPID. Such a pod sees every process of the host and can signal them."`
-	AllowPrivileged   bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Let containers run privileged. With docker that is root on the host; with rootless podman it is every device and no confinement, as the agent's user."`
-	AllowHostNetwork  bool     `yaml:"allowHostNetwork,omitempty" example:"true" doc:"Let pods set hostNetwork. Such a pod shares the host's network, so it reaches every service listening on the host's loopback."`
-	AllowHostIPC      bool     `yaml:"allowHostIPC,omitempty" example:"true" doc:"Let pods set hostIPC. Such a pod shares the host's shared memory and message queues."`
-	AllowCapabilities []string `yaml:"allowCapabilities,omitempty" example:"[NET_ADMIN]" doc:"Capabilities containers may add beyond the Kubernetes baseline set. SYS_ADMIN, SYS_MODULE or ALL make a docker container root on the host. allowPrivileged allows every capability."`
+	AllowHostPaths    []string `yaml:"allowHostPaths,omitempty" example:"[/srv, /var/log/journal]" doc:"Folders that pods may mount from. A hostPath volume must lie inside one of them. If unset, pods may mount any path. This list never opens a path that reaches the agent's own files."`
+	AllowAgentPaths   []string `yaml:"allowAgentPaths,omitempty" example:"[/run/user/1001/podman/podman.sock]" doc:"Paths that reach the agent's own files but that pods may mount anyway. Write each path exactly as the pod writes it. An entry applies to every pod on this host, so to anyone who can push to Git. A pod with such a mount can take over the agent's access."`
+	AllowHostPID      bool     `yaml:"allowHostPID,omitempty" example:"true" doc:"Lets pods set hostPID. Such a pod sees every process on the host and can send signals to them."`
+	AllowPrivileged   bool     `yaml:"allowPrivileged,omitempty" example:"true" doc:"Lets containers run privileged. With docker, that makes the container root on the host. With rootless podman, the container gets every device and no confinement, as the agent's user."`
+	AllowHostNetwork  bool     `yaml:"allowHostNetwork,omitempty" example:"true" doc:"Lets pods set hostNetwork. Such a pod shares the host's network, so it reaches every service that listens on the host's loopback."`
+	AllowHostIPC      bool     `yaml:"allowHostIPC,omitempty" example:"true" doc:"Lets pods set hostIPC. Such a pod shares the host's shared memory and message queues."`
+	AllowCapabilities []string `yaml:"allowCapabilities,omitempty" example:"[NET_ADMIN]" doc:"Capabilities that containers may add beyond the Kubernetes baseline set. SYS_ADMIN, SYS_MODULE or ALL make a docker container root on the host. allowPrivileged allows every capability."`
 }
 
 // VaultSpec is the server behind vault: references in agent.yaml, logged in to with AppRole.
 type VaultSpec struct {
-	Server    string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"Address of the Vault or OpenBao server."`
-	Namespace string       `yaml:"namespace,omitempty" example:"team-a" doc:"Namespace to log in and read in; for Vault Enterprise or an OpenBao namespace."`
-	CACert    string       `yaml:"caCert,omitempty" example:"/etc/pki/vault-ca.pem" doc:"PEM bundle of a private CA. It replaces the system store for this server; leave it unset to trust the system store."`
-	AppRole   VaultAppRole `yaml:"appRole" doc:"AppRole login: roleId and secretId are env: or file: references, resolved at each login."`
+	Server    string       `yaml:"server" example:"https://bao.example.internal:8200" doc:"The address of the Vault or OpenBao server."`
+	Namespace string       `yaml:"namespace,omitempty" example:"team-a" doc:"The namespace to log in to and read from, for Vault Enterprise or an OpenBao namespace."`
+	CACert    string       `yaml:"caCert,omitempty" example:"/etc/pki/vault-ca.pem" doc:"A PEM bundle of a private CA. It replaces the system store for this server. Leave it unset to trust the system store."`
+	AppRole   VaultAppRole `yaml:"appRole" doc:"The AppRole login. roleId and secretId are env: or file: references, which podcd resolves at each login."`
 }
 
 // VaultAppRole holds the references to an AppRole's role and secret IDs.
@@ -84,37 +84,37 @@ type RegistryAuth struct {
 
 // AgentConfig is the host-local agent configuration.
 type AgentConfig struct {
-	Host string `yaml:"host,omitempty" doc:"Which Host document this machine is. Empty means the system hostname (with any domain stripped). PODCD_HOST in the environment overrides both."`
+	Host string `yaml:"host,omitempty" doc:"Which Host document this machine is. If empty, podcd uses the system hostname, in lower case and without its domain. PODCD_HOST in the environment overrides both."`
 
-	Interval              time.Duration `yaml:"interval,omitempty" doc:"How often to pull and reconcile."`
-	Jitter                time.Duration `yaml:"jitter,omitempty" doc:"Random extra delay on top of interval, so a fleet does not hit Git in lockstep."`
-	RetryInterval         time.Duration `yaml:"retryInterval,omitempty" doc:"Wait after a failed reconcile; doubles on each further failure."`
-	MaxRetryInterval      time.Duration `yaml:"maxRetryInterval,omitempty" doc:"Cap for the retry backoff."`
-	RetryLimit            int           `yaml:"retryLimit" doc:"How often a version of an application is tried again after its update failed and was rolled back. Then the application is degraded: tried only every degradedRetryInterval until Git changes it; podcd reconcile always tries it. 0: no retry. Failures that roll nothing back (pull, create, a failed restore) are not counted: tried on every pass."`
-	DegradedRetryInterval time.Duration `yaml:"degradedRetryInterval" doc:"How often a degraded application is tried once more. 0s: never, it waits for Git or podcd reconcile."`
-	ImagePrune            time.Duration `yaml:"imagePrune,omitempty" doc:"How often to remove images no container uses, after a successful reconcile. 0s (the default) disables it. It covers every unused image of the agent user (podman) or the whole daemon (docker), not only podcd's."`
+	Interval              time.Duration `yaml:"interval,omitempty" doc:"How often the agent pulls Git and runs a pass."`
+	Jitter                time.Duration `yaml:"jitter,omitempty" doc:"A random extra delay on top of interval, so that a fleet of hosts does not hit Git all at once."`
+	RetryInterval         time.Duration `yaml:"retryInterval,omitempty" doc:"How long podcd waits after a failed pass. The wait doubles after each further failure."`
+	MaxRetryInterval      time.Duration `yaml:"maxRetryInterval,omitempty" doc:"The longest that the wait after failed passes can grow to."`
+	RetryLimit            int           `yaml:"retryLimit" doc:"How many times podcd retries a version of an application after its update failed and podcd restored the previous version. After that, the application is degraded: podcd retries it only every degradedRetryInterval, until Git changes it. podcd reconcile always retries it. 0 means no retry. Failures that restore nothing (a failed pull, create or restore) don't count, and podcd retries those on every pass."`
+	DegradedRetryInterval time.Duration `yaml:"degradedRetryInterval" doc:"How often podcd retries a degraded application. 0s means never: the application waits for a change in Git or for podcd reconcile. A network whose recreate failed waits the same interval."`
+	ImagePrune            time.Duration `yaml:"imagePrune,omitempty" doc:"How often podcd removes images that no container uses, after a successful pass. 0s, the default, turns it off. It removes every unused image of the agent's user (podman) or of the whole daemon (docker), not only the images podcd pulled."`
 
-	Runtime string `yaml:"runtime,omitempty" doc:"Container runtime: podman (rootless, via Quadlet) or docker (via Compose)."`
+	Runtime string `yaml:"runtime,omitempty" doc:"The container runtime: podman (rootless, via Quadlet) or docker (via Compose)."`
 
 	Repository RepositorySpec `yaml:"repository" doc:"The Git repository this host reconciles against."`
 
-	Registries []RegistryAuth `yaml:"registries,omitempty" doc:"Container registries to log in to before applying: server (host[:port]) with username (a literal or a secret reference) and password (a secret reference), or with secretRef, the name of a Secret the agent provisions - an ExternalSecret target, typically fetched from Vault, or a plain Secret in Git - holding a .dockerconfigjson or username and password keys. Pods add their own through imagePullSecrets. The agent runs podman login (docker login) with the password on stdin, again whenever the credentials change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot clears; the restarted agent logs in again. Docker writes it to ~/.docker/config.json."`
+	Registries []RegistryAuth `yaml:"registries,omitempty" doc:"Container registries the agent logs in to before it applies applications. Each entry has a server (host or host:port) and either a username and password or a secretRef. The username is a literal or a secret reference. The password must be a secret reference. secretRef is the name of a Secret the agent provisions, such as an ExternalSecret target fetched from Vault or a plain Secret in Git. That Secret holds a .dockerconfigjson, or username and password keys. Pods add their own registries through imagePullSecrets. The agent runs podman login (or docker login) with the password on stdin, and runs it again whenever the credentials change. Rootless podman keeps the login in $XDG_RUNTIME_DIR, which a reboot clears, so the restarted agent logs in again. Docker writes the login to ~/.docker/config.json."`
 
-	Vault *VaultSpec `yaml:"vault,omitempty" doc:"A Vault or OpenBao server the agent reads its own credentials from, for vault: references in this file (repository.auth.token, repository.auth.sshKey, registry username and password). Git cannot use it: SecretStores in Git name their own server and login."`
+	Vault *VaultSpec `yaml:"vault,omitempty" doc:"A Vault or OpenBao server that the agent reads its own credentials from. It serves the vault: references in this file: repository.auth.token, repository.auth.sshKey, and registry usernames and passwords. Documents in Git cannot use it, because a SecretStore in Git mentions its own server and login."`
 
 	StateDir   string `yaml:"stateDir,omitempty" doc:"Where the agent keeps checkouts, played manifests and state.json."`
-	UnitDir    string `yaml:"unitDir,omitempty" doc:"Where Quadlet units are written. Must be a directory systemd --user reads."`
-	SecretsDir string `yaml:"secretsDir,omitempty" doc:"Root for relative file: secret references, and the only place file: references written in Git may read."`
-	EnvFile    string `yaml:"envFile" doc:"KEY=value file read for env: references, and loaded by the systemd unit. Required: this file is where secrets live, so it is never guessed. Re-read on every lookup so rotation needs no restart."`
+	UnitDir    string `yaml:"unitDir,omitempty" doc:"Where podcd writes Quadlet units. It must be a directory that systemd --user reads."`
+	SecretsDir string `yaml:"secretsDir,omitempty" doc:"The root for relative file: secret references. It is also the only place that file: references in Git may read from."`
+	EnvFile    string `yaml:"envFile" doc:"A KEY=value file that holds this host's secrets. podcd reads it for env: references, and the systemd unit loads it. It is required, because podcd never guesses where secrets live. podcd re-reads it on every lookup, so rotating a secret needs no restart."`
 
-	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders hostPath volumes may come from; unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files - its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins and the systemd and container sockets), the files this file names for credentials, the container runtime's sockets and /proc - unless allowAgentPaths names that path exactly. Nor may a pod mount a path inside a folder some pod mounts read-write, since that pod could swap it for a link to anywhere. hostPID, hostNetwork, hostIPC and privileged containers are refused unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set, and so are capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. A refused pod is not applied; the others are."`
+	PodPolicy *PodPolicy `yaml:"podPolicy,omitempty" doc:"What pods from Git may reach on this host. allowHostPaths lists the folders that hostPath volumes may come from. If it is unset, every path is allowed. Whatever that list says, a pod may not mount a path that reaches the agent's own files, unless allowAgentPaths lists that exact path. The agent's own files are its home folder and runtime folder (which hold this file, envFile, stateDir, unitDir, SSH keys, registry logins, and the systemd and container sockets), the credential files this file mentions, the container runtime's sockets, and /proc. A pod also may not mount a path inside a folder that some pod mounts read-write, because that pod could swap the path for a link to anywhere. podcd refuses hostPID, hostNetwork, hostIPC and privileged containers unless allowHostPID, allowHostNetwork, allowHostIPC or allowPrivileged is set. It also refuses capabilities beyond the Kubernetes baseline set unless allowCapabilities lists them. podcd skips a refused pod and applies the others."`
 
-	Prune *bool `yaml:"prune,omitempty" doc:"Remove applications that Git no longer declares. On by default; leaving orphans running is its own kind of drift."`
+	Prune *bool `yaml:"prune,omitempty" doc:"Whether podcd removes applications that Git no longer declares. It is on by default, because leaving orphans running is its own kind of drift."`
 
-	LogFormat string `yaml:"logFormat,omitempty" doc:"text or json."`
+	LogFormat string `yaml:"logFormat,omitempty" doc:"The log format: text or json."`
 
-	MetricsEnabled bool   `yaml:"metricsEnabled,omitempty" doc:"Serve Prometheus metrics at http://<metricsAddress>/metrics. Off by default: the agent listens on no port unless asked to."`
-	MetricsAddress string `yaml:"metricsAddress,omitempty" doc:"host:port the metrics are served on, when metricsEnabled."`
+	MetricsEnabled bool   `yaml:"metricsEnabled,omitempty" doc:"Serves Prometheus metrics at http://<metricsAddress>/metrics. It is off by default, so the agent listens on no port unless you turn this on."`
+	MetricsAddress string `yaml:"metricsAddress,omitempty" doc:"The host:port that serves the metrics when metricsEnabled is on."`
 
 	// Path this config was read from, for diagnostics.
 	Path string `yaml:"-"`
@@ -162,7 +162,7 @@ func (c AgentConfig) DockerDir() string { return filepath.Join(c.StateDir, "dock
 func (c AgentConfig) Warnings() []string {
 	var w []string
 	if subprocess.RedactURLs(c.Repository.URL) != c.Repository.URL {
-		w = append(w, fmt.Sprintf("repository %q: url carries a user name or token, which errors and status hide but agent.yaml and the checkout's .git/config keep; put a token in repository.auth.token as a secret reference", c.Repository.Name))
+		w = append(w, fmt.Sprintf("repository %q: the url contains a user name or token. podcd hides it in errors and status, but agent.yaml and the checkout's .git/config keep it. Put the token in repository.auth.token as a secret reference instead", c.Repository.Name))
 	}
 	return w
 }
@@ -305,7 +305,7 @@ func (c AgentConfig) checkVault(p *problems) {
 func (c AgentConfig) Validate() error {
 	var p problems
 	if c.EnvFile == "" {
-		p.add("envFile is not set: name the KEY=value file holding this host's secrets (podcd config create writes agent.env beside the config)")
+		p.add("envFile is not set. Set it to the KEY=value file that holds this host's secrets (podcd config create writes agent.env beside the config)")
 	}
 	if c.PodPolicy != nil {
 		for key, list := range map[string][]string{"allowHostPaths": c.PodPolicy.AllowHostPaths, "allowAgentPaths": c.PodPolicy.AllowAgentPaths} {
@@ -323,7 +323,7 @@ func (c AgentConfig) Validate() error {
 	}
 	r := c.Repository
 	if r.URL == "" {
-		p.add("no repository configured (repository.url is empty): the agent has nothing to reconcile against")
+		p.add("no repository configured: repository.url is empty, so the agent has nothing to reconcile against")
 	} else {
 		if !validName(r.Name) {
 			p.add("repository name %q must be lowercase letters, digits and dashes", r.Name)
@@ -380,16 +380,16 @@ func (c AgentConfig) Validate() error {
 		}
 	}
 	if c.DegradedRetryInterval < 0 {
-		p.add("degradedRetryInterval %s must not be negative (0s: never)", c.DegradedRetryInterval)
+		p.add("degradedRetryInterval %s must not be negative (0s means never)", c.DegradedRetryInterval)
 	}
 	if c.RetryLimit < 0 {
-		p.add("retryLimit %d must not be negative (0: no retry)", c.RetryLimit)
+		p.add("retryLimit %d must not be negative (0 means no retry)", c.RetryLimit)
 	}
 	if c.ImagePrune < 0 {
 		p.add("imagePrune %s must not be negative (0s disables it)", c.ImagePrune)
 	}
 	if c.Runtime != "podman" && c.Runtime != "docker" {
-		p.add("runtime %q is not known (podman, docker)", c.Runtime)
+		p.add("runtime %q is not known; use podman or docker", c.Runtime)
 	}
 	if c.LogFormat != "text" && c.LogFormat != "json" {
 		p.add("logFormat %q must be text or json", c.LogFormat)
