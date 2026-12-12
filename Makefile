@@ -78,11 +78,11 @@ config-docs:
 
 ## docs: build the documentation site (docs/, Docusaurus) into docs/build.
 docs:
-	cd docs && npm install && npm run build
+	cd docs && npm ci --ignore-scripts && npm run build
 
 ## docs-serve: run the documentation site locally with live reload.
 docs-serve:
-	cd docs && npm install && npm start
+	cd docs && npm ci --ignore-scripts && npm start
 
 ## install: put the binary on this machine (needs root).
 install: build

@@ -36,7 +36,7 @@ jobs:
       - name: Test build
         working-directory: ./docs
         run: |
-          npm install
+          npm ci --ignore-scripts
           npm run build
 
   build-docs:
@@ -54,7 +54,7 @@ jobs:
       - name: Build docusaurus
         working-directory: ./docs
         run: |
-          npm install
+          npm ci --ignore-scripts
           npm run build
 
       - name: Upload artifact
