@@ -135,6 +135,7 @@ jobs:
           podman run --rm --entrypoint systemctl podcd:ci --version
           podman run --rm --entrypoint ssh podcd:ci -V
           podman run --rm --entrypoint podman podcd:ci --version
+          podman run --rm --entrypoint bash podcd:ci -ic 'complete -p podcd'
       - name: podman client under the mounts of examples/quadlet
         run: |
           podman run --rm --userns="keep-id:uid=$(id -u),gid=$(id -g)" --user "$(id -u):$(id -g)" \

@@ -105,3 +105,5 @@ mkdir -p ~/.zsh/completions && podcd completion zsh > ~/.zsh/completions/_podcd 
 ```
 
 fish and PowerShell: `podcd completion --help`.
+
+The container image has bash completion set up: `podman exec -it podcd-agent bash`.
