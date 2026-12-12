@@ -29,8 +29,9 @@ jobs:
 
       - run: make test
 
-  # The only job that runs npm: semantic-release, from .github/release/package-lock.json, in a dry run. It works out
-  # the next version, holds no write permission, and runs no action after npm. Later jobs check the version.
+  # The only job that runs npm: the commit analyzer, from .github/release/package-lock.json. It works out the next
+  # version from the commits since the last tag, holds no write permission, and runs no action after npm. Later jobs
+  # check the version.
   version:
     needs: test
     runs-on: ubuntu-latest
@@ -51,14 +52,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: .github/release
 
-      # semantic-release checks that it could push before a dry run too; it checks against a local mirror.
       - id: next
-        env:
-          REPOSITORY_URL: https://github.com/${{ github.repository }}.git
-        run: |
-          git clone --quiet --bare . "$RUNNER_TEMP/mirror.git"
-          git config --global url."file://$RUNNER_TEMP/mirror.git".insteadOf "$REPOSITORY_URL"
-          node .github/release/next.mjs
+        run: node .github/release/next.mjs
 
   # Builds the archives and bootstrap.sh from the pushed commit and attests them.
   binaries:
