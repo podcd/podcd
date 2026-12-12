@@ -51,6 +51,10 @@ After=podman.socket
 Requires=podman.socket
 
 [Container]
+# Pin a version, check that podcd's release workflow built it, then use the
+# digest it prints (Image=ghcr.io/podcd/podcd@sha256:...):
+#   gh attestation verify oci://ghcr.io/podcd/podcd:<version> --repo podcd/podcd \
+#     --signer-workflow podcd/podcd/.github/workflows/release.yml --source-ref refs/heads/main
 Image=ghcr.io/podcd/podcd:latest
 ContainerName=podcd-agent
 Exec=run

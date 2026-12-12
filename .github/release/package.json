@@ -1,0 +1,8 @@
+{
+  "name": "podcd-release",
+  "private": true,
+  "description": "Release tooling, pinned. The release job runs npm ci --ignore-scripts here.",
+  "devDependencies": {
+    "semantic-release": "25.0.9"
+  }
+}

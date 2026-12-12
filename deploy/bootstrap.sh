@@ -25,6 +25,10 @@ RUN_USER=""
 HOST_NAME=""
 BINARY_DIR=""
 RELEASE_VERSION=""
+# The copy attached to a release names that release and the sha256 of its archives (arch:sum ...), so verifying
+# this script also covers the binary it installs. Empty here: the script then installs the latest release.
+BUNDLED_VERSION=""
+BUNDLED_SHA256=""
 ALLOW_USER_LOGIN=false
 INTERVAL="60s"
 
@@ -204,7 +208,7 @@ loginctl enable-linger "$RUN_USER"
 # ----------------------------------------------------------------------- binaries
 
 download_release() {
-  local version="${RELEASE_VERSION:-latest}"
+  local version="${RELEASE_VERSION:-${BUNDLED_VERSION:-latest}}"
   local tag_name arch url tmpdir archive
 
   case "$(uname -m)" in
@@ -242,10 +246,17 @@ download_release() {
   info "downloading podcd $tag_name"
   archive="$(basename "$url")"
   curl -fsSL "$url" -o "$tmpdir/$archive"
-  curl -fsSL "$url.sha256" -o "$tmpdir/$archive.sha256" ||
-    die "no checksum published for $archive; refusing to install an unverified binary"
-  ( cd "$tmpdir" && sha256sum -c --quiet "$archive.sha256" ) ||
-    die "checksum mismatch for $archive"
+  if [[ "$version" == "$BUNDLED_VERSION" && -n "$BUNDLED_SHA256" ]]; then
+    local want got
+    want="$(tr ' ' '\n' <<<"$BUNDLED_SHA256" | sed -n "s/^$arch://p")"
+    got="$(sha256sum "$tmpdir/$archive" | cut -d' ' -f1)"
+    [[ -n "$want" && "$got" == "$want" ]] || die "checksum mismatch for $archive"
+  else
+    curl -fsSL "$url.sha256" -o "$tmpdir/$archive.sha256" ||
+      die "no checksum published for $archive; refusing to install an unverified binary"
+    ( cd "$tmpdir" && sha256sum -c --quiet "$archive.sha256" ) ||
+      die "checksum mismatch for $archive"
+  fi
   tar -xzf "$tmpdir/$archive" -C "$tmpdir"
 
   install -m 0755 "$tmpdir/podcd" /usr/local/bin/podcd

@@ -21,6 +21,16 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: npm
+    directory: /.github/release
+    cooldown:
+      default-days: 7 # let a bad release get yanked before we take it
+    schedule:
+      interval: monthly
+    groups:
+      release:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
     directory: /docs
     cooldown:
       default-days: 7 # let a bad release get yanked before we take it

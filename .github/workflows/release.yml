@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# One release at a time, so :latest and the Latest release always end on the newest version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -18,39 +23,146 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # nothing another job wrote runs before a release
 
       - run: go vet ./...
 
       - run: make test
 
-  release:
+  # The only job that runs npm: semantic-release, from .github/release/package-lock.json, in a dry run. It works out
+  # the next version, holds no write permission, and runs no action after npm. Later jobs check the version.
+  version:
     needs: test
     runs-on: ubuntu-latest
     permissions:
-      contents: write # tag and GitHub release
-      packages: write # push the image to ghcr.io
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: true # zizmor: ignore[artipacked] semantic-release pushes the release tag
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/release
+
+      # semantic-release checks that it could push before a dry run too; it checks against a local mirror.
+      - id: next
+        env:
+          REPOSITORY_URL: https://github.com/${{ github.repository }}.git
+        run: |
+          git clone --quiet --bare . "$RUNNER_TEMP/mirror.git"
+          git config --global url."file://$RUNNER_TEMP/mirror.git".insteadOf "$REPOSITORY_URL"
+          node .github/release/next.mjs
+
+  # Builds the archives and bootstrap.sh from the pushed commit and attests them.
+  binaries:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the commit
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: scripts/check-release-version.sh
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # a release is built from nothing that other jobs wrote
 
+      - run: scripts/build-release.sh
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/release/*.tar.gz
+            dist/release/bootstrap.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/release/
+          if-no-files-found: error
+
+  # Builds and pushes the image from the pushed commit and attests its digest.
+  image:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the commit
+      packages: write # push the image to ghcr.io
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: scripts/check-release-version.sh
+
+      # Both run privileged in this job: pinned by digest.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=docker.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Release
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+      - id: push
+        run: scripts/publish-image.sh
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          extra_plugins: |
-            @semantic-release/exec@6
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          subject-name: ghcr.io/podcd/podcd
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  # Tags the pushed commit and publishes the release with its assets and GitHub's notes in one step.
+  # Published releases are immutable. If this job fails, re-run it.
+  publish:
+    needs: [version, binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # release tag and release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-release-version.sh
+          sparse-checkout-cone-mode: false
+
+      - run: scripts/check-release-version.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist/release
+
+      - run: |
+          gh release create "v$VERSION" dist/release/* --target "$GITHUB_SHA" --title "v$VERSION" \
+            --generate-notes --latest
