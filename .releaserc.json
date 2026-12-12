@@ -4,15 +4,6 @@
   ],
   "plugins": [
     "@semantic-release/commit-analyzer",
-    "@semantic-release/release-notes-generator",
-    [
-      "@semantic-release/github",
-      {
-        "draftRelease": true,
-        "successComment": false,
-        "failComment": false,
-        "labels": false
-      }
-    ]
+    "@semantic-release/release-notes-generator"
   ]
 }
