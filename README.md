@@ -21,9 +21,9 @@ An agent on each host compiles the Git repository for that host and runs its pod
 Run the demo on a Linux host:
 
 ```bash
-curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh
-sudo bash bootstrap.sh \
-  --repo-url https://github.com/podcd/podcd.git --repo-path examples --revision v4.12.1 --host local
+curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh &&
+  sudo bash bootstrap.sh \
+  --repo-url https://github.com/podcd/podcd.git --repo-path examples --revision 4cd6a2307df35eb3cd6ff8afcb73064555a59ad1 --host local
 podcd status
 ```
 

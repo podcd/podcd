@@ -20,18 +20,25 @@ sha256sum -c "podcd_${V}_linux_${A}.tar.gz.sha256" &&
   sudo install -m 0755 podcd /usr/local/bin/podcd
 ```
 
-The checksum catches a broken download. To check that podcd's release workflow built the archive from this repository, use the [GitHub CLI](https://cli.github.com/): `gh attestation verify "podcd_${V}_linux_${A}.tar.gz" --repo podcd/podcd`. The same works for `bootstrap.sh` and the image (`oci://ghcr.io/podcd/podcd:<version>`). Releases before build attestations have none.
+The checksum catches a broken download. To check that podcd's release workflow built the archive from `main`, use the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify "podcd_${V}_linux_${A}.tar.gz" --repo podcd/podcd \
+  --signer-workflow podcd/podcd/.github/workflows/release.yml --source-ref refs/heads/main
+```
+
+The same works for `bootstrap.sh`, which carries the checksums of its release's archives and checks the binary it installs against them. For the image, verify `oci://ghcr.io/podcd/podcd:<version>`, then run it by the digest the command prints. Releases before build attestations have none.
 
 Or build from source: `make build`.
 
 ## Demo deploy
 
-`bootstrap.sh` installs Podman, enables lingering, downloads and verifies a release, points the agent at the example repository (the `local` Host defines one nginx), and starts the agent as a systemd user service. The script comes from the latest release, and the demo reads the examples of a fixed release, never `main`.
+`bootstrap.sh` installs Podman, enables lingering, downloads and verifies a release, points the agent at the example repository (the `local` Host defines one nginx), and starts the agent as a systemd user service. The script comes from the latest release, and the demo reads the examples of a fixed commit, never the tip of `main`.
 
 ```bash
-curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh
-sudo bash bootstrap.sh \
-  --repo-url https://github.com/podcd/podcd.git --repo-path examples --revision v4.12.1 --host local
+curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh &&
+  sudo bash bootstrap.sh \
+  --repo-url https://github.com/podcd/podcd.git --repo-path examples --revision 4cd6a2307df35eb3cd6ff8afcb73064555a59ad1 --host local
 ```
 
 Without `--user`, the script sets up the user who ran it. Within a minute:
@@ -115,8 +122,8 @@ systemctl --user daemon-reload && systemctl --user enable --now podcd-agent.serv
 For a fresh machine that also needs Podman and a dedicated `podcd` service user.
 
 ```bash
-curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh
-sudo bash bootstrap.sh \
+curl -fsSLO https://github.com/podcd/podcd/releases/latest/download/bootstrap.sh &&
+  sudo bash bootstrap.sh \
   --user podcd \
   --revision main \
   --repo-url git@github.com:you/gitops.git
