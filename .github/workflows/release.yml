@@ -23,13 +23,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # nothing another job wrote runs before a release
 
       - run: go vet ./...
 
       - run: make test
 
   # The only job that runs npm: semantic-release, from .github/release/package-lock.json, in a dry run. It works out
-  # the next version and its notes, and holds no write permission at all.
+  # the next version, holds no write permission, and runs no action after npm. Later jobs check the version.
   version:
     needs: test
     runs-on: ubuntu-latest
@@ -54,18 +55,10 @@ jobs:
       - id: next
         env:
           REPOSITORY_URL: https://github.com/${{ github.repository }}.git
-          NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           git clone --quiet --bare . "$RUNNER_TEMP/mirror.git"
           git config --global url."file://$RUNNER_TEMP/mirror.git".insteadOf "$REPOSITORY_URL"
           node .github/release/next.mjs
-
-      - if: steps.next.outputs.version != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-notes
-          path: ${{ runner.temp }}/release-notes.md
-          if-no-files-found: error
 
   # Builds the archives and bootstrap.sh from the pushed commit and attests them.
   binaries:
@@ -83,7 +76,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - run: scripts/check-release-version.sh
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -121,7 +114,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - run: scripts/check-release-version.sh
 
       # Both run privileged in this job: pinned by digest.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -145,7 +138,7 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-  # Tags the pushed commit and publishes the release with its assets in one step. Runs no code from the repository.
+  # Tags the pushed commit and publishes the release with its assets and GitHub's notes in one step.
   # Published releases are immutable. If this job fails, re-run it.
   publish:
     needs: [version, binaries, image]
@@ -157,17 +150,19 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-release-version.sh
+          sparse-checkout-cone-mode: false
+
+      - run: scripts/check-release-version.sh
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
           path: dist/release
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-notes
-          path: notes
-
       - run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release create "v$VERSION" dist/release/* --target "$GITHUB_SHA" --title "v$VERSION" \
-            --notes-file notes/release-notes.md --latest
+            --generate-notes --latest
