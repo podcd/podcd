@@ -185,7 +185,7 @@ spec:
 
 podcd checks the server's certificate against the system store. `caCert` points at the PEM bundle of a private CA instead, which replaces the system store for that server. The same holds for the `vault` block in `agent.yaml`.
 
-Add the credentials to `agent.env`:
+Create an AppRole for your pods and add its credentials to `agent.env`. Do not reuse the AppRole from `agent.yaml`: anyone who can push to Git could then read everything the agent can read from Vault. See [What Git may reference](#what-git-may-reference).
 
 ```bash
 sudo -u podcd bash -lc 'umask 077 && cat >> ~/.config/podcd/agent.env' <<'EOF'
